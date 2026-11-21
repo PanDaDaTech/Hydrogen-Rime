@@ -6,6 +6,11 @@ if not exist env.bat copy env.bat.template env.bat
 
 if exist env.bat call env.bat
 
+rem librime's own build.bat falls back to CMake's default generator, which is
+rem still Visual Studio 16 2019. Pin VS2022 unless env.bat already said so.
+if not defined CMAKE_GENERATOR set CMAKE_GENERATOR="Visual Studio 17 2022"
+if not defined PLATFORM_TOOLSET set PLATFORM_TOOLSET=v143
+
 if not defined WEASEL_ROOT set WEASEL_ROOT=%CD%
 
 if not defined VERSION_MAJOR set VERSION_MAJOR=0
@@ -387,9 +392,9 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
   call :stash_build %1 pop
 
   cd %WEASEL_ROOT%\librime
-  if not exist env.bat (
-    copy %WEASEL_ROOT%\env.bat env.bat
-  )
+  rem librime ships its own env.bat.template; overwrite it so CMAKE_GENERATOR
+  rem and PLATFORM_TOOLSET match this weasel checkout
+  copy /Y %WEASEL_ROOT%\env.bat env.bat >nul
   if not exist lib\opencc.lib (
     call build.bat deps %rime_build_variant%
     if errorlevel 1 (

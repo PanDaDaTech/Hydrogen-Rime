@@ -30,11 +30,6 @@ class WeaselServerApp {
                                     NULL, SW_SHOWNORMAL) > 32;
   }
 
-  static bool open(const fs::path& path) {
-    return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
-                                    SW_SHOWNORMAL) > 32;
-  }
-
   static fs::path install_dir() {
     WCHAR exe_path[MAX_PATH] = {0};
     GetModuleFileNameW(GetModuleHandle(NULL), exe_path, _countof(exe_path));

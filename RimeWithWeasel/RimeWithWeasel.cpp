@@ -686,7 +686,7 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
       if (GetThreadUILanguage() == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))
         tips = L"Deploying RIME";
       else
-        tips = L"正在部署 RIME";
+        tips = L"正在部署 Rime";
     else if (m_message_value == "success")
       if (GetThreadUILanguage() == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))
         tips = L"Deployed";

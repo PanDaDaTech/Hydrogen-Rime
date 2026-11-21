@@ -24,17 +24,10 @@ LRESULT InstallOptionsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
     const wchar_t* zhHantText;
     const wchar_t* enText;
   };
+  // Hydrogen-Rime is Simplified Chinese only; there is nothing to choose.
   const ProfileOption options[] = {
       {L"hans", L"中文（简体，中国大陆）", L"中文（簡體，中國大陸）",
        L"Chinese (Simplified, China)"},
-      {L"hant", L"中文（繁体，中国台湾）", L"中文（繁體，中國臺灣）",
-       L"Chinese (Traditional, Taiwan)"},
-      {L"hongkong", L"中文（繁体，中国香港）", L"中文（繁體，中國香港）",
-       L"Chinese (Traditional, Hong Kong)"},
-      {L"macau", L"中文（繁体，中国澳门）", L"中文（繁體，中國澳門）",
-       L"Chinese (Traditional, Macao)"},
-      {L"singapore", L"中文（简体，新加坡）", L"中文（簡體，新加坡）",
-       L"Chinese (Simplified, Singapore)"},
   };
   const auto uiLang = PRIMARYLANGID(GetThreadUILanguage());
   const auto uiSubLang = SUBLANGID(GetThreadUILanguage());

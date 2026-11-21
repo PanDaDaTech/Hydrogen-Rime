@@ -288,7 +288,6 @@ rem ---------------------------------------------------------------------------
 :build_data
   copy %WEASEL_ROOT%\LICENSE.txt output\
   copy %WEASEL_ROOT%\README.md output\README.txt
-  copy %WEASEL_ROOT%\plum\rime-install.bat output\
   set plum_dir=plum
   set rime_dir=output/data
   set WSLENV=plum_dir:rime_dir
@@ -310,6 +309,9 @@ rem ---------------------------------------------------------------------------
   del /q output\data\rime_mint_flypy.schema.yaml 2>nul
   del /q output\data\wubi98_mint.schema.yaml output\data\wubi98_mint.dict.yaml 2>nul
   del /q output\data\radical_pinyin.schema.yaml output\data\radical_pinyin.dict.yaml 2>nul
+  del /q output\data\melt_eng.schema.yaml output\data\melt_eng.dict.yaml 2>nul
+  del /q output\data\dicts\rime_ice.en.dict.yaml output\data\dicts\rime_ice.en_ext.dict.yaml 2>nul
+  del /q output\data\dicts\rime_ice.cn_en*.txt 2>nul
   rem replace the mint pinyin dictionaries with rime-ice's (smaller) word lists
   if exist rime-ice-src rmdir /s /q rime-ice-src
   git clone --depth 1 https://github.com/iDvel/rime-ice rime-ice-src

@@ -247,7 +247,7 @@ LRESULT UIStyleSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
                                      weasel::Text(L"zhu"), weasel::Text(L"ti"),
                                      weasel::Text(L"zhu"), weasel::Text(L"ti")};
   preview_status_.composing = true;
-  preview_status_.schema_name = L"雾凇拼音";
+  preview_status_.schema_name = L"薄荷拼音";
   preview_status_.schema_id = L"rime_ice";
   preview_ui_ = std::make_unique<weasel::UI>();
   weasel::UIStyle initial_style;

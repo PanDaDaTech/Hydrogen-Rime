@@ -1,9 +1,11 @@
 # Trim the bundled oh-my-rime data to the components Hydrogen-Rime ships.
 #
-# oh-my-rime's rime_mint depends on radical_pinyin, wubi98_mint and stroke for
-# reverse lookup. We only bundle the Mint pinyin scheme plus wubi86, so those
-# references have to go as well; otherwise Rime logs missing-dependency errors
-# on every deploy and the reverse-lookup keys open empty candidate lists.
+# Hydrogen-Rime only bundles the Mint pinyin scheme plus Wubi 86. oh-my-rime's
+# schemas still reference parts we do not ship:
+#   - radical_pinyin / wubi98_mint / stroke  (reverse lookup)
+#   - melt_eng / cn_en                       (English and mixed input)
+# Those references have to go as well; otherwise Rime logs missing-dependency
+# errors on every deploy and the leftover keys open empty candidate lists.
 #
 # Also narrows default.yaml's schema_list to the schemes that actually exist,
 # so a fresh deployment does not advertise removed schemes.
@@ -24,29 +26,53 @@ function Write-Text([string]$path, [string]$text) {
   [System.IO.File]::WriteAllText($path, $text, $enc)
 }
 
-# ---- rime_mint.schema.yaml ------------------------------------------------
-$schemaPath = Join-Path $DataDir 'rime_mint.schema.yaml'
-if (-not (Test-Path -LiteralPath $schemaPath)) {
-  Write-Error "missing schema: $schemaPath"
-  exit 1
+# Schemas that survive into the installer.
+$schemas = @('rime_mint.schema.yaml', 'wubi86_jidian.schema.yaml')
+
+# Top-level blocks that belong to dropped schemes or dropped reverse lookups.
+$blocks = @('wubi98_mint', 'stroke', 'radical_reverse_lookup', 'reverse_lookup',
+            'melt_eng', 'cn_en', 'reduce_english_filter')
+
+# Dependency entries, segmentors, translators and filters pointing at dropped
+# parts. radical_reverse_lookup is the translator that consumed radical_pinyin.
+$dropped = 'radical_pinyin|radical_reverse_lookup|wubi98_mint|stroke|melt_eng|cn_en'
+
+foreach ($name in $schemas) {
+  $schemaPath = Join-Path $DataDir $name
+  if (-not (Test-Path -LiteralPath $schemaPath)) {
+    Write-Error "missing schema: $schemaPath"
+    exit 1
+  }
+  $text = Read-Text $schemaPath
+
+  # Drop whole top-level blocks (definition + its indented body).
+  # Keep it line-based: a dotall match would swallow the rest of the file.
+  foreach ($block in $blocks) {
+    $text = [regex]::Replace($text, "(?m)^$block`:\r?\n(?:[ \t]+[^\r\n]*\r?\n|\r?\n)*", "")
+  }
+
+  # Drop the now orphaned comment headers of the removed blocks.
+  $text = [regex]::Replace($text, '(?m)^#[^\r\n]*(英文|混输|中英)[^\r\n]*\r?\n', '')
+  $text = [regex]::Replace($text, '(?m)^#[^\r\n]*(reduce_english_filter|autocap_filter|候选位词库)[^\r\n]*\r?\n', '')
+
+  # Drop dependency entries and segmentor/translator references.
+  $text = [regex]::Replace($text, "(?m)^[ \t]*-[ \t]+($dropped)\b.*\r?\n", '')
+  $text = [regex]::Replace($text, "(?m)^[ \t]*-[ \t]+[A-Za-z_]+@($dropped)\b.*\r?\n", '')
+  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+table_translator@(melt_eng|cn_en)\b.*\r?\n', '')
+
+  # English-only lua filters: nothing left for them to work on.
+  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+lua_filter@\*(autocap_filter|reduce_english_filter)\b.*\r?\n', '')
+
+  # Drop recognizer patterns that point at the removed reverse-lookup tags.
+  $text = [regex]::Replace($text, '(?m)^[ \t]+(wubi98_mint|stroke|radical_lookup):[ \t]*".*"[ \t]*\r?\n', '')
+
+  # Without the English scheme the uppercase letters in the speller alphabet
+  # only produce empty candidate pages; let them pass through to the app.
+  $text = [regex]::Replace($text, '(?m)^([ \t]*alphabet:[ \t]*)zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA[ \t]*\r?\n', '${1}zyxwvutsrqponmlkjihgfedcba' + "`r`n")
+
+  Write-Text $schemaPath $text
+  Write-Output "trimmed $name"
 }
-$text = Read-Text $schemaPath
-
-# Drop whole top-level blocks (definition + its indented body).
-# Keep it line-based: a dotall match would swallow the rest of the file.
-foreach ($block in @('wubi98_mint', 'stroke', 'radical_reverse_lookup', 'reverse_lookup')) {
-  $text = [regex]::Replace($text, "(?m)^$block`:\r?\n(?:[ \t]+[^\r\n]*\r?\n|\r?\n)*", "")
-}
-
-# Drop dependency entries and segmentor/translator references.
-$text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+(radical_pinyin|wubi98_mint|stroke)\b.*\r?\n', '')
-$text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+(affix_segmentor|reverse_lookup_translator)@(wubi98_mint|radical_reverse_lookup|stroke)\b.*\r?\n', '')
-
-# Drop recognizer patterns that point at the removed reverse-lookup tags.
-$text = [regex]::Replace($text, '(?m)^[ \t]+(wubi98_mint|stroke|radical_lookup):[ \t]*".*"[ \t]*\r?\n', '')
-
-Write-Text $schemaPath $text
-Write-Output "trimmed rime_mint.schema.yaml"
 
 # ---- default.yaml ---------------------------------------------------------
 $defaultPath = Join-Path $DataDir 'default.yaml'

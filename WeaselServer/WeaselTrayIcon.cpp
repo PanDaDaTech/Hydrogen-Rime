@@ -4,10 +4,15 @@
 
 // nasty
 #include <resource.h>
+#include <WeaselUtility.h>
 
-static UINT mode_icon[] = {IDI_ZH, IDI_ZH, IDI_EN, IDI_RELOAD};
-static const WCHAR* mode_label[] = {NULL, /*L"中文"*/ NULL, /*L"西文"*/ NULL,
-                                    L"Under maintenance"};
+// Pick the black or white glyph set according to the system light/dark state.
+static UINT ModeIcon(int mode) {
+  static const UINT kLight[] = {IDI_ZH, IDI_ZH, IDI_EN, IDI_RELOAD};
+  static const UINT kDark[] = {IDI_ZH_DARK, IDI_ZH_DARK, IDI_EN_DARK,
+                               IDI_RELOAD};
+  return IsUserDarkMode() ? kDark[mode] : kLight[mode];
+}
 
 WeaselTrayIcon::WeaselTrayIcon(weasel::UI& ui)
     : m_style(ui.style()),
@@ -15,14 +20,15 @@ WeaselTrayIcon::WeaselTrayIcon(weasel::UI& ui)
       m_mode(INITIAL),
       m_schema_zhung_icon(),
       m_schema_ascii_icon(),
-      m_disabled(false) {}
+      m_disabled(false),
+      m_dark(IsUserDarkMode() != 0) {}
 
 void WeaselTrayIcon::CustomizeMenu(HMENU hMenu) {}
 
 BOOL WeaselTrayIcon::Create(HWND hTargetWnd) {
   HMODULE hModule = GetModuleHandle(NULL);
   CIcon icon;
-  icon.LoadIconW(IDI_ZH);
+  icon.LoadIconW(ModeIcon(ZHUNG));
   BOOL bRet =
       CSystemTray::Create(hModule, NULL, WM_WEASEL_TRAY_NOTIFY,
                           get_weasel_ime_name().c_str(), icon, IDR_MENU_POPUP);
@@ -79,6 +85,11 @@ void WeaselTrayIcon::DisableRefresh() {
 }
 
 void WeaselTrayIcon::Refresh(const WeaselTrayIconState& state) {
+  // Follow the system light/dark state: re-apply the icon when it changes.
+  if ((IsUserDarkMode() != 0) != m_dark) {
+    m_dark = (IsUserDarkMode() != 0);
+    m_mode = INITIAL;
+  }
   if (!state.display_tray_icon &&
       !state.disabled)  // display notification when deploying
   {
@@ -109,25 +120,20 @@ void WeaselTrayIcon::Refresh(const WeaselTrayIconState& state) {
     m_schema_ascii_icon = state.current_ascii_icon;
     if (mode == ASCII) {
       if (m_schema_ascii_icon.empty())
-        SetIcon(mode_icon[mode]);
+        SetIcon(ModeIcon(mode));
       else
         SetIcon(m_schema_ascii_icon.c_str());
     } else if (mode == ZHUNG) {
       if (m_schema_zhung_icon.empty())
-        SetIcon(mode_icon[mode]);
+        SetIcon(ModeIcon(mode));
       else
         SetIcon(m_schema_zhung_icon.c_str());
     } else
-      SetIcon(mode_icon[mode]);
+      SetIcon(ModeIcon(mode));
 
-    if (mode_label[mode] && m_disabled == false) {
-      CString info;
-      info.LoadStringW(IDS_STR_UNDER_MAINTENANCE);
-      ShowBalloon(info, get_weasel_ime_name().c_str());
-      m_disabled = true;
-    }
-    if (m_mode != DISABLED)
-      m_disabled = false;
+    // No "under maintenance" tray balloon: it popped up on syncing, deploying
+    // and start-up, which was more noise than information.
+    m_disabled = (mode == DISABLED);
   } else if (!Visible()) {
     ShowIcon();
   }

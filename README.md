@@ -1,117 +1,106 @@
-﻿【小狼毫】輸入法
-================
+﻿# 轻韵 Hydrogen-Rime
 
-基於 中州韻輸入法引擎／Rime Input Method Engine 等開源技術
+基于 [中州韵输入法引擎 / Rime](https://rime.im/) 与 [小狼毫 Weasel](https://github.com/rime/weasel) 的 Windows 简体中文发行版。面向大陆用户与 WinPE 环境做了取舍：默认简体、默认现代主题、安装即用。
 
-式恕堂 版權所無
+- 简写：**HRime**
+- 上游：`rime/weasel`
+- 授权：GPLv3
 
-[![Download](https://img.shields.io/github/v/release/rime/weasel)](https://github.com/rime/weasel/releases/latest)
-[![Build status](https://github.com/rime/weasel/actions/workflows/commit-ci.yml/badge.svg)](https://github.com/rime/weasel/actions/workflows/commit-ci.yml)
-[![GitHub Tag](https://img.shields.io/github/tag/rime/weasel.svg)](https://github.com/rime/weasel)
+## 与上游的差异
 
-授權條款：GPLv3
+### 简体中文优先
 
-項目主頁：https://rime.im
+- 只注册简体中文（`zh-CN`）语言配置，不再提供繁体、香港、澳门、新加坡选项，避免语言栏里出现多个重复条目。
+- 全部界面文案按大陆用语重做：设置、数据同步、检查更新、方案菜单等，不再是繁体或“台味简体”。
+- 安装器与部署器只保留简体中文和英文两套资源。
 
-您可能還需要 RIME 用於其他操作系統的發行版：
+### 内置输入方案
 
-  * ibus-rime、fcitx5-rime 或 fcitx-rime 用於 Linux
-  * 【鼠鬚管】用於 macOS （64位）
+安装时可选三种模式，部署时只生成所选方案，减少首次部署时间：
 
-安裝輸入法
-----------
+| 模式 | 方案 |
+| :--- | :--- |
+| 纯拼音 | 薄荷拼音 `rime_mint` |
+| 纯五笔 | 五笔 86 `wubi86_jidian` / 五笔 98 `wubi98_mint` |
+| 混输（默认） | 五笔 + 拼音，五笔方案内可直接用拼音反查、混打 |
 
-本品適用於 Windows 8.1 ~ Windows 11
+- 词库使用 [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice) 的字表与基础词库，体积更小。
+- 「词语联想」可在安装时勾选，也可安装后重新运行安装选项修改。
 
-初次安裝時，安裝程序將顯示「安裝選項」對話框。
+### 外观
 
-若要將【小狼毫】註冊到繁體中文（臺灣）鍵盤佈局，請在「輸入語言」欄選擇「中文（臺灣）」，再點擊「安裝」按鈕。
+- 默认 Win11 浅色 / 深色主题，跟随系统自动切换；候选窗、托盘图标、语言栏图标一并适配深色模式。
+- 托盘图标使用黑白两套字形，不再出现深色任务栏上看不清的情况。
+- 去掉部署、同步时的「维护中」气泡提示。
 
-安裝完成後，仍可由開始菜單打開「安裝選項」更改輸入語言。
+### WinPE 适配
 
-使用輸入法
-----------
+- 服务端不再拒绝 `SYSTEM` 用户，PE 的 SYSTEM 桌面可以直接运行算法服务。
+- `cmd.exe` / `conhost.exe` 默认不再强制英文模式，命令行里也能直接打中文。
+- 安装完成后检测 PE 环境，重启 `ctfmon.exe` 与 `explorer.exe`，让新安装的 TSF DLL 立刻生效。
+- 安装器提供静默参数，便于写进 PE 启动脚本。
 
-選取輸入法指示器菜單裏的【中】字樣圖標，開始用小狼毫寫字。
+### 稳定性
 
-可通過快捷鍵 <kbd>Ctrl+`</kbd> 或 <kbd>F4</kbd> 呼出方案選單、切換輸入方式。
+- 客户端管道 I/O 全部限时：连接 1 秒、读写 2 秒，超时即断开并进入退避。服务端繁忙或未启动时，输入法切换不再冻结应用 UI 线程（上游长期存在的问题，在 PE 上尤其明显）。
+- 服务端不可达时按 5 秒节流尝试拉起，不再每次按键都等待。
 
-定製輸入法
-----------
+### 其他
 
-通過 開始菜單 » 小狼毫輸入法 訪問設定工具及常用位置。
+- 移除 WinSparkle 自动更新，安装包不再附带更新组件；版本更新由发布页手动下载。
+- 安装包文件名、卸载项、开始菜单、程序集信息统一为 Hydrogen-Rime / 轻韵。
 
-用戶詞庫、配置文件位於 `%AppData%\Rime`，可通過菜單中的「用戶文件夾」打開。高水平玩家調教 Rime 輸入法常會用到。
+## 安装
 
-修改詞庫、配置文件後，須「重新部署」方可生效。
+系统要求：Windows 8.1 及以上（32 位 / 64 位 / ARM64）。
 
-定製 Rime 的方法，請參考 Wiki [《定製指南》](https://github.com/rime/home/wiki/CustomizationGuide)。如需定製 Weasel 獨有的樣式和行為，請參考本倉庫 [Wiki 頁面](https://github.com/rime/weasel/wiki)。
+1. 从 [Releases](https://github.com/PanDaDaTech/Hydrogen-Rime/releases) 下载 `hrime-*-installer.exe`。
+2. 运行安装器，选择 Rime 用户目录、输入模式与是否启用词语联想。
+3. 安装完成后，用 `Ctrl+空格` 或 `Win+空格` 切换到「轻韵」。
 
-致謝
-----
+静默安装：
 
-### 輸入方案設計：
+```bat
+hrime-0.18.0.0-installer.exe /S /PY      :: 纯拼音
+hrime-0.18.0.0-installer.exe /S /WB      :: 纯五笔
+hrime-0.18.0.0-installer.exe /S /HS      :: 混输（默认）
+hrime-0.18.0.0-installer.exe /S /NOASS   :: 关闭词语联想
+```
 
-  * 【朙月拼音】系列及【八股文】詞典
-    - 部分數據來源於 CC-CEDICT、Android 拼音、新酷音、opencc 等開源項目
-    - 維護者：佛振、瑾昀
-  * 【注音／地球拼音】
-    - 維護者：佛振、瑾昀
-  * 【倉頡五代】
-    - 發明人：朱邦復先生
-    - 碼表源自 www.chinesecj.com
-    - 構詞碼表作者：惜緣
+### WinPE
 
-  【五笔】【粵拼】【上海／蘇州吳語】【中古漢語拼音】【國際音標】等衆多方案
-  不再以安裝包預裝形式提供。可由 <https://github.com/rime/plum> 下載安裝。
+安装器会自动处理服务启动与外壳重载。若要把输入法固化进 PE 镜像：
 
-### 程序設計：
+1. 正常安装，或把程序目录整体复制到镜像。
+2. 将 `WeaselServer.exe`、`WeaselDeployer.exe`、`rime.dll`、`weasel*.dll` 与 `data\` 放到镜像内固定路径。
+3. 在 PE 启动脚本中执行一次 `WeaselDeployer.exe /deploy`，随后启动 `WeaselServer.exe`。
+4. 用户目录默认写入 `%APPDATA%\Rime`，PE 下通常是 `X:\Users\Default\AppData\Roaming\Rime`；RAM 盘上的改动重启即失效，需要持久化时请写进镜像。
 
-  * [佛振](https://github.com/lotem)
-  * [鄒旭](https://github.com/zouxu09)
-  * [Xiangyan Sun](https://github.com/wishstudio)
-  * [Prcuvu](https://github.com/Prcuvu)
-  * [nameoverflow](https://github.com/nameoverflow)
-  * [fxliang](https://github.com/fxliang)
-  * [Azuk 443](https://github.com/determ1ne)
+## 使用
 
-  查看更多 [代碼貢獻者](https://github.com/rime/weasel/graphs/contributors)
+- `Ctrl+`` 或 `F4`：呼出方案菜单，切换输入方案或模式。
+- 托盘菜单：输入法设置、用户词典管理、数据同步、重新部署、用户文件夹。
+- 用户词库与配置位于 `%APPDATA%\Rime`，修改后需「重新部署」生效。
 
-### 美術：
+定制方法见 Rime 官方 [《定制指南》](https://github.com/rime/home/wiki/CustomizationGuide) 与本仓库 [Wiki](https://github.com/PanDaDaTech/Hydrogen-Rime/wiki)。
 
-  * 圖標設計／[Patricivs](https://github.com/Patricivs)
-  * 配色方案／Aben、P1461、Patricivs、skoj、佛振、五磅兔
+## 构建
 
-### 本品引用了以下開源軟件：
+依赖 Visual Studio 2022、Boost 1.84、NSIS、librime 子模块。
 
-  * [Boost C++ Libraries](http://www.boost.org/) (Boost Software License)
-  * [curl](https://curl.haxx.se/) (MIT/X derivate license)
-  * [google-glog](https://github.com/google/glog) (BSD 3-Clause License)
-  * [Google Test](https://github.com/google/googletest) (BSD 3-Clause License)
-  * [LevelDB](https://github.com/google/leveldb) (BSD 3-Clause License)
-  * [librime](https://github.com/rime/librime) (BSD 3-Clause License)
-  * [marisa-trie](https://github.com/s-yata/marisa-trie) (BSD 2-Clause License, LGPL 2.1)
-  * [OpenCC / 開放中文轉換](https://github.com/BYVoid/OpenCC) (Apache License 2.0)
-  * [plum](https://github.com/rime/plum) (GNU Lesser General Public License v3.0)
-  * [WinSparkle](https://github.com/vslavik/winsparkle) (MIT License)
-  * [yaml-cpp](https://github.com/jbeder/yaml-cpp) (MIT License)
-  * [7-Zip](https://www.7-zip.org) (GNU LGPLv2.1+ with unRAR restriction)
+```bat
+git submodule update --init --recursive
+build.bat arm64 installer
+```
 
-問題與反饋
-----------
+产物在 `output\archives\`。CI 使用 GitHub Actions，推送到任意分支即触发构建，打 `x.y.z` 标签会生成草稿 Release。
 
-發現程序有 bug，請到 GitHub 反饋
-<https://github.com/rime/weasel/issues>
+## 致谢
 
-歡迎提交 pull request
-<https://github.com/rime/weasel/pulls>
+- [Rime](https://rime.im/) / [Weasel](https://github.com/rime/weasel)：输入法引擎与 Windows 前端。
+- [雾凇拼音](https://github.com/iDvel/rime-ice)、[薄荷拼音](https://github.com/Mintimate/oh-my-rime)：词库与方案。
+- 上游作者佛振（式恕堂）及所有 Rime 贡献者。
 
-Rime 輸入法（不限於 Windows 平臺）功能、使用方法與配置相關的問題，請反饋到
-<https://github.com/rime/home/issues>
+## 许可
 
-聯繫方式
---------
-
-技術交流，歡迎光臨 [Rime 代碼之家](https://github.com/rime/home)，或致信 Rime 開發者 <rimeime@gmail.com>
-
-謝謝！
+GPLv3，详见 [LICENSE.txt](LICENSE.txt)。

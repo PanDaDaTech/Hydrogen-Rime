@@ -9,7 +9,6 @@
 #include <WeaselUI.h>
 #include <RimeWithWeasel.h>
 #include <WeaselUtility.h>
-#include <winsparkle.h>
 #include <functional>
 #include <ShellScalingApi.h>
 #include <WinUser.h>
@@ -38,13 +37,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
 
   // 防止服务进程开启输入法
   ImmDisableIME(-1);
-
-  WCHAR user_name[20] = {0};
-  DWORD size = _countof(user_name);
-  GetUserName(user_name, &size);
-  if (!_wcsicmp(user_name, L"SYSTEM")) {
-    return 1;
-  }
 
   HRESULT hRes = ::CoInitialize(NULL);
   // If you are running on NT 4.0 or higher you can use the following call
@@ -105,11 +97,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
         return 0;
     } else if (quit)
       return 0;
-  }
-
-  bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
-  if (check_updates) {
-    WeaselServerApp::check_update();
   }
 
   CreateDirectory(WeaselUserDataPath().c_str(), NULL);

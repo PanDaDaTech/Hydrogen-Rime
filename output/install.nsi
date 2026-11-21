@@ -1,11 +1,16 @@
 ﻿; weasel installation script
 !include FileFunc.nsh
 !include LogicLib.nsh
+!define MUI_FONT "Microsoft Yahei UI"
+!define MUI_FONTSIZE 9
 !include MUI2.nsh
 !include x64.nsh
 !include winVer.nsh
+!include nsDialogs.nsh
 
 Unicode true
+ManifestDPIAware true
+SetFont "Microsoft Yahei UI" 9
 
 ;--------------------------------
 ; General
@@ -18,29 +23,41 @@ Unicode true
 !define WEASEL_BUILD 0
 !endif
 
-!define WEASEL_ROOT $INSTDIR\weasel-${WEASEL_VERSION}
+!define WEASEL_ROOT $INSTDIR\hrime-${WEASEL_VERSION}
 !define REG_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Weasel"
 
 ; The name of the installer
-Name "小狼毫 ${WEASEL_VERSION}"
+Name "轻韵 Hydrogen-Rime ${WEASEL_VERSION}"
 
 ; The file to write
-OutFile "archives\weasel-${PRODUCT_VERSION}-installer.exe"
+OutFile "archives\hrime-${PRODUCT_VERSION}-installer.exe"
 
 VIProductVersion "${WEASEL_VERSION}.${WEASEL_BUILD}"
-VIAddVersionKey /LANG=2052 "ProductName" "小狼毫"
-VIAddVersionKey /LANG=2052 "Comments" "Powered by RIME | 中州韻輸入法引擎"
-VIAddVersionKey /LANG=2052 "CompanyName" "式恕堂"
+VIAddVersionKey /LANG=2052 "ProductName" "轻韵 Hydrogen-Rime"
+VIAddVersionKey /LANG=2052 "Comments" "Powered by RIME | 中州韵输入法引擎"
+VIAddVersionKey /LANG=2052 "CompanyName" "PanDaDaTech"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Copyleft RIME Developers"
-VIAddVersionKey /LANG=2052 "FileDescription" "小狼毫輸入法"
+VIAddVersionKey /LANG=2052 "FileDescription" "轻韵输入法"
 VIAddVersionKey /LANG=2052 "FileVersion" "${WEASEL_VERSION}"
 
 !define MUI_ICON ..\resource\weasel.ico
 SetCompressor /SOLID lzma
 
-
 ; Request application privileges for Windows Vista
 RequestExecutionLevel admin
+
+;--------------------------------
+
+; Variables
+Var RimeUserDir
+Var RimeUserDirText
+Var RimeUserDirDialog
+Var RimeModePy
+Var RimeModeWb
+Var RimeModeHs
+Var RimeWordAssoc
+Var InputMode
+Var WordAssoc
 
 ;--------------------------------
 
@@ -48,6 +65,8 @@ RequestExecutionLevel admin
 
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
 !insertmacro MUI_PAGE_DIRECTORY
+Page custom RimeUserDirPage RimeUserDirPageLeave
+Page custom RimeFeaturesPage RimeFeaturesPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -59,60 +78,162 @@ RequestExecutionLevel admin
 
 ; Languages
 
-!insertmacro MUI_LANGUAGE "TradChinese"
-LangString DISPLAYNAME ${LANG_TRADCHINESE} "小狼毫輸入法"
-LangString LNKFORMANUAL ${LANG_TRADCHINESE} "【小狼毫】說明書"
-LangString LNKFORSETTING ${LANG_TRADCHINESE} "【小狼毫】輸入法設定"
-LangString LNKFORDICT ${LANG_TRADCHINESE} "【小狼毫】用戶詞典管理"
-LangString LNKFORSYNC ${LANG_TRADCHINESE} "【小狼毫】用戶資料同步"
-LangString LNKFORDEPLOY ${LANG_TRADCHINESE} "【小狼毫】重新部署"
-LangString LNKFORSERVER ${LANG_TRADCHINESE} "小狼毫算法服務"
-LangString LNKFORUSERFOLDER ${LANG_TRADCHINESE} "【小狼毫】用戶文件夾"
-LangString LNKFORAPPFOLDER ${LANG_TRADCHINESE} "【小狼毫】程序文件夾"
-LangString LNKFORUPDATER ${LANG_TRADCHINESE} "【小狼毫】檢查新版本"
-LangString LNKFORSETUP ${LANG_TRADCHINESE} "【小狼毫】安裝選項"
-LangString LNKFORUNINSTALL ${LANG_TRADCHINESE} "卸載小狼毫"
-LangString CONFIRMATION ${LANG_TRADCHINESE} "安裝前，請先卸載舊版本的小狼毫。$\n$\n按下「確定」移除舊版本，按下「取消」放棄本次安裝。"
-LangString SYSTEMVERSIONNOTOK ${LANG_TRADCHINESE} "您的系统不被支持，最低系統要求:Windows 8.1!"
-LangString AUTOCHKUPDATE ${LANG_TRADCHINESE} "自動檢查版本更新？"
-
 !insertmacro MUI_LANGUAGE "SimpChinese"
-LangString DISPLAYNAME ${LANG_SIMPCHINESE} "小狼毫输入法"
-LangString LNKFORMANUAL ${LANG_SIMPCHINESE} "【小狼毫】说明书"
-LangString LNKFORSETTING ${LANG_SIMPCHINESE} "【小狼毫】输入法设定"
-LangString LNKFORDICT ${LANG_SIMPCHINESE} "【小狼毫】用户词典管理"
-LangString LNKFORSYNC ${LANG_SIMPCHINESE} "【小狼毫】用户资料同步"
-LangString LNKFORDEPLOY ${LANG_SIMPCHINESE} "【小狼毫】重新部署"
-LangString LNKFORSERVER ${LANG_SIMPCHINESE} "小狼毫算法服务"
-LangString LNKFORUSERFOLDER ${LANG_SIMPCHINESE} "【小狼毫】用户文件夹"
-LangString LNKFORAPPFOLDER ${LANG_SIMPCHINESE} "【小狼毫】程序文件夹"
-LangString LNKFORUPDATER ${LANG_SIMPCHINESE} "【小狼毫】检查新版本"
-LangString LNKFORSETUP ${LANG_SIMPCHINESE} "【小狼毫】安装选项"
-LangString LNKFORUNINSTALL ${LANG_SIMPCHINESE} "卸载小狼毫"
-LangString CONFIRMATION ${LANG_SIMPCHINESE} '安装前，请先卸载旧版本的小狼毫。$\n$\n点击 "确定" 移除旧版本，或点击 "取消" 放弃本次安装。'
-LangString SYSTEMVERSIONNOTOK ${LANG_SIMPCHINESE} "您的系統不被支持，最低系统要求:Windows 8.1!"
-LangString AUTOCHKUPDATE ${LANG_SIMPCHINESE} "自动检查版本更新？"
+LangString DISPLAYNAME ${LANG_SIMPCHINESE} "轻韵 Hydrogen-Rime"
+LangString LNKFORMANUAL ${LANG_SIMPCHINESE} "【轻韵】说明书"
+LangString LNKFORSETTING ${LANG_SIMPCHINESE} "【轻韵】输入法设置"
+LangString LNKFORDICT ${LANG_SIMPCHINESE} "【轻韵】用户词典管理"
+LangString LNKFORSYNC ${LANG_SIMPCHINESE} "【轻韵】用户数据同步"
+LangString LNKFORDEPLOY ${LANG_SIMPCHINESE} "【轻韵】重新部署"
+LangString LNKFORSERVER ${LANG_SIMPCHINESE} "轻韵算法服务"
+LangString LNKFORUSERFOLDER ${LANG_SIMPCHINESE} "【轻韵】用户文件夹"
+LangString LNKFORAPPFOLDER ${LANG_SIMPCHINESE} "【轻韵】程序文件夹"
+LangString LNKFORSETUP ${LANG_SIMPCHINESE} "【轻韵】安装选项"
+LangString LNKFORUNINSTALL ${LANG_SIMPCHINESE} "卸载轻韵"
+LangString CONFIRMATION ${LANG_SIMPCHINESE} '安装前，请先卸载旧版本的轻韵。$\n$\n点击 "确定" 移除旧版本，或点击 "取消" 放弃本次安装。'
+LangString SYSTEMVERSIONNOTOK ${LANG_SIMPCHINESE} "您的系统不被支持，最低系统要求：Windows 8.1"
 
 !insertmacro MUI_LANGUAGE "English"
-LangString DISPLAYNAME ${LANG_ENGLISH} "Weasel"
-LangString LNKFORMANUAL ${LANG_ENGLISH} "Weasel Manual"
-LangString LNKFORSETTING ${LANG_ENGLISH} "Weasel Settings"
-LangString LNKFORDICT ${LANG_ENGLISH} "Weasel Dictionary Manager"
-LangString LNKFORSYNC ${LANG_ENGLISH} "Weasel Sync User Profile"
-LangString LNKFORDEPLOY ${LANG_ENGLISH} "Weasel Deploy"
-LangString LNKFORSERVER ${LANG_ENGLISH} "Weasel Server"
-LangString LNKFORUSERFOLDER ${LANG_ENGLISH} "Weasel User Folder"
-LangString LNKFORAPPFOLDER ${LANG_ENGLISH} "Weasel App Folder"
-LangString LNKFORUPDATER ${LANG_ENGLISH} "Weasel Check for Updates"
-LangString LNKFORSETUP ${LANG_ENGLISH} "Weasel Installation Preference"
-LangString LNKFORUNINSTALL ${LANG_ENGLISH} "Uninstall Weasel"
-LangString CONFIRMATION ${LANG_ENGLISH} "Before installation, please uninstall the old version of Weasel.$\n$\nPress 'OK' to remove the old version, or 'Cancel' to abort installation."
+LangString DISPLAYNAME ${LANG_ENGLISH} "Hydrogen-Rime"
+LangString LNKFORMANUAL ${LANG_ENGLISH} "Hydrogen-Rime Manual"
+LangString LNKFORSETTING ${LANG_ENGLISH} "Hydrogen-Rime Settings"
+LangString LNKFORDICT ${LANG_ENGLISH} "Hydrogen-Rime Dictionary Manager"
+LangString LNKFORSYNC ${LANG_ENGLISH} "Hydrogen-Rime Sync User Data"
+LangString LNKFORDEPLOY ${LANG_ENGLISH} "Hydrogen-Rime Deploy"
+LangString LNKFORSERVER ${LANG_ENGLISH} "Hydrogen-Rime Server"
+LangString LNKFORUSERFOLDER ${LANG_ENGLISH} "Hydrogen-Rime User Folder"
+LangString LNKFORAPPFOLDER ${LANG_ENGLISH} "Hydrogen-Rime Program Folder"
+LangString LNKFORSETUP ${LANG_ENGLISH} "Hydrogen-Rime Installation Options"
+LangString LNKFORUNINSTALL ${LANG_ENGLISH} "Uninstall Hydrogen-Rime"
+LangString CONFIRMATION ${LANG_ENGLISH} "Before installation, please uninstall the old version of Hydrogen-Rime.$\n$\nPress 'OK' to remove the old version, or 'Cancel' to abort installation."
 LangString SYSTEMVERSIONNOTOK ${LANG_ENGLISH} "Your system not supported, minimium system required: Windows 8.1!"
-LangString AUTOCHKUPDATE ${LANG_ENGLISH} "Automatically check for updates?"
 
 ;--------------------------------
 
+; User data directory page
+
+Function RimeUserDirPage
+  !insertmacro MUI_HEADER_TEXT "选择 Rime 用户目录" "用于保存用户词典与个人配置。"
+  nsDialogs::Create 1018
+  Pop $RimeUserDirDialog
+  ${If} $RimeUserDirDialog == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateGroupBox} 0 0 100% 44u "Rime 用户目录"
+  Pop $0
+
+  ${NSD_CreateText} 6% 14u 68% 12u "$RimeUserDir"
+  Pop $RimeUserDirText
+
+  ${NSD_CreateButton} 76% 14u 18% 12u "浏览…"
+  Pop $0
+  ${NSD_OnClick} $0 RimeUserDirBrowse
+
+  nsDialogs::Show
+FunctionEnd
+
+Function RimeUserDirBrowse
+  ${NSD_GetText} $RimeUserDirText $0
+  nsDialogs::SelectFolderDialog "选择 Rime 用户目录" "$0"
+  Pop $0
+  ${If} $0 != error
+    ${NSD_SetText} $RimeUserDirText "$0"
+  ${EndIf}
+FunctionEnd
+
+Function RimeUserDirPageLeave
+  ${NSD_GetText} $RimeUserDirText $RimeUserDir
+FunctionEnd
+
+;--------------------------------
+; Feature selection page (input mode + word association)
+
+Function RimeFeaturesPage
+  !insertmacro MUI_HEADER_TEXT "选择功能" "选择输入模式与词语联想。"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateGroupBox} 0 0 100% 52u "输入模式"
+  Pop $0
+  ${NSD_CreateRadioButton} 6% 14u 88% 10u "纯拼音输入（薄荷拼音）"
+  Pop $RimeModePy
+  ${NSD_CreateRadioButton} 6% 26u 88% 10u "纯五笔输入（五笔86 / 五笔98）"
+  Pop $RimeModeWb
+  ${NSD_CreateRadioButton} 6% 38u 88% 10u "混输模式（五笔 + 拼音）"
+  Pop $RimeModeHs
+  ${NSD_CreateCheckBox} 0 58u 100% 10u "启用词语联想"
+  Pop $RimeWordAssoc
+
+  ${If} $InputMode == "py"
+    ${NSD_SetState} $RimeModePy ${BST_CHECKED}
+  ${ElseIf} $InputMode == "wb"
+    ${NSD_SetState} $RimeModeWb ${BST_CHECKED}
+  ${Else}
+    ${NSD_SetState} $RimeModeHs ${BST_CHECKED}
+  ${EndIf}
+  ${If} $WordAssoc == "1"
+    ${NSD_SetState} $RimeWordAssoc ${BST_CHECKED}
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function RimeFeaturesPageLeave
+  ${NSD_GetState} $RimeModePy $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $InputMode "py"
+  ${EndIf}
+  ${NSD_GetState} $RimeModeWb $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $InputMode "wb"
+  ${EndIf}
+  ${NSD_GetState} $RimeModeHs $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $InputMode "hs"
+  ${EndIf}
+  ${NSD_GetState} $RimeWordAssoc $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $WordAssoc "1"
+  ${Else}
+    StrCpy $WordAssoc "0"
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
+  ; Feature defaults; the command line overrides them. Option names are
+  ; case-insensitive (/WB, /wb, /Wb are all accepted). /S is handled by NSIS.
+  StrCpy $InputMode "hs"
+  StrCpy $WordAssoc "1"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/PY" $R1
+  IfErrors +2 0
+  StrCpy $InputMode "py"
+  ${GetOptions} $R0 "/WB" $R1
+  IfErrors +2 0
+  StrCpy $InputMode "wb"
+  ${GetOptions} $R0 "/HS" $R1
+  IfErrors +2 0
+  StrCpy $InputMode "hs"
+  ${GetOptions} $R0 "/ASS1" $R1
+  IfErrors +2 0
+  StrCpy $WordAssoc "1"
+  ${GetOptions} $R0 "/ASS0" $R1
+  IfErrors +2 0
+  StrCpy $WordAssoc "0"
+  ${GetOptions} $R0 "/NOASS" $R1
+  IfErrors +2 0
+  StrCpy $WordAssoc "0"
+
+  ; Silent install keeps the default user directory and skips the page.
+  ${IfNot} ${Silent}
+    ExpandEnvStrings $RimeUserDir "%APPDATA%\Rime"
+  ${EndIf}
+
   ; if not version >= 8.1, quit and MessageBox(if not silent)
   ${IfNot} ${AtLeastWin8.1}
     IfSilent toquit
@@ -237,9 +358,9 @@ program_files:
   File "rime-install-config.bat"
   File "start_service.bat"
   File "stop_service.bat"
-  File "weasel.dll"
+  File /nonfatal "weasel.dll"
   ${If} ${RunningX64}
-    File "weaselx64.dll"
+    File /nonfatal "weaselx64.dll"
   ${EndIf}
   ${If} ${IsNativeARM64}
     File /nonfatal "weaselARM.dll"
@@ -252,17 +373,14 @@ program_files:
       File "WeaselDeployer.exe"
       File "WeaselServer.exe"
       File "rime.dll"
-      File "WinSparkle.dll"
     ${ElseIf} ${IsNativeAMD64}
       File "WeaselDeployer.exe"
       File "WeaselServer.exe"
       File "rime.dll"
-      File "WinSparkle.dll"
     ${Else}
       File "Win32\WeaselDeployer.exe"
       File "Win32\WeaselServer.exe"
       File "Win32\rime.dll"
-      File "Win32\WinSparkle.dll"
     ${Endif}
   ; install x64 build for NativeAMD64_BELLOW_WINDOWS11
   ${Else} ; Windows 10 or bellow
@@ -270,62 +388,47 @@ program_files:
       File "WeaselDeployer.exe"
       File "WeaselServer.exe"
       File "rime.dll"
-      File "WinSparkle.dll"
     ${Else}
       File "Win32\WeaselDeployer.exe"
       File "Win32\WeaselServer.exe"
       File "Win32\rime.dll"
-      File "Win32\WinSparkle.dll"
     ${Endif}
   ${Endif}
 
   File "WeaselSetup.exe"
   File "WeaselLanguageProfile.ps1"
-  ; shared data files
+  ; shared data files (recurse so cn_dicts/en_dicts/lua/opencc are included)
   SetOutPath $INSTDIR\data
-  File "data\*.yaml"
-  File /nonfatal "data\*.txt"
-  File /nonfatal "data\*.gram"
-  ; opencc data files
-  SetOutPath $INSTDIR\data\opencc
-  File "data\opencc\*.json"
-  File "data\opencc\*.ocd*"
+  File /r "data\*.*"
 
   SetOutPath $INSTDIR
 
-  ; test /T flag for zh_TW locale
-  StrCpy $R2 "/i"
-  ${GetParameters} $R0
-  ClearErrors
-  ${GetOptions} $R0 "/S" $R1
-  IfErrors +2 0
-  StrCpy $R2 "/s"
-  ${GetOptions} $R0 "/T" $R1
-  IfErrors +2 0
-  StrCpy $R2 "/t"
+  ; Write the user data directory chosen during setup (empty = default).
+  ${If} $RimeUserDir != ""
+    WriteRegStr HKCU "Software\Rime\Weasel" "RimeUserDir" "$RimeUserDir"
+  ${EndIf}
 
-  ExecWait '"$INSTDIR\WeaselSetup.exe" $R2'
+  ; Write the feature selection for the deployer to consume.
+  WriteRegStr HKCU "Software\Rime\Weasel" "InputMode" "$InputMode"
+  WriteRegStr HKCU "Software\Rime\Weasel" "WordAssoc" "$WordAssoc"
+
+  ; Install the language profile silently; no interactive prompt.
+  ExecWait '"$INSTDIR\WeaselSetup.exe" /i'
 
   ; Write the uninstall keys for Windows
   WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayName" "$(DISPLAYNAME)"
   WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayIcon" '"$INSTDIR\WeaselServer.exe"'
   WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayVersion" "${WEASEL_VERSION}.${WEASEL_BUILD}"
   WriteRegStr HKLM "${REG_UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKLM "${REG_UNINST_KEY}" "Publisher" "式恕堂"
-  WriteRegStr HKLM "${REG_UNINST_KEY}" "URLInfoAbout" "https://rime.im/"
-  WriteRegStr HKLM "${REG_UNINST_KEY}" "HelpLink" "https://rime.im/docs/"
+  WriteRegStr HKLM "${REG_UNINST_KEY}" "Publisher" "PanDaDaTech"
+  WriteRegStr HKLM "${REG_UNINST_KEY}" "URLInfoAbout" "https://github.com/PanDaDaTech/Hydrogen-Rime"
+  WriteRegStr HKLM "${REG_UNINST_KEY}" "HelpLink" "https://github.com/PanDaDaTech/Hydrogen-Rime#readme"
   WriteRegDWORD HKLM "${REG_UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${REG_UNINST_KEY}" "NoRepair" 1
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  ; run as user...
-  IfSilent deploy_silently
-  ExecWait "$INSTDIR\WeaselDeployer.exe /install"
-  GoTo deploy_done
-
-  deploy_silently:
+  ; Deploy the workspace (silent).
   ExecWait "$INSTDIR\WeaselDeployer.exe /deploy"
-  deploy_done:
 
   ; don't redirect on 64 bit system for auto run setting
   ${If} ${IsNativeARM64}
@@ -338,15 +441,27 @@ program_files:
   ; Start WeaselServer
   Exec "$INSTDIR\WeaselServer.exe"
 
-  ; option CheckForUpdates
-  IfSilent DisableAutoCheckUpdate
-  MessageBox MB_YESNO|MB_ICONINFORMATION "$(AUTOCHKUPDATE)" IDYES EnableAutoCheckUpdate
-  DisableAutoCheckUpdate:
-  WriteRegStr HKCU "Software\Rime\Weasel\Updates" "CheckForUpdates" "0"
-  GoTo end
-  EnableAutoCheckUpdate:
-  WriteRegStr HKCU "Software\Rime\Weasel\Updates" "CheckForUpdates" "1"
-  end:
+  ; On WinPE the shell may have loaded the TSF DLL half-initialised during
+  ; installation; restart Explorer so it reloads it cleanly. MiniNT is the
+  ; canonical marker, but some PE builds strip it, so fall back to the
+  ; PE-only loader binaries.
+  StrCpy $R9 ""
+  ClearErrors
+  EnumRegKey $R9 HKLM "SYSTEM\CurrentControlSet\Control\MiniNT" 0
+  StrCmp $R9 "" 0 pe_restart_explorer
+  IfErrors pe_restart_explorer
+  IfFileExists "$SYSDIR\wpeinit.exe" pe_restart_explorer
+  IfFileExists "$SYSDIR\winpeshl.exe" pe_restart_explorer
+  Goto no_pe_restart
+pe_restart_explorer:
+  ; ctfmon keeps the previously installed WeaselTSF.dll loaded for the whole
+  ; session (it is started on demand, not at PE boot). Kill it first so the
+  ; next text input reloads the freshly installed DLL; it restarts on demand.
+  ExecWait 'taskkill /f /im ctfmon.exe'
+  ExecWait 'taskkill /f /im explorer.exe'
+  Sleep 800
+  Exec 'explorer.exe'
+no_pe_restart:
 
   ; Prompt reboot
   StrCmp $0 "Upgrade" 0 +2
@@ -366,7 +481,6 @@ Section "Start Menu Shortcuts"
   CreateShortCut "$SMPROGRAMS\$(DISPLAYNAME)\$(LNKFORSERVER).lnk" "$INSTDIR\WeaselServer.exe" "" "$INSTDIR\WeaselServer.exe" 0
   CreateShortCut "$SMPROGRAMS\$(DISPLAYNAME)\$(LNKFORUSERFOLDER).lnk" "$INSTDIR\WeaselServer.exe" "/userdir" "$SYSDIR\shell32.dll" 126
   CreateShortCut "$SMPROGRAMS\$(DISPLAYNAME)\$(LNKFORAPPFOLDER).lnk" "$INSTDIR\WeaselServer.exe" "/weaseldir" "$SYSDIR\shell32.dll" 19
-  CreateShortCut "$SMPROGRAMS\$(DISPLAYNAME)\$(LNKFORUPDATER).lnk" "$INSTDIR\WeaselServer.exe" "/update" "$SYSDIR\shell32.dll" 13
   CreateShortCut "$SMPROGRAMS\$(DISPLAYNAME)\$(LNKFORSETUP).lnk" "$INSTDIR\WeaselSetup.exe" "" "$SYSDIR\shell32.dll" 162
   CreateShortCut "$SMPROGRAMS\$(DISPLAYNAME)\$(LNKFORUNINSTALL).lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
 
@@ -395,11 +509,8 @@ Section "Uninstall"
 
   ; Remove files and uninstaller
   SetOutPath $TEMP
-  Delete  "$INSTDIR\data\opencc\*.*"
-  Delete  "$INSTDIR\data\*.*"
+  RMDir /r "$INSTDIR\data"
   Delete  "$INSTDIR\*.*"
-  RMDir  "$INSTDIR\data\opencc"
-  RMDir  "$INSTDIR\data"
   RMDir  "$INSTDIR"
   SetShellVarContext all
   Delete  "$SMPROGRAMS\$(DISPLAYNAME)\*.*"

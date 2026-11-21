@@ -138,8 +138,6 @@ STDMETHODIMP CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
   LANGID langid = get_language_id();
   if (langid == TEXTSERVICE_LANGID_HANS) {
     *pbstrToolTip = SysAllocString(L"左键切换模式，右键打开菜单");
-  } else if (langid == TEXTSERVICE_LANGID_HANT) {
-    *pbstrToolTip = SysAllocString(L"左鍵切換模式，右鍵打開菜單");
   } else {
     *pbstrToolTip = SysAllocString(
         L"Left-click to switch modes\n\nRight-click for more options");
@@ -166,8 +164,6 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
       HMENU menu;
       if (langid == TEXTSERVICE_LANGID_HANS) {
         menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP_HANS));
-      } else if (langid == TEXTSERVICE_LANGID_HANT) {
-        menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP_HANT));
       } else {
         menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP));
       }
@@ -198,9 +194,10 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
   if (ascii_mode) {
     if (_style.current_ascii_icon.empty())
-      *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+      *phIcon = (HICON)LoadImageW(
+          g_hInst, MAKEINTRESOURCEW(IsUserDarkMode() ? IDI_EN_DARK : IDI_EN),
+          IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+          GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
       *phIcon =
           (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
@@ -208,9 +205,10 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
                             GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
   } else {
     if (_style.current_zhung_icon.empty())
-      *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+      *phIcon = (HICON)LoadImageW(
+          g_hInst, MAKEINTRESOURCEW(IsUserDarkMode() ? IDI_ZH_DARK : IDI_ZH),
+          IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+          GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
       *phIcon =
           (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,

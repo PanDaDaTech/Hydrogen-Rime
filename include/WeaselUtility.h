@@ -195,9 +195,9 @@ inline std::wstring get_weasel_ime_name() {
       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE) ||
       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
-    return L"小狼毫";
+    return L"轻韵";
   } else {
-    return L"Weasel";
+    return L"Hydrogen-Rime";
   }
 }
 
@@ -220,12 +220,10 @@ inline LANGID get_language_id() {
   std::wstring lang{};
   if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                         L"Language", lang) == ERROR_SUCCESS) {
-    if (lang == L"chs")
-      return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
-    else if (lang == L"cht")
-      return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL);
-    else if (lang == L"eng")
+    if (lang == L"eng")
       return MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+    // Hydrogen-Rime ships Simplified Chinese only.
+    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
   }
   LANGID langId = GetUserDefaultUILanguage();
   if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
@@ -234,7 +232,8 @@ inline LANGID get_language_id() {
   } else if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
              langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
              langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
-    langId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL);
+    // Traditional Chinese locales fall back to Simplified.
+    langId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
   } else {
     langId = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
   }

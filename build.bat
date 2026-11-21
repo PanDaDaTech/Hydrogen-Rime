@@ -292,8 +292,54 @@ rem ---------------------------------------------------------------------------
   set plum_dir=plum
   set rime_dir=output/data
   set WSLENV=plum_dir:rime_dir
+  rem oh-my-rime needs its "full" recipe, which also installs dicts/ and lua/
+  if not defined WEASEL_BUNDLED_RECIPES set WEASEL_BUNDLED_RECIPES=prelude Mintimate/oh-my-rime:plum/full
   bash plum/rime-install %WEASEL_BUNDLED_RECIPES%
   if errorlevel 1 goto error
+  rem the recipe does not always copy the sub-directories; take them from the clone
+  set oh_my_rime=%WEASEL_ROOT%\plum\package\Mintimate\oh-my-rime
+  if exist "%oh_my_rime%\dicts" xcopy /e /i /y /q "%oh_my_rime%\dicts" "output\data\dicts" >nul
+  if exist "%oh_my_rime%\lua" xcopy /e /i /y /q "%oh_my_rime%\lua" "output\data\lua" >nul
+  if exist "%oh_my_rime%\rime.lua" copy /y "%oh_my_rime%\rime.lua" output\data\rime.lua >nul
+  rem drop unused schemes; keep rime_mint / rime_mint_flypy / wubi86 / wubi98
+  rem and their dependencies (melt_eng, radical_pinyin)
+  del /q output\data\double_pinyin.schema.yaml output\data\double_pinyin_abc.schema.yaml output\data\double_pinyin_flypy.schema.yaml output\data\double_pinyin_mspy.schema.yaml output\data\double_pinyin_sogou.schema.yaml output\data\double_pinyin_ziguang.schema.yaml 2>nul
+  del /q output\data\t9.schema.yaml 2>nul
+  del /q output\data\terra_pinyin.schema.yaml output\data\terra_pinyin.dict.yaml output\data\terra_symbols.yaml 2>nul
+  del /q output\data\stroke.schema.yaml output\data\stroke.dict.yaml 2>nul
+  del /q output\data\radical_pinyin_flypy.schema.yaml 2>nul
+  rem replace the mint pinyin dictionaries with rime-ice's (smaller) word lists
+  if exist rime-ice-src rmdir /s /q rime-ice-src
+  git clone --depth 1 https://github.com/iDvel/rime-ice rime-ice-src
+  if errorlevel 1 goto error
+  if not exist output\data\cn_dicts mkdir output\data\cn_dicts
+  copy /y rime-ice-src\cn_dicts\8105.dict.yaml output\data\cn_dicts\ >nul
+  copy /y rime-ice-src\cn_dicts\base.dict.yaml output\data\cn_dicts\ >nul
+  copy /y rime-ice-src\cn_dicts\others.dict.yaml output\data\cn_dicts\ >nul
+  copy /y "%WEASEL_ROOT%\resource\rime_mint.dict.yaml" output\data\rime_mint.dict.yaml >nul
+  rmdir /s /q rime-ice-src
+  rem drop the big mint/wanxiang and unused dictionaries
+  del /q output\data\dicts\rime_mint.chars.dict.yaml output\data\dicts\rime_mint.base.dict.yaml output\data\dicts\rime_mint.correlation.dict.yaml output\data\dicts\rime_mint.compatible.dict.yaml output\data\dicts\rime_mint.places.dict.yaml output\data\dicts\rime_mint.ext.dict.yaml 2>nul
+  del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt 2>nul
+  rem enable wubi <-> pinyin mixed input: let abc_segmentor also tag rime_mint
+  if exist output\data\wubi86_jidian.schema.yaml (
+    >> output\data\wubi86_jidian.schema.yaml (
+      echo.
+      echo abc_segmentor:
+      echo   extra_tags:
+      echo     - rime_mint
+    )
+  )
+  if exist output\data\wubi98_mint.schema.yaml (
+    >> output\data\wubi98_mint.schema.yaml (
+      echo.
+      echo abc_segmentor:
+      echo   extra_tags:
+      echo     - rime_mint
+    )
+  )
+  rem rime-ice ships its own weasel.yaml; keep ours (single Win11 theme)
+  copy /y "%WEASEL_ROOT%\resource\weasel.yaml" output\data\weasel.yaml >nul
   exit /b
 
 rem ---------------------------------------------------------------------------

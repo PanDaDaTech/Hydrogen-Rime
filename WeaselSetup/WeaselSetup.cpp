@@ -57,8 +57,9 @@ static std::wstring install_dir() {
 
 static int CustomInstall(bool installing) {
   std::wstring profile = L"hans";
-  bool silent = false;
+  bool silent = true;
   std::wstring user_dir;
+  (void)installing;
 
   const WCHAR KEY[] = L"Software\\Rime\\Weasel";
   HKEY hKey;
@@ -67,44 +68,18 @@ static int CustomInstall(bool installing) {
     WCHAR value[MAX_PATH];
     DWORD len = sizeof(value);
     DWORD type = 0;
-    DWORD data = 0;
     ret =
         RegQueryValueEx(hKey, L"RimeUserDir", NULL, &type, (LPBYTE)value, &len);
     if (ret == ERROR_SUCCESS && type == REG_SZ) {
       user_dir = value;
     }
-    len = sizeof(value);
-    ret = RegQueryValueEx(hKey, L"Profile", NULL, &type, (LPBYTE)value, &len);
-    if (ret == ERROR_SUCCESS && type == REG_SZ && value[0] != L'\0') {
-      profile = value;
-      if (installing)
-        silent = true;
-    } else {
-      len = sizeof(data);
-      ret = RegQueryValueEx(hKey, L"Hant", NULL, &type, (LPBYTE)&data, &len);
-      if (ret == ERROR_SUCCESS && type == REG_DWORD) {
-        profile = (data != 0) ? L"hant" : L"hans";
-        if (installing)
-          silent = true;
-      }
-    }
     RegCloseKey(hKey);
   }
+  // Hydrogen-Rime is Simplified Chinese only; ignore any legacy Profile/Hant
+  // value left by upstream Weasel.
   bool _has_installed = !installing && has_installed();
-  if (!silent) {
-    InstallOptionsDialog dlg;
-    dlg.installed = _has_installed;
-    dlg.profile = profile;
-    dlg.user_dir = user_dir;
-    if (IDOK != dlg.DoModal()) {
-      if (!installing)
-        return 1;  // aborted by user
-    } else {
-      profile = dlg.profile;
-      user_dir = dlg.user_dir;
-      _has_installed = dlg.installed;
-    }
-  }
+  // The installer collects the user directory and input mode before calling
+  // us, so never prompt here (also keeps the PE / silent install unattended).
   if (!_has_installed)
     if (0 != install(profile, silent))
       return 1;
@@ -137,7 +112,11 @@ static int CustomInstall(bool installing) {
                MB_ICONERROR | MB_OK);
     return 1;
   }
-  if (_has_installed) {
+  // When the installer drives this run (/i), it restarts WeaselServer and
+  // runs WeaselDeployer /deploy itself right after; spawning a second
+  // (racing) deployment here would double the slowest install step. Only
+  // the standalone "modify settings" flow needs the restart + redeploy.
+  if (_has_installed && !installing) {
     std::wstring dir(install_dir());
     std::thread th([dir]() {
       ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"/q",
@@ -179,19 +158,10 @@ static int Run(LPTSTR lpCmdLine) {
           L"/u             - Uninstall Weasel\n"
           L"/i             - Install Weasel\n"
           L"/s             - Install Weasel (Simplified Chinese)\n"
-          L"/t             - Install Weasel (Traditional Chinese)\n"
-          L"/hk            - Install Weasel (Traditional Chinese, Hong Kong)\n"
-          L"/mc            - Install Weasel (Traditional Chinese, Macao)\n"
-          L"/sg            - Install Weasel (Simplified Chinese, Singapore)\n"
           L"/ls            - Set Weasel language to Simplified Chinese\n"
-          L"/lt            - Set Weasel language to Traditional Chinese\n"
           L"/le            - Set Weasel language to English\n"
-          L"/eu            - Enable automatic update check\n"
-          L"/du            - Disable automatic update check\n"
           L"/toggleime     - Toggle IME on open/close(ctrl+space)\n"
           L"/toggleascii   - Toggle ASCII on open/close(ctrl+space)\n"
-          L"/testing       - Set update channel to testing\n"
-          L"/release       - Set update channel to release\n"
           L"/userdir:<dir> - Set user directory\n",
           L"WeaselSetup", MB_ICONINFORMATION | MB_OK);
     }
@@ -213,21 +183,9 @@ static int Run(LPTSTR lpCmdLine) {
   if (!wcscmp(L"/ls", lpCmdLine)) {
     return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                           L"Language", L"chs", REG_SZ);
-  } else if (!wcscmp(L"/lt", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"Language", L"cht", REG_SZ);
   } else if (!wcscmp(L"/le", lpCmdLine)) {
     return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                           L"Language", L"eng", REG_SZ);
-  }
-
-  if (!wcscmp(L"/eu", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
-                          L"CheckForUpdates", L"1", REG_SZ);
-  }
-  if (!wcscmp(L"/du", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
-                          L"CheckForUpdates", L"0", REG_SZ);
   }
 
   if (!wcscmp(L"/toggleime", lpCmdLine)) {
@@ -238,15 +196,6 @@ static int Run(LPTSTR lpCmdLine) {
     return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                           L"ToggleImeOnOpenClose", L"no", REG_SZ);
   }
-  if (!wcscmp(L"/testing", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"UpdateChannel", L"testing", REG_SZ);
-  }
-  if (!wcscmp(L"/release", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"UpdateChannel", L"release", REG_SZ);
-  }
-
   if (!IsProcAdmin()) {
     return RestartAsAdmin(lpCmdLine);
   }
@@ -254,18 +203,6 @@ static int Run(LPTSTR lpCmdLine) {
   bool hans = !wcscmp(L"/s", lpCmdLine);
   if (hans)
     return install(L"hans", silent);
-  bool hant = !wcscmp(L"/t", lpCmdLine);
-  if (hant)
-    return install(L"hant", silent);
-  bool hongkong = !wcscmp(L"/hk", lpCmdLine);
-  if (hongkong)
-    return install(L"hongkong", silent);
-  bool macau = !wcscmp(L"/mc", lpCmdLine);
-  if (macau)
-    return install(L"macau", silent);
-  bool singapore = !wcscmp(L"/sg", lpCmdLine);
-  if (singapore)
-    return install(L"singapore", silent);
   bool installing = !wcscmp(L"/i", lpCmdLine);
   return CustomInstall(installing);
 }

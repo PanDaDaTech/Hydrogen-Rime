@@ -395,6 +395,7 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
   rem librime ships its own env.bat.template; overwrite it so CMAKE_GENERATOR
   rem and PLATFORM_TOOLSET match this weasel checkout
   copy /Y %WEASEL_ROOT%\env.bat env.bat >nul
+  echo librime generator: %CMAKE_GENERATOR% / toolset %PLATFORM_TOOLSET%
   if not exist lib\opencc.lib (
     call build.bat deps %rime_build_variant%
     if errorlevel 1 (

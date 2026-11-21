@@ -63,6 +63,10 @@ jobs:
         run: |
           cp env.vs2022.bat env.bat
           echo git_ref_name="$(git describe --always)" >> $GITHUB_ENV
+          # librime/build.bat only forwards -G when CMAKE_GENERATOR is in the
+          # environment; exporting it here keeps every child script consistent
+          echo 'CMAKE_GENERATOR="Visual Studio 17 2022"' >> $GITHUB_ENV
+          echo 'PLATFORM_TOOLSET=v143' >> $GITHUB_ENV
 
       - name: Cache Boost
         id: cache-boost

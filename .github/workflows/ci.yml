@@ -111,13 +111,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ('${{ matrix.variant }}' -eq 'msbuild') {
-            # build librime too: the downloaded dev package no longer brings
-            # include/rime_api.h, and without it every TU fails with C1083
-            .\build.bat rime arm64 installer
+            # "rime" builds librime so include/rime_api.h exists; "weasel" is
+            # required because build.bat jumps to :end before the installer
+            # step when it is not set
+            .\build.bat rime weasel arm64 installer
           } else {
-            # xmake does not build librime itself; without it there is no
-            # include/rime_api.h and the compile step fails
-            .\xbuild.bat rime arm64 installer
+            .\xbuild.bat rime weasel arm64 installer
           }
 
       - name: Test language profile helper

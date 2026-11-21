@@ -13,6 +13,11 @@ if not defined PLATFORM_TOOLSET set PLATFORM_TOOLSET=v143
 
 if not defined WEASEL_ROOT set WEASEL_ROOT=%CD%
 
+rem librime's build.bat regenerates its env.bat from its own template, which
+rem has no CMAKE_GENERATOR; seed it up front so every call site that runs
+rem "librime\build.bat deps" uses the same VS2022 generator.
+if exist "%WEASEL_ROOT%\librime" copy /Y "%WEASEL_ROOT%\env.bat" "%WEASEL_ROOT%\librime\env.bat" >nul
+
 if not defined VERSION_MAJOR set VERSION_MAJOR=0
 if not defined VERSION_MINOR set VERSION_MINOR=18
 if not defined VERSION_PATCH set VERSION_PATCH=0
@@ -352,6 +357,7 @@ rem ---------------------------------------------------------------------------
 :build_opencc_data
   if not exist %WEASEL_ROOT%\librime\share\opencc\TSCharacters.ocd2 (
     cd %WEASEL_ROOT%\librime
+    copy /Y %WEASEL_ROOT%\env.bat env.bat >nul
     call build.bat deps %rime_build_variant%
     if errorlevel 1 goto error
   )

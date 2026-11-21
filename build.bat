@@ -409,6 +409,9 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
       goto error
     )
   )
+  rem librime installs into %RIME_ROOT%\dist by default; we need one tree per
+  rem architecture because the x64 and Win32 builds stash each other's output
+  set rime_install_prefix=%WEASEL_ROOT%\librime\dist_%1
   call build.bat %rime_build_variant%
   if errorlevel 1 (
     call :stash_build %1 push

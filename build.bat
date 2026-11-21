@@ -142,9 +142,9 @@ if %build_boost% == 1 (
 rem -------------------------------------------------------------------------
 rem build librime x64 and Win32
 if %build_rime% == 1 (
-  if not exist librime\build.bat (
-    git submodule update --init --recursive
-  )
+  rem librime pulls glog/googletest as its own submodules; a plain
+  rem "submodules: true" checkout leaves deps/glog empty and CMake fails
+  git submodule update --init --recursive
   cd %WEASEL_ROOT%\librime
   rem clean cache before building
   for %%a in ( build dist lib ^

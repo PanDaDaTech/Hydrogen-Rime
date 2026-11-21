@@ -1,6 +1,8 @@
 ﻿#include "stdafx.h"
 
 #include <WeaselIPCData.h>
+#include <chrono>
+#include <mutex>
 #include <thread>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -17,6 +19,25 @@ static void error_message(const WCHAR* msg) {
     next_tick = now + 10000;  // (ms)
     MessageBox(NULL, msg, get_weasel_ime_name().c_str(), MB_ICONERROR | MB_OK);
   }
+}
+
+// Shared back-off state. Every pipe I/O call is time-bounded (see
+// PipeChannel), so a slow or hung WeaselServer can no longer freeze a UI
+// thread; the back-off additionally keeps repeated key presses / focus
+// changes from each paying the full timeout again while it is unreachable.
+static std::mutex g_connect_mutex;
+static std::chrono::steady_clock::time_point g_backoff_until{};
+
+static bool InServerBackoff() {
+  std::lock_guard<std::mutex> guard(g_connect_mutex);
+  return g_backoff_until.time_since_epoch().count() != 0 &&
+         std::chrono::steady_clock::now() < g_backoff_until;
+}
+
+static void EnterServerBackoff(int seconds) {
+  std::lock_guard<std::mutex> guard(g_connect_mutex);
+  g_backoff_until =
+      std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
 }
 
 WeaselTSF::WeaselTSF() {
@@ -176,13 +197,20 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
-  if (m_client.Echo()) {
-    m_client.ProcessKeyEvent(0);
-    weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
-    bool ok = m_client.GetResponseData(std::ref(parser));
-    if (ok)
-      _UpdateLanguageBar(_status);
+  if (InServerBackoff())
+    return S_OK;
+  if (!m_client.Echo()) {
+    // Server unreachable: back off and try to bring one up, instead of
+    // stalling this (UI) thread on every focus change.
+    EnterServerBackoff(2);
+    _EnsureServerRunning();
+    return S_OK;
   }
+  m_client.ProcessKeyEvent(0);
+  weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
+  bool ok = m_client.GetResponseData(std::ref(parser));
+  if (ok)
+    _UpdateLanguageBar(_status);
   return S_OK;
 }
 STDMETHODIMP WeaselTSF::OnKillThreadFocus() {
@@ -235,49 +263,65 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
-static unsigned int retry = 0;
+static int CountServerProcess() {
+  int count = 0;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE)
+    return 0;
+  PROCESSENTRY32 pe;
+  pe.dwSize = sizeof(pe);
+  if (Process32First(snap, &pe)) {
+    do {
+      if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
+        count++;
+    } while (Process32Next(snap, &pe));
+  }
+  CloseHandle(snap);
+  return count;
+}
+
+// Make sure a WeaselServer process exists, spawning one at most every few
+// seconds. Performs no pipe I/O, so it is safe on any thread.
+void WeaselTSF::_EnsureServerRunning() {
+  static std::mutex spawn_mutex;
+  static std::chrono::steady_clock::time_point last_attempt{};
+  std::lock_guard<std::mutex> guard(spawn_mutex);
+  auto now = std::chrono::steady_clock::now();
+  if (last_attempt.time_since_epoch().count() != 0 &&
+      now - last_attempt < std::chrono::seconds(5)) {
+    return;
+  }
+  last_attempt = now;
+  // A running-but-busy server cannot be helped by spawning another one
+  // (the server is single-instance anyway).
+  if (CountServerProcess() > 0)
+    return;
+  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+  bool deployer_running = (GetLastError() == ERROR_ALREADY_EXISTS);
+  if (hMutex)
+    CloseHandle(hMutex);
+  if (deployer_running)
+    return;
+  std::wstring dir = _GetRootDir();
+  std::thread th([dir]() {
+    ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(), NULL,
+                  dir.c_str(), SW_HIDE);
+  });
+  th.detach();
+}
 
 bool WeaselTSF::_EnsureServerConnected() {
-  if (!m_client.Echo()) {
-    _Reconnect();
-    retry++;
-    if (retry >= 6) {
-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
-      const auto count_server_process = []() -> int {
-        int count = 0;
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap == INVALID_HANDLE_VALUE)
-          return 0;
-        PROCESSENTRY32 pe;
-        pe.dwSize = sizeof(pe);
-        if (Process32First(snap, &pe)) {
-          do {
-            if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
-              count++;
-          } while (Process32Next(snap, &pe));
-        }
-        CloseHandle(snap);
-        return count;
-      };
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
-          !count_server_process()) {
-        std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                        NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
-      }
-      if (hMutex) {
-        CloseHandle(hMutex);
-      }
-      retry = 0;
-    }
-    return (m_client.Echo() != 0);
-  } else {
+  if (InServerBackoff())
+    return false;
+
+  if (m_client.Echo())
     return true;
-  }
+  _Reconnect();
+  if (m_client.Echo())
+    return true;
+
+  // Server unreachable: back off briefly, then try to bring one up.
+  EnterServerBackoff(2);
+  _EnsureServerRunning();
+  return false;
 }

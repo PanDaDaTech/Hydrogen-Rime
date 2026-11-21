@@ -134,6 +134,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   /* IPC */
   bool _EnsureServerConnected();
+  /* Make sure a WeaselServer process exists (rate-limited, non-blocking) */
+  void _EnsureServerRunning();
 
   /* UI */
   void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);

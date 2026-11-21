@@ -17,8 +17,9 @@ using namespace boost;
 
 PipeChannelBase::PipeChannelBase(std::wstring&& pn_cmd,
                                  size_t bs = 4 * 1024,
-                                 SECURITY_ATTRIBUTES* s = NULL)
-    : pname(pn_cmd), buff_size(bs), sa(s) {};
+                                 SECURITY_ATTRIBUTES* s = NULL,
+                                 DWORD io_timeout_ms = 0)
+    : pname(pn_cmd), buff_size(bs), io_timeout_ms_(io_timeout_ms), sa(s) {};
 
 PipeChannelBase::~PipeChannelBase() {
   // Thread-specific pointers are cleaned up automatically
@@ -40,8 +41,17 @@ bool PipeChannelBase::_Ensure() {
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  while (_Invalid(pipe = _TryConnect()))
+  DWORD waited = 0;
+  while (_Invalid(pipe = _TryConnect())) {
+    if (waited >= kClientConnectTimeoutMs) {
+      // All pipe instances are busy and the server is not accepting new
+      // connections. Give up instead of blocking the caller (a TSF
+      // callback on a UI thread) forever.
+      _ThrowCode(ERROR_PIPE_BUSY);
+    }
     ::WaitNamedPipe(name, 500);
+    waited += 500;
+  }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
     _ThrowLastError;
@@ -56,8 +66,10 @@ void PipeChannelBase::_Reconnect() {
 }
 
 HANDLE PipeChannelBase::_TryConnect() {
+  // FILE_FLAG_OVERLAPPED lets the client bound every wait on this handle
+  // (see _WritePipe / _ReceiveWithTimeout).
   auto pipe = ::CreateFile(pname.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                           OPEN_EXISTING, 0, NULL);
+                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
   if (!_Invalid(pipe)) {
     // connected to the pipe
     return pipe;
@@ -68,9 +80,39 @@ HANDLE PipeChannelBase::_TryConnect() {
   return INVALID_HANDLE_VALUE;
 }
 
-size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
+size_t PipeChannelBase::_WritePipe(HANDLE pipe,
+                                   size_t s,
+                                   char* b,
+                                   DWORD timeoutMs) {
   DWORD lwritten;
-  if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
+  if (timeoutMs == 0) {
+    if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
+      _ThrowLastError;
+    }
+    ::FlushFileBuffers(pipe);
+    return lwritten;
+  }
+  // Bounded write: a full pipe buffer must never block a UI thread forever.
+  HANDLE hEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!hEvent) {
+    _ThrowLastError;
+  }
+  OVERLAPPED ov{};
+  ov.hEvent = hEvent;
+  BOOL success = ::WriteFile(pipe, b, static_cast<DWORD>(s), &lwritten, &ov);
+  if (!success && ::GetLastError() == ERROR_IO_PENDING) {
+    if (::WaitForSingleObject(hEvent, timeoutMs) == WAIT_TIMEOUT) {
+      ::CancelIoEx(pipe, &ov);
+      ::WaitForSingleObject(hEvent, 1000);
+      ::CloseHandle(hEvent);
+      HANDLE* phandle = _GetPipeHandle();
+      _FinalizePipe(*phandle);
+      _ThrowCode(ERROR_TIMEOUT);
+    }
+    success = ::GetOverlappedResult(pipe, &ov, &lwritten, FALSE);
+  }
+  ::CloseHandle(hEvent);
+  if (!success || lwritten <= 0) {
     _ThrowLastError;
   }
   ::FlushFileBuffers(pipe);
@@ -98,6 +140,51 @@ void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
       _ThrowLastError;
     }
   }
+  _GetContext()->has_body = false;
+}
+
+void PipeChannelBase::_ReceiveWithTimeout(HANDLE pipe,
+                                          LPVOID msg,
+                                          size_t rec_len,
+                                          DWORD timeoutMs) {
+  HANDLE hEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!hEvent) {
+    _ThrowLastError;
+  }
+  OVERLAPPED ov{};
+  ov.hEvent = hEvent;
+  DWORD lread = 0;
+  BOOL success =
+      ::ReadFile(pipe, msg, static_cast<DWORD>(rec_len), &lread, &ov);
+  if (!success && ::GetLastError() == ERROR_IO_PENDING) {
+    if (::WaitForSingleObject(hEvent, timeoutMs) == WAIT_TIMEOUT) {
+      // Server is not responding. Cancel the read, drop the connection and
+      // report failure so the caller degrades instead of freezing.
+      ::CancelIoEx(pipe, &ov);
+      ::WaitForSingleObject(hEvent, 1000);
+      ::CloseHandle(hEvent);
+      HANDLE* phandle = _GetPipeHandle();
+      _FinalizePipe(*phandle);
+      _ThrowCode(ERROR_TIMEOUT);
+    }
+    success = ::GetOverlappedResult(pipe, &ov, &lread, FALSE);
+  }
+  if (!success && ::GetLastError() == ERROR_MORE_DATA) {
+    // Response larger than the result struct: read the remainder into the
+    // channel buffer, same as the synchronous path.
+    auto ctx = _GetContext();
+    memset(ctx->buffer.get(), 0, buff_size);
+    success = ::ReadFile(pipe, ctx->buffer.get(), static_cast<DWORD>(buff_size),
+                         &lread, NULL);
+    if (!success) {
+      ::CloseHandle(hEvent);
+      _ThrowLastError;
+    }
+  } else if (!success) {
+    ::CloseHandle(hEvent);
+    _ThrowLastError;
+  }
+  ::CloseHandle(hEvent);
   _GetContext()->has_body = false;
 }
 

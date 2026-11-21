@@ -8,6 +8,12 @@
 
 namespace weasel {
 
+// Upper bounds for client-side pipe I/O. WeaselTSF callbacks run on
+// application UI threads; blocking forever on a slow or hung WeaselServer
+// freezes the app (and, through CTF, the shell), so every wait is bounded.
+inline constexpr DWORD kClientConnectTimeoutMs = 1000;
+inline constexpr DWORD kClientIoTimeoutMs = 2000;
+
 class PipeChannelBase {
  public:
   using Stream = boost::interprocess::wbufferstream;
@@ -21,7 +27,10 @@ class PipeChannelBase {
         : buffer(std::make_unique<char[]>(bs)), has_body(false) {}
   };
 
-  PipeChannelBase(std::wstring&& pn_cmd, size_t bs, SECURITY_ATTRIBUTES* s);
+  PipeChannelBase(std::wstring&& pn_cmd,
+                  size_t bs,
+                  SECURITY_ATTRIBUTES* s,
+                  DWORD io_timeout_ms);
   ~PipeChannelBase();
 
  protected:
@@ -33,9 +42,15 @@ class PipeChannelBase {
   void _Reconnect();
   /* Try to connect for one time */
   HANDLE _TryConnect();
-  size_t _WritePipe(HANDLE p, size_t s, char* b);
+  /* Write with an optional upper bound (0 = block until done) */
+  size_t _WritePipe(HANDLE p, size_t s, char* b, DWORD timeoutMs = 0);
   void _FinalizePipe(HANDLE& p);
   void _Receive(HANDLE pipe, LPVOID msg, size_t rec_len);
+  /* Like _Receive, but gives up after timeoutMs and drops the connection */
+  void _ReceiveWithTimeout(HANDLE pipe,
+                           LPVOID msg,
+                           size_t rec_len,
+                           DWORD timeoutMs);
   /* Try to get a connection from client */
   HANDLE _ConnectServerPipe(std::wstring& pn);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
@@ -61,6 +76,8 @@ class PipeChannelBase {
   const size_t buff_size;
   // Thread-local context for buffer and state
   mutable boost::thread_specific_ptr<ChannelContext> context;
+  // 0 = blocking (server side); > 0 = bounded waits (client side)
+  DWORD io_timeout_ms_;
 
  private:
   /* Security attributes */
@@ -86,8 +103,9 @@ class PipeChannel : public PipeChannelBase {
  public:
   PipeChannel(std::wstring&& pn_cmd,
               SECURITY_ATTRIBUTES* s = NULL,
-              size_t bs = 64 * 1024)
-      : PipeChannelBase(std::move(pn_cmd), bs, s) {}
+              size_t bs = 64 * 1024,
+              DWORD io_timeout_ms = 0)
+      : PipeChannelBase(std::move(pn_cmd), bs, s, io_timeout_ms) {}
 
  public:
   /* Common pipe operations */
@@ -118,7 +136,12 @@ class PipeChannel : public PipeChannelBase {
   }
 
   _TyRes Transact(Msg& msg) {
-    _Ensure();
+    if (!_Ensure()) {
+      // No usable pipe within the timeout budget. Fail fast instead of
+      // writing to an invalid handle; callers are TSF callbacks on UI
+      // threads and must never block indefinitely.
+      throw static_cast<DWORD>(ERROR_PIPE_BUSY);
+    }
     HANDLE* phandle = _GetPipeHandle();
     _Send(*phandle, msg);
     return _ReceiveResponse();
@@ -166,10 +189,10 @@ class PipeChannel : public PipeChannelBase {
       data_sz = buff_size;
 
     try {
-      _WritePipe(pipe, data_sz, pbuff);
+      _WritePipe(pipe, data_sz, pbuff, io_timeout_ms_);
     } catch (...) {
       _Reconnect();
-      _WritePipe(_GetPipeHandle(), data_sz, pbuff);
+      _WritePipe(_GetPipeHandle(), data_sz, pbuff, io_timeout_ms_);
     }
     ClearBufferStream();
   }
@@ -177,7 +200,10 @@ class PipeChannel : public PipeChannelBase {
   _TyRes _ReceiveResponse() {
     HANDLE* phandle = _GetPipeHandle();
     _TyRes result;
-    _Receive(*phandle, &result, sizeof(result));
+    if (io_timeout_ms_ > 0)
+      _ReceiveWithTimeout(*phandle, &result, sizeof(result), io_timeout_ms_);
+    else
+      _Receive(*phandle, &result, sizeof(result));
     return result;
   }
 

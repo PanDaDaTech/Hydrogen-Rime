@@ -421,6 +421,11 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
   cd %WEASEL_ROOT%\librime
   call :stash_build %1 push
 
+  rem output\Win32 is only created later by the weasel build, so make the
+  rem destination directories exist before copying librime into them
+  if not exist %2 mkdir %2
+  if not exist %3 mkdir %3
+
   copy /Y %WEASEL_ROOT%\librime\dist_%1\include\rime_*.h %WEASEL_ROOT%\include\
   if errorlevel 1 goto error
   copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.lib %2\

@@ -43,6 +43,8 @@ void PrintDictCliUsage() {
              << L"  restore <snapshot-file>\n"
              << L"  export <dict-name> <text-file>\n"
              << L"  import <dict-name> <text-file>\n";
+}
+
 // Reads the installer's feature selection from HKCU\Software\Rime\Weasel.
 static std::wstring GetInstallerSetting(const wchar_t* name,
                                         const wchar_t* fallback) {

@@ -155,13 +155,13 @@ static int Run(LPTSTR lpCmdLine) {
           NULL,
           L"Usage: WeaselSetup.exe [options]\n"
           L"/? or /help    - Show this help message\n"
-          L"/u             - Uninstall Weasel\n"
-          L"/i             - Install Weasel\n"
-          L"/s             - Install Weasel (Simplified Chinese)\n"
-          L"/ls            - Set Weasel language to Simplified Chinese\n"
-          L"/le            - Set Weasel language to English\n"
-          L"/toggleime     - Toggle IME on open/close(ctrl+space)\n"
-          L"/toggleascii   - Toggle ASCII on open/close(ctrl+space)\n"
+          L"/u             - Uninstall Hydrogen-Rime\n"
+          L"/i             - Install Hydrogen-Rime\n"
+          L"/s             - Install Hydrogen-Rime (Simplified Chinese)\n"
+          L"/ls            - Set UI language to Simplified Chinese\n"
+          L"/le            - Set UI language to English\n"
+          L"/toggleime     - Keep Chinese mode when switching to this IME\n"
+          L"/toggleascii   - Keep ASCII mode when switching to this IME\n"
           L"/userdir:<dir> - Set user directory\n",
           L"WeaselSetup", MB_ICONINFORMATION | MB_OK);
     }

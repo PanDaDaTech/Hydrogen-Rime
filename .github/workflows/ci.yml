@@ -109,7 +109,9 @@ jobs:
           if ('${{ matrix.variant }}' -eq 'msbuild') {
             .\build.bat arm64 installer
           } else {
-            .\xbuild.bat arm64 installer
+            # xmake does not build librime itself; without it there is no
+            # include/rime_api.h and the compile step fails
+            .\xbuild.bat rime arm64 installer
           }
 
       - name: Test language profile helper

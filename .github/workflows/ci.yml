@@ -111,7 +111,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ('${{ matrix.variant }}' -eq 'msbuild') {
-            .\build.bat arm64 installer
+            # build librime too: the downloaded dev package no longer brings
+            # include/rime_api.h, and without it every TU fails with C1083
+            .\build.bat rime arm64 installer
           } else {
             # xmake does not build librime itself; without it there is no
             # include/rime_api.h and the compile step fails

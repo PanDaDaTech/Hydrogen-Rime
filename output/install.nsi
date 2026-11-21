@@ -161,7 +161,7 @@ Function RimeFeaturesPage
   Pop $0
   ${NSD_CreateRadioButton} 6% 14u 88% 10u "纯拼音输入（薄荷拼音）"
   Pop $RimeModePy
-  ${NSD_CreateRadioButton} 6% 26u 88% 10u "纯五笔输入（五笔86 / 五笔98）"
+  ${NSD_CreateRadioButton} 6% 26u 88% 10u "纯五笔输入（五笔 86）"
   Pop $RimeModeWb
   ${NSD_CreateRadioButton} 6% 38u 88% 10u "混输模式（五笔 + 拼音）"
   Pop $RimeModeHs

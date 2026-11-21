@@ -78,7 +78,6 @@ static void CreateDefaultCustomSettings() {
     o << "    - schema: rime_mint\n";
   } else if (input_mode == L"wb") {
     o << "    - schema: wubi86_jidian\n";
-    o << "    - schema: wubi98_mint\n";
   } else {
     o << "    - schema: rime_mint\n";
     o << "    - schema: wubi86_jidian\n";
@@ -94,7 +93,7 @@ static void CreateSchemaCustomSettings() {
   if (input_mode == L"py")
     schemas = {L"rime_mint"};
   else if (input_mode == L"wb")
-    schemas = {L"wubi86_jidian", L"wubi98_mint"};
+    schemas = {L"wubi86_jidian"};
   else
     schemas = {L"rime_mint", L"wubi86_jidian"};
   const char* value = assoc ? "true" : "false";

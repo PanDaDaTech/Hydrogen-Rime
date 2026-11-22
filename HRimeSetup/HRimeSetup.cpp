@@ -176,24 +176,24 @@ static int Run(LPTSTR lpCmdLine) {
   }
 
   if (auto res = GetParamByPrefix(lpCmdLine, L"/userdir:")) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\hrime",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                           L"RimeUserDir", res, REG_SZ);
   }
 
   if (!wcscmp(L"/ls", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\hrime",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                           L"Language", L"chs", REG_SZ);
   } else if (!wcscmp(L"/le", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\hrime",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                           L"Language", L"eng", REG_SZ);
   }
 
   if (!wcscmp(L"/toggleime", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\hrime",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                           L"ToggleImeOnOpenClose", L"yes", REG_SZ);
   }
   if (!wcscmp(L"/toggleascii", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\hrime",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                           L"ToggleImeOnOpenClose", L"no", REG_SZ);
   }
   if (!IsProcAdmin()) {

@@ -194,7 +194,7 @@ ExitError:
 
 STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   std::wstring _ToggleImeOnOpenClose{};
-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\hrime",
+  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
   if (InServerBackoff())

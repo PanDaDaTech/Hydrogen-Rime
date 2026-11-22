@@ -1106,7 +1106,8 @@ LRESULT UIStyleSettingsDialog::OnWindowPosChanged(UINT,
                                                   WPARAM wParam,
                                                   LPARAM lParam,
                                                   BOOL&) {
-  LRESULT result = DefWindowProc(WM_WINDOWPOSCHANGED, wParam, lParam);
+  LRESULT result =
+      ::DefWindowProcW(m_hWnd, WM_WINDOWPOSCHANGED, wParam, lParam);
   UpdatePreviewAnchor();
   return result;
 }
@@ -1149,8 +1150,8 @@ LRESULT UIStyleSettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   if (settings_ && (!settings_->ApplyStylePatches() ||
                     !settings_->ApplyColorPatches(original_colors_,
                                                   original_color_scheme_))) {
-    MessageBoxW(m_hWnd, L"保存样式设置失败。", L"样式设置",
-                MB_ICONWARNING | MB_OK);
+    ::MessageBoxW(m_hWnd, L"保存样式设置失败。", L"样式设置",
+                  MB_ICONWARNING | MB_OK);
     return 0;
   }
   EndDialog(IDOK);
@@ -1277,7 +1278,7 @@ LRESULT UIStyleSettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
   std::wstring value_w(value.GetString());
   std::string value_u8 = wtou8(value_w);
   if (!value_u8.empty() && !IsValidColorValue(value_u8)) {
-    MessageBoxW(
+    ::MessageBoxW(
         m_hWnd,
         L"颜色值格式无效。请输入普通整数，或 3、4、6、8 位十六进制颜色值，可带 "
         L"# 或 0x 前缀。",
@@ -1535,7 +1536,8 @@ LRESULT UIStyleSettingsDialog::OnSetStyle(WORD, WORD, HWND, BOOL&) {
   style_value_edit_.GetWindowText(value);
   const std::string value_u8 = wtou8(std::wstring(value.GetString()));
   if (!ApplyStyleValue(*info, value_u8)) {
-    MessageBoxW(m_hWnd, L"输入的值无效。", L"样式设置", MB_ICONWARNING | MB_OK);
+    ::MessageBoxW(m_hWnd, L"输入的值无效。", L"样式设置",
+                  MB_ICONWARNING | MB_OK);
   }
   return 0;
 }

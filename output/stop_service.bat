@@ -1,2 +1,2 @@
 cd "%~dp0"
-hrimeserver.exe /q
+WeaselServer.exe /q

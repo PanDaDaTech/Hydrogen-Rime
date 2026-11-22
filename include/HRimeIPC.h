@@ -7,7 +7,7 @@
 #include <KeyEvent.h>
 
 #define HRIME_IPC_WINDOW L"HRimeIPCWindow_1.0"
-#define HRIME_IPC_PIPE_NAME L"HRimeNamedPipe"
+#define HRIME_IPC_PIPE_NAME L"WeaselNamedPipe"
 
 #define HRIME_IPC_METADATA_SIZE 1024
 #define HRIME_IPC_BUFFER_SIZE (4 * 1024)

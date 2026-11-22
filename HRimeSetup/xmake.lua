@@ -33,8 +33,7 @@ target("WeaselSetup")
       os.cp(path.join(target:targetdir(), "WeaselSetup.exe"), "$(projectdir)/output")
       -- The debug symbol file follows the name of the target, so pick it up by
       -- pattern instead of guessing the exact file name.
-      local pdbs = os.files(path.join(target:targetdir(), "*.pdb"))
-      if pdbs and #pdbs > 0 then
-        os.cp(pdbs, "$(projectdir)/output")
+      for _, pdb in ipairs(os.files(path.join(target:targetdir(), "*.pdb"))) do
+        os.cp(pdb, "$(projectdir)/output")
       end
   end)

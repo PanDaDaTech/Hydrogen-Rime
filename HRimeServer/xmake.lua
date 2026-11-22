@@ -20,9 +20,8 @@ target("WeaselServer")
     -- pattern instead of guessing the exact file name.
     local target_dir = target:targetdir()
     local function copy_debug(dest)
-      local pdbs = os.files(path.join(target_dir, "*.pdb"))
-      if pdbs and #pdbs > 0 then
-        os.cp(pdbs, dest)
+      for _, pdb in ipairs(os.files(path.join(target_dir, "*.pdb"))) do
+        os.cp(pdb, dest)
       end
     end
     if is_arch("x86") then

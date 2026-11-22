@@ -28,6 +28,13 @@ target("WeaselTSF")
   end)
 
   after_build(function(target)
-    os.cp(path.join(target:targetdir(), "weasel*.dll"), "$(projectdir)/output")
-    os.cp(path.join(target:targetdir(), "weasel*.pdb"), "$(projectdir)/output")
+    -- Copy one file at a time: the target directory only holds this target's
+    -- output, and a wildcard copy aborts the whole build when a symbol file is
+    -- absent.
+    for _, file in ipairs(os.files(path.join(target:targetdir(), "*.dll"))) do
+      os.cp(file, "$(projectdir)/output")
+    end
+    for _, file in ipairs(os.files(path.join(target:targetdir(), "*.pdb"))) do
+      os.cp(file, "$(projectdir)/output")
+    end
   end)

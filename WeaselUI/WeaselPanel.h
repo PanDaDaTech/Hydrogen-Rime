@@ -22,6 +22,9 @@ class WeaselPanel {
   void MoveTo(RECT rc);
   void Refresh();
   void RepositionPreview();
+  // Park the preview window inside a rectangle of the host dialog instead of
+  // floating it above the host window. Coordinates are screen pixels.
+  void SetPreviewAnchor(const RECT& rc);
 
   BOOL IsWindow() const;
   void ShowWindow(int nCmdShow);
@@ -121,6 +124,8 @@ class WeaselPanel {
   bool m_preview_mode = false;
   bool m_preview_positioned = false;
   bool m_preview_detached = false;
+  bool m_has_preview_anchor = false;
+  RECT m_preview_anchor{0, 0, 0, 0};
   bool m_dragging = false;
   POINT m_drag_start{0, 0};
   RECT m_drag_window{0, 0, 0, 0};

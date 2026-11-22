@@ -329,18 +329,33 @@ void WeaselPanel::Refresh() {
   RedrawWindow();
 }
 
+void WeaselPanel::SetPreviewAnchor(const RECT& rc) {
+  m_preview_anchor = rc;
+  m_has_preview_anchor = true;
+  m_preview_positioned = false;
+  RepositionPreview();
+}
+
 void WeaselPanel::RepositionPreview() {
   if (!m_hWnd || !m_preview_mode || m_preview_detached || !m_parent ||
       !m_layout)
     return;
-  RECT parent_rect{};
-  if (!GetWindowRect(m_parent, &parent_rect))
-    return;
   const int width = m_layout->GetContentSize().cx;
   const int height = m_layout->GetContentSize().cy;
-  const int x =
-      parent_rect.left + (parent_rect.right - parent_rect.left - width) / 2;
-  const int y = parent_rect.top - height;
+  int x = 0;
+  int y = 0;
+  if (m_has_preview_anchor) {
+    const int anchor_width = m_preview_anchor.right - m_preview_anchor.left;
+    const int anchor_height = m_preview_anchor.bottom - m_preview_anchor.top;
+    x = m_preview_anchor.left + (anchor_width - width) / 2;
+    y = m_preview_anchor.top + (anchor_height - height) / 2;
+  } else {
+    RECT parent_rect{};
+    if (!GetWindowRect(m_parent, &parent_rect))
+      return;
+    x = parent_rect.left + (parent_rect.right - parent_rect.left - width) / 2;
+    y = parent_rect.top - height;
+  }
   SetWindowPos(m_hWnd, HWND_TOP, x, y, 0, 0,
                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
   m_preview_positioned = true;

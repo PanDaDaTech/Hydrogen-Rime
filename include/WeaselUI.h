@@ -40,6 +40,8 @@ class UI {
   void Refresh();
   // Reattach an undragged preview window to its parent dialog.
   void RepositionPreview();
+  // Anchor the preview window inside a screen rectangle of the host dialog.
+  void SetPreviewAnchor(RECT const& rc);
   // 置输入焦点位置（光标跟随时移动候选窗）但不重绘
   void UpdateInputPosition(RECT const& rc);
   // 更新界面显示内容

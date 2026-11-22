@@ -20,6 +20,10 @@ class UIImpl {
     if (panel.IsWindow())
       panel.RepositionPreview();
   }
+  void SetPreviewAnchor(const RECT& rc) {
+    if (panel.IsWindow())
+      panel.SetPreviewAnchor(rc);
+  }
   void Show() {
     if (!panel.IsWindow())
       return;
@@ -76,6 +80,10 @@ void UI::Refresh() {
 void UI::RepositionPreview() {
   if (pimpl_)
     pimpl_->RepositionPreview();
+}
+void UI::SetPreviewAnchor(RECT const& rc) {
+  if (pimpl_)
+    pimpl_->SetPreviewAnchor(rc);
 }
 void UI::ShowWithTimeout(size_t millisec) {
   if (pimpl_) {

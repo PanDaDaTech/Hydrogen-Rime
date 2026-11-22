@@ -40,7 +40,7 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "Copyleft RIME Developers"
 VIAddVersionKey /LANG=2052 "FileDescription" "轻韵输入法"
 VIAddVersionKey /LANG=2052 "FileVersion" "${WEASEL_VERSION}"
 
-!define MUI_ICON ..\resource\weasel.ico
+!define MUI_ICON ..\resource\hrime.ico
 SetCompressor /SOLID lzma
 
 ; Request application privileges for Windows Vista

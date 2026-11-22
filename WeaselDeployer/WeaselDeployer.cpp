@@ -27,7 +27,7 @@ static int ShowHelp() {
         L"/dict restore <file> - Restore a user dictionary snapshot\n"
         L"/dict export <dict> <file> - Export a user dictionary\n"
         L"/dict import <dict> <file> - Import a user dictionary");
-    MessageBox(NULL, help.c_str(), L"Weasel Deployer",
+    MessageBox(NULL, help.c_str(), L"HRime 部署工具",
                MB_ICONINFORMATION | MB_OK);
   } else {
     MessageBox(NULL,
@@ -41,8 +41,8 @@ static int ShowHelp() {
                L"/dict export <dict> <file>\t- Export a user dictionary\n"
                L"/dict import <dict> <file>\t- Import a user dictionary\n"
                L"/sync\t\t- Sync user data\n"
-               L"/install\t\t- Install Weasel (Initial deployment)",
-               L"Weasel Deployer", MB_ICONINFORMATION | MB_OK);
+               L"/install\t\t- Install HRime (Initial deployment)",
+               L"HRime 部署工具", MB_ICONINFORMATION | MB_OK);
   }
   return 0;
 }

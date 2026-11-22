@@ -105,7 +105,7 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
   pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                    TF_LBI_STYLE_SHOWNINTRAY;
   pInfo->ulSort = 1;
-  lstrcpyW(pInfo->szDescription, L"WeaselTSF Button");
+  lstrcpyW(pInfo->szDescription, L"HRime 输入法");
   return S_OK;
 }
 
@@ -219,7 +219,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
-  *pbstrText = SysAllocString(L"WeaselTSF Button");
+  *pbstrText = SysAllocString(L"HRime 输入法");
   return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
 }
 

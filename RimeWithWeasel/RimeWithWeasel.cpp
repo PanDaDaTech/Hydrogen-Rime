@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include <RimeWithWeasel.h>
 #include <StringAlgorithm.hpp>
 #include <WeaselConstants.h>
@@ -458,10 +458,11 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
   cinfo.labels.resize(ctx.menu.num_candidates);
   for (int i = 0; i < ctx.menu.num_candidates; ++i) {
     cinfo.candies[i].str = escape_string(u8tow(ctx.menu.candidates[i].text));
-    if (ctx.menu.candidates[i].comment) {
-      cinfo.comments[i].str =
-          escape_string(u8tow(ctx.menu.candidates[i].comment));
-    }
+    // HRime: candidate comments (pinyin syllables like "ce shi", or 〔…〕
+    // annotations from the emoji filter) are deliberately dropped. The
+    // candidate window shows the candidate words only. The vector is still
+    // resized above so the layouts can safely index it by candidate number.
+    cinfo.comments[i].str.clear();
     if (RIME_STRUCT_HAS_MEMBER(ctx, ctx.select_labels) && ctx.select_labels) {
       cinfo.labels[i].str = escape_string(u8tow(ctx.select_labels[i]));
     } else if (ctx.menu.select_keys) {

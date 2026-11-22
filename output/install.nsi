@@ -1,4 +1,4 @@
-﻿; weasel installation script
+; weasel installation script
 !include FileFunc.nsh
 !include LogicLib.nsh
 !define MUI_FONT "Microsoft Yahei UI"
@@ -27,13 +27,13 @@ SetFont "Microsoft Yahei UI" 9
 !define REG_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Weasel"
 
 ; The name of the installer
-Name "轻韵 Hydrogen-Rime ${WEASEL_VERSION}"
+Name "轻韵 HRime ${WEASEL_VERSION}"
 
 ; The file to write
 OutFile "archives\hrime-${PRODUCT_VERSION}-installer.exe"
 
 VIProductVersion "${WEASEL_VERSION}.${WEASEL_BUILD}"
-VIAddVersionKey /LANG=2052 "ProductName" "轻韵 Hydrogen-Rime"
+VIAddVersionKey /LANG=2052 "ProductName" "轻韵 HRime"
 VIAddVersionKey /LANG=2052 "Comments" "Powered by RIME | 中州韵输入法引擎"
 VIAddVersionKey /LANG=2052 "CompanyName" "PanDaDaTech"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Copyleft RIME Developers"
@@ -79,7 +79,7 @@ Page custom RimeFeaturesPage RimeFeaturesPageLeave
 ; Languages
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
-LangString DISPLAYNAME ${LANG_SIMPCHINESE} "轻韵 Hydrogen-Rime"
+LangString DISPLAYNAME ${LANG_SIMPCHINESE} "轻韵 HRime"
 LangString LNKFORMANUAL ${LANG_SIMPCHINESE} "【轻韵】说明书"
 LangString LNKFORSETTING ${LANG_SIMPCHINESE} "【轻韵】输入法设置"
 LangString LNKFORDICT ${LANG_SIMPCHINESE} "【轻韵】用户词典管理"
@@ -94,18 +94,18 @@ LangString CONFIRMATION ${LANG_SIMPCHINESE} '安装前，请先卸载旧版本�
 LangString SYSTEMVERSIONNOTOK ${LANG_SIMPCHINESE} "当前系统不受支持，需要 Windows 8.1 或更高版本"
 
 !insertmacro MUI_LANGUAGE "English"
-LangString DISPLAYNAME ${LANG_ENGLISH} "Hydrogen-Rime"
-LangString LNKFORMANUAL ${LANG_ENGLISH} "Hydrogen-Rime Manual"
-LangString LNKFORSETTING ${LANG_ENGLISH} "Hydrogen-Rime Settings"
-LangString LNKFORDICT ${LANG_ENGLISH} "Hydrogen-Rime Dictionary Manager"
-LangString LNKFORSYNC ${LANG_ENGLISH} "Hydrogen-Rime Sync User Data"
-LangString LNKFORDEPLOY ${LANG_ENGLISH} "Hydrogen-Rime Deploy"
-LangString LNKFORSERVER ${LANG_ENGLISH} "Hydrogen-Rime Server"
-LangString LNKFORUSERFOLDER ${LANG_ENGLISH} "Hydrogen-Rime User Folder"
-LangString LNKFORAPPFOLDER ${LANG_ENGLISH} "Hydrogen-Rime Program Folder"
-LangString LNKFORSETUP ${LANG_ENGLISH} "Hydrogen-Rime Installation Options"
-LangString LNKFORUNINSTALL ${LANG_ENGLISH} "Uninstall Hydrogen-Rime"
-LangString CONFIRMATION ${LANG_ENGLISH} "Before installation, please uninstall the old version of Hydrogen-Rime.$\n$\nPress 'OK' to remove the old version, or 'Cancel' to abort installation."
+LangString DISPLAYNAME ${LANG_ENGLISH} "HRime"
+LangString LNKFORMANUAL ${LANG_ENGLISH} "HRime Manual"
+LangString LNKFORSETTING ${LANG_ENGLISH} "HRime Settings"
+LangString LNKFORDICT ${LANG_ENGLISH} "HRime Dictionary Manager"
+LangString LNKFORSYNC ${LANG_ENGLISH} "HRime Sync User Data"
+LangString LNKFORDEPLOY ${LANG_ENGLISH} "HRime Deploy"
+LangString LNKFORSERVER ${LANG_ENGLISH} "HRime Server"
+LangString LNKFORUSERFOLDER ${LANG_ENGLISH} "HRime User Folder"
+LangString LNKFORAPPFOLDER ${LANG_ENGLISH} "HRime Program Folder"
+LangString LNKFORSETUP ${LANG_ENGLISH} "HRime Installation Options"
+LangString LNKFORUNINSTALL ${LANG_ENGLISH} "Uninstall HRime"
+LangString CONFIRMATION ${LANG_ENGLISH} "Before installation, please uninstall the old version of HRime.$\n$\nPress 'OK' to remove the old version, or 'Cancel' to abort installation."
 LangString SYSTEMVERSIONNOTOK ${LANG_ENGLISH} "Your system not supported, minimium system required: Windows 8.1!"
 
 ;--------------------------------
@@ -318,7 +318,7 @@ FunctionEnd
 InstallDirRegKey HKLM "Software\Rime\Weasel" "InstallDir"
 
 ; The stuff to install
-Section "Weasel"
+Section "轻韵 HRime"
 
   SectionIn RO
 
@@ -430,30 +430,8 @@ program_files:
   ${Endif}
   ; Write autorun key
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "WeaselServer" "$INSTDIR\WeaselServer.exe"
-  ; Start WeaselServer
+  ; Start HRime
   Exec "$INSTDIR\WeaselServer.exe"
-
-  ; On WinPE the shell may have loaded the TSF DLL half-initialised during
-  ; installation; restart Explorer so it reloads it cleanly. MiniNT is the
-  ; canonical marker, but some PE builds strip it, so fall back to the
-  ; PE-only loader binaries.
-  StrCpy $R9 ""
-  ClearErrors
-  EnumRegKey $R9 HKLM "SYSTEM\CurrentControlSet\Control\MiniNT" 0
-  StrCmp $R9 "" 0 pe_restart_explorer
-  IfErrors pe_restart_explorer
-  IfFileExists "$SYSDIR\wpeinit.exe" pe_restart_explorer
-  IfFileExists "$SYSDIR\winpeshl.exe" pe_restart_explorer
-  Goto no_pe_restart
-pe_restart_explorer:
-  ; ctfmon keeps the previously installed WeaselTSF.dll loaded for the whole
-  ; session (it is started on demand, not at PE boot). Kill it first so the
-  ; next text input reloads the freshly installed DLL; it restarts on demand.
-  ExecWait 'taskkill /f /im ctfmon.exe'
-  ExecWait 'taskkill /f /im explorer.exe'
-  Sleep 800
-  Exec 'explorer.exe'
-no_pe_restart:
 
   ; Prompt reboot
   StrCmp $0 "Upgrade" 0 +2

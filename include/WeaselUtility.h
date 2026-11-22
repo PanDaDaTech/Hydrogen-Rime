@@ -197,7 +197,7 @@ inline std::wstring get_weasel_ime_name() {
       langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
     return L"轻韵";
   } else {
-    return L"Hydrogen-Rime";
+    return L"HRime";
   }
 }
 

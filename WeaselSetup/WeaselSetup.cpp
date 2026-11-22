@@ -75,7 +75,7 @@ static int CustomInstall(bool installing) {
     }
     RegCloseKey(hKey);
   }
-  // Hydrogen-Rime is Simplified Chinese only; ignore any legacy Profile/Hant
+  // HRime is Simplified Chinese only; ignore any legacy Profile/Hant
   // value left by upstream Weasel.
   bool _has_installed = !installing && has_installed();
   // The installer collects the user directory and input mode before calling
@@ -149,21 +149,21 @@ static int Run(LPTSTR lpCmdLine) {
     WCHAR msg[1024] = {0};
     if (LoadString(GetModuleHandle(NULL), IDS_STR_HELP, msg,
                    sizeof(msg) / sizeof(TCHAR))) {
-      MessageBox(NULL, msg, L"WeaselSetup", MB_ICONINFORMATION | MB_OK);
+      MessageBox(NULL, msg, L"HRime 安装程序", MB_ICONINFORMATION | MB_OK);
     } else {
       MessageBox(
           NULL,
           L"Usage: WeaselSetup.exe [options]\n"
           L"/? or /help    - Show this help message\n"
-          L"/u             - Uninstall Hydrogen-Rime\n"
-          L"/i             - Install Hydrogen-Rime\n"
-          L"/s             - Install Hydrogen-Rime (Simplified Chinese)\n"
+          L"/u             - Uninstall HRime\n"
+          L"/i             - Install HRime\n"
+          L"/s             - Install HRime (Simplified Chinese)\n"
           L"/ls            - Set UI language to Simplified Chinese\n"
           L"/le            - Set UI language to English\n"
           L"/toggleime     - Keep Chinese mode when switching to this IME\n"
           L"/toggleascii   - Keep ASCII mode when switching to this IME\n"
           L"/userdir:<dir> - Set user directory\n",
-          L"WeaselSetup", MB_ICONINFORMATION | MB_OK);
+          L"HRime 安装程序", MB_ICONINFORMATION | MB_OK);
     }
     return 0;
   }

@@ -17,7 +17,7 @@ if not %errorlevel% == 0 (
 )
 
 :unregister
-echo uninstalling Weasel ime.
+echo uninstalling HRime ime.
 
 cscript check_windows_version.js
 if errorlevel 2 goto win7_x64_uninstall
@@ -29,7 +29,7 @@ rem regsvr32.exe /s /u "%CD%\weasel.dll"
 goto next
 
 :win7_x64_uninstall
-WeaselSetupx64.exe /u
+HRimeSetupx64.exe /u
 rem regsvr32.exe /s /u "%CD%\weasel.dll"
 rem regsvr32.exe /s /u "%CD%\weaselx64.dll"
 goto next
@@ -39,7 +39,7 @@ WeaselSetup.exe /u
 goto next
 
 :next
-reg delete "HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run" /v WeaselServer /f
+reg delete "HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run" /v HRimeServer /f
 
 :done
 if /i "%1" == "/unregister" pause

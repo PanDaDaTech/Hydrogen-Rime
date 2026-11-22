@@ -118,7 +118,7 @@ function update_xml {
   replace_str -filePath "$filePath" -pat_orig "\d+\.\d+\.\d+" -pat_replace $tag
   replace_str -filePath "$filePath" `
     -pat_orig "(?<=<sparkle:releaseNotesLink>)[^>]*(?=</sparkle:releaseNotesLink>)" `
-    -pat_replace "http://rime.github.io/release/weasel/"
+    -pat_replace "http://rime.github.io/release/hrime/"
   replace_str -filePath "$filePath" `
     -pat_orig "(?<=<pubDate>).*?(?=</pubDate>)" -pat_replace "$currentDateTime"
   Write-Host "$filePath updated"
@@ -132,9 +132,9 @@ function update_bat {
   replace_str -filePath $filePath -pat_orig "(?<=VERSION_PATCH=)\d+" $new_version['patch']
   Write-Host "$filePath updated"
 }
-# test if cwd is weasel root
-function is_weasel_root() {
-  return (Test-Path -Path "weasel.sln") -and (Test-Path -Path ".git")
+# test if cwd is hrime root
+function is_hrime_root() {
+  return (Test-Path -Path "hrime.sln") -and (Test-Path -Path ".git")
 }
 ###############################################################################
 # program now started
@@ -148,10 +148,10 @@ if ($h -or (-not $tag)) {
  Write-Host ($info -join "`n");
  exit 0;
 }
-if (-not (is_weasel_root)) {
-  Write-Host "Current directory is: $(Get-Location), it's not the weasel root directory"
-  Write-Host "please run ``update/bump_version.ps1`` with parameters under the weasel root in Powershell";
-  Write-Host "or run ``pwsh update/bump_version.ps1`` with parameters under weasel root in shell if yor're running Mac OS or Linux"
+if (-not (is_hrime_root)) {
+  Write-Host "Current directory is: $(Get-Location), it's not the hrime root directory"
+  Write-Host "please run ``update/bump_version.ps1`` with parameters under the hrime root in Powershell";
+  Write-Host "or run ``pwsh update/bump_version.ps1`` with parameters under hrime root in shell if yor're running Mac OS or Linux"
   exit 1;
 }
 # tag name not match rule, exit

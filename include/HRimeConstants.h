@@ -1,0 +1,10 @@
+﻿#pragma once
+
+#define HRIME_CODE_NAME "HRime"
+#define HRIME_REG_KEY L"Software\\Rime\\HRime"
+#define RIME_REG_KEY L"Software\\Rime"
+
+#define STRINGIZE(x) #x
+#define VERSION_STR(x) STRINGIZE(x)
+#define HRIME_VERSION VERSION_STR(VERSION_MAJOR.VERSION_MINOR.VERSION_PATCH)
+#define HRIME_PRODUCT_VERSION VERSION_STR(PRODUCT_VERSION)

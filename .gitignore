@@ -22,7 +22,7 @@ compile_commands.json
 /output/rime.dll
 /output/weasel*.dll
 /output/*.ime
-/output/WeaselLanguageProfile.ps1
+/output/HRimeLanguageProfile.ps1
 /output/*.txt
 /output/*.bat
 /output/data/essay.txt
@@ -33,7 +33,7 @@ compile_commands.json
 /include/rime*.h
 /ipch
 env.bat
-weasel.props
+hrime.props
 *.log
 *.user
 *.suo

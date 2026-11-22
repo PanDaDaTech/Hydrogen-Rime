@@ -1,4 +1,4 @@
-# How to Rime with Weasel
+# How to Rime with HRime
 
 ## Preparation
 
@@ -24,9 +24,9 @@ Make sure all git submodules are checked out recursively.
 git clone --recursive https://github.com/rime/weasel.git
 ```
 
-## Build and Install Weasel
+## Build and Install HRime
 
-Locate `weasel` source directory.
+Locate `hrime` source directory.
 
 ### Setup build environment
 
@@ -48,7 +48,7 @@ set BOOST_ROOT=X:\path\to\boost_N_NN_N
 ### Build
 
 ```batch
-cd weasel
+cd hrime
 build.bat all
 ```
 
@@ -59,12 +59,12 @@ Installer will be generated in `output\archives` directory.
 ### Alternative: using prebuilt Rime binaries
 
 If you've already got a copy of prebuilt binaries of librime, you can simply
-copy `.dll`s / `.lib`s into `weasel\output` / `weasel\lib` directories
-respectively, then build Weasel without the `all` command line option.
+copy `.dll`s / `.lib`s into `hrime\output` / `hrime\lib` directories
+respectively, then build HRime without the `all` command line option.
 
 ```batch
 build.bat boost data opencc
-build.bat weasel
+build.bat hrime
 ```
 
 ### Install and try it live

@@ -12,10 +12,10 @@ cl.exe /c /Fo:dummy.o dummy.c || exit /b 1
 cl.exe /c /arm64EC /Fo:dummy_x64.o dummy.c || exit /b 1
 
 REM Build weasel.dll wrapper
-link.exe /lib /machine:arm64ec /def:WeaselTSF_x64.def /out:WeaselTSF_x64.lib /ignore:4104 || exit /b 1
-link.exe /lib /machine:arm64 /def:WeaselTSF_arm64.def /out:WeaselTSF_arm64.lib /ignore:4104 || exit /b 1
-link.exe /dll /noentry /machine:arm64x /defArm64Native:WeaselTSF_arm64.def /def:WeaselTSF_x64.def ^
-  /out:weaselARM64X.dll dummy.o dummy_x64.o WeaselTSF_x64.lib WeaselTSF_arm64.lib /ignore:4104 || exit /b 1
+link.exe /lib /machine:arm64ec /def:HRimeTSF_x64.def /out:HRimeTSF_x64.lib /ignore:4104 || exit /b 1
+link.exe /lib /machine:arm64 /def:HRimeTSF_arm64.def /out:HRimeTSF_arm64.lib /ignore:4104 || exit /b 1
+link.exe /dll /noentry /machine:arm64x /defArm64Native:HRimeTSF_arm64.def /def:HRimeTSF_x64.def ^
+  /out:weaselARM64X.dll dummy.o dummy_x64.o HRimeTSF_x64.lib HRimeTSF_arm64.lib /ignore:4104 || exit /b 1
 
 endlocal
 exit /b

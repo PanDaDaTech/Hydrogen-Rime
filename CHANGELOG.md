@@ -19,10 +19,10 @@
 * 修复#1585 未处理完整的用户目录路径打开处理问题
 
 #### Code Refactor
-refactor(WeaselTSF): add error handling when try open RimeUserDir ([fxliang](https://github.com/rime/weasel/commit/7a52fce2e6f5a991c58f2a19c93e82d3cfa191d3))
+refactor(HRimeTSF): add error handling when try open RimeUserDir ([fxliang](https://github.com/rime/weasel/commit/7a52fce2e6f5a991c58f2a19c93e82d3cfa191d3))
 
 #### Bug Fixes
-fix(WeaselSetup): RimeUserDir in registry is empty when default location ([fxliang](https://github.com/rime/weasel/commit/1ffd4412005962e0f9dd88558f23ec37e982ce59))
+fix(HRimeSetup): RimeUserDir in registry is empty when default location ([fxliang](https://github.com/rime/weasel/commit/1ffd4412005962e0f9dd88558f23ec37e982ce59))
 
 <a name="0.17.3"></a>
 ## [0.17.3](https://github.com/rime/weasel/compare/0.17.0...0.17.3)(2025-05-24)
@@ -33,8 +33,8 @@ fix(WeaselSetup): RimeUserDir in registry is empty when default location ([fxlia
 * 回退#1499，修复由之产生的inline_preedit失效问题
 
 #### Bug Fixes
-fix(WeaselTSF): explore user dir failed if it's not customized ([fxliang](https://github.com/rime/weasel/commit/facecbf2d29cb45ee695e5a27e68f76dd796264a))
-fix(RimeWithWeasel): color parsing for decimal number fix(RimeWithWeasel): highlight label color and highlight comment color not correct when it's not defined ([fxliang](https://github.com/rime/weasel/commit/c52f260c603aa5b19b084317c22c978e61cbbaab))
+fix(HRimeTSF): explore user dir failed if it's not customized ([fxliang](https://github.com/rime/weasel/commit/facecbf2d29cb45ee695e5a27e68f76dd796264a))
+fix(RimeWithHRime): color parsing for decimal number fix(RimeWithHRime): highlight label color and highlight comment color not correct when it's not defined ([fxliang](https://github.com/rime/weasel/commit/c52f260c603aa5b19b084317c22c978e61cbbaab))
 
 #### Commits
 Revert "fix(tsf): ime status (#1499)" ([居戎氏](https://github.com/rime/weasel/commit/c72cbc8e002f88c2b24b6866e28260897e49d1fe))
@@ -45,7 +45,7 @@ Revert "fix(tsf): ime status (#1499)" ([居戎氏](https://github.com/rime/wease
 ### 主要更新
 * 更新 librime 至 1.13.1 版本
 * 修復托盤圖標卡死問題
-* 修復當熱鍵設置為空時 WeaselDeployer 崩潰的問題
+* 修復當熱鍵設置為空時 HRimeDeployer 崩潰的問題
 * 修復更新安裝後可能導致重啟後程式檔案被刪除的問題
 * 修復多線程導致的服務崩潰問題
 * 修復部分應用程式中的異常崩潰問題
@@ -60,19 +60,19 @@ Revert "fix(tsf): ime status (#1499)" ([居戎氏](https://github.com/rime/wease
 * `WeaselSetup.exe` 新增參數支援設定用戶資料目錄，例如：`WeaselSetup.exe /userdir:D:\rime_data_dir`
 
 #### Code Refactor
-refactor(WeaselUI): DirectWriteResources ([fxliang](https://github.com/rime/weasel/commit/16672f47cfcb75426459afa8d4ba3c7069eeb2d8))
-refactor(WeaselTSF): simplify codes of RegisterCategories and UnregisterCategories ([fxliang](https://github.com/rime/weasel/commit/4b47310e95c76cfffb0c0828be9563dbb4125aeb))
-refactor(WeaselTSF): simplify codes of RegisterProfiles and UnregisterProfiles ([fxliang](https://github.com/rime/weasel/commit/83881f07227ffec2f202847a6d2cbb28991f7fcc))
-refactor(RimeWithWeasel): simplify configuration parsing ([fxliang](https://github.com/rime/weasel/commit/8125608f3f24ec16c1e2b78ee8ff8b0a2f5d1dbc))
-refactor(WeaselDeployer): string convertions with macro ([fxliang](https://github.com/rime/weasel/commit/30e5adf80e2171fee40cebad71281c8551210e55))
-refactor(RimeWithWeasel): simplify _LoadSchemaSpecificSettings ([fxliang](https://github.com/rime/weasel/commit/aba0609f64e5122748db80150de9644ffec0699f))
-refactor(RimeWithWeasel): string convertions with macro ([fxliang](https://github.com/rime/weasel/commit/597993e8992e5081c9c0786c9b491c93fc3bbd71))
+refactor(HRimeUI): DirectWriteResources ([fxliang](https://github.com/rime/weasel/commit/16672f47cfcb75426459afa8d4ba3c7069eeb2d8))
+refactor(HRimeTSF): simplify codes of RegisterCategories and UnregisterCategories ([fxliang](https://github.com/rime/weasel/commit/4b47310e95c76cfffb0c0828be9563dbb4125aeb))
+refactor(HRimeTSF): simplify codes of RegisterProfiles and UnregisterProfiles ([fxliang](https://github.com/rime/weasel/commit/83881f07227ffec2f202847a6d2cbb28991f7fcc))
+refactor(RimeWithHRime): simplify configuration parsing ([fxliang](https://github.com/rime/weasel/commit/8125608f3f24ec16c1e2b78ee8ff8b0a2f5d1dbc))
+refactor(HRimeDeployer): string convertions with macro ([fxliang](https://github.com/rime/weasel/commit/30e5adf80e2171fee40cebad71281c8551210e55))
+refactor(RimeWithHRime): simplify _LoadSchemaSpecificSettings ([fxliang](https://github.com/rime/weasel/commit/aba0609f64e5122748db80150de9644ffec0699f))
+refactor(RimeWithHRime): string convertions with macro ([fxliang](https://github.com/rime/weasel/commit/597993e8992e5081c9c0786c9b491c93fc3bbd71))
 
 #### Features
 feat: WeaselSetup.exe with new param /? or /help to show help info ([fxliang](https://github.com/rime/weasel/commit/63f27915f3dd03da2bc2b9d4ae1209f1b5e56e0b))
 feat: WeaselDeployer.exe with new param /? or /help to show help info ([fxliang](https://github.com/rime/weasel/commit/1004f399d4b5c90652ae63f33f40247adc56e91b))
 feat: WeaselSetup.exe parameter /userdir:<user_data_dir_full_path> to set user data directory in command line ([fxliang](https://github.com/rime/weasel/commit/0ef3154e489eed1176e9ca3a2e5f244fc0c1cf0f))
-feat: WeaselSetup 默认启动不请求管理员权限，必要时使用管理员权限重启 (#1390) ([Wendy](https://github.com/rime/weasel/commit/ba768a6d65895837b052a1d366ffb872df5f0091))
+feat: HRimeSetup 默认启动不请求管理员权限，必要时使用管理员权限重启 (#1390) ([Wendy](https://github.com/rime/weasel/commit/ba768a6d65895837b052a1d366ffb872df5f0091))
 
 #### Chores
 chore: update bump version scripts ([fxliang](https://github.com/rime/weasel/commit/967674ff5295c4a389b35e9f8070b9fe43d0dcb1))
@@ -97,15 +97,15 @@ ci: draft before release ([fxliang](https://github.com/rime/weasel/commit/57b4cc
 
 #### Bug Fixes
 fix(trayicon): explorer.exe hangs ([fxliang](https://github.com/rime/weasel/commit/f11831fb16446ab98c1a2fee9ec6245a0d24144b))
-fix(WeaselUI): hemispherical of hilite text preedit not correct ([fxliang](https://github.com/rime/weasel/commit/6e884c299b28c4a8e2d5ed2dc1845e702da35868))
-fix(WeaselDeployer): WeaselDeployer will dump if hotkeys is set empty #1549 ([fxliang](https://github.com/rime/weasel/commit/bf4853dde1a4476489c4d7e85ab9407e5fc7c5f7))
-fix(RimeWithWeasel): avoid vim_mode misoperations (#1543) ([fxliang](https://github.com/rime/weasel/commit/c2beb41a63567de7b9399ede13db65f0d3254221))
+fix(HRimeUI): hemispherical of hilite text preedit not correct ([fxliang](https://github.com/rime/weasel/commit/6e884c299b28c4a8e2d5ed2dc1845e702da35868))
+fix(HRimeDeployer): HRimeDeployer will dump if hotkeys is set empty #1549 ([fxliang](https://github.com/rime/weasel/commit/bf4853dde1a4476489c4d7e85ab9407e5fc7c5f7))
+fix(RimeWithHRime): avoid vim_mode misoperations (#1543) ([fxliang](https://github.com/rime/weasel/commit/c2beb41a63567de7b9399ede13db65f0d3254221))
 fix(installer): avoid files are deleted on system reboot after reinstallation (#1520) ([fxliang](https://github.com/rime/weasel/commit/2f92c6c5b885caf633f61d47e21ae61a93658246))
 fix(tsf): ime status (#1499) ([wzv5](https://github.com/rime/weasel/commit/ea49aa13e936cf2309854ee353f18c2442153643))
 fix(CandidateList): not displaying in some applications (#1494) ([wzv5](https://github.com/rime/weasel/commit/35afa144056e26e26f1c5eb092fd77942174cb35))
 fix(ipcserver): concurrent access to rime api ([居戎氏](https://github.com/rime/weasel/commit/2dc4e1923a95d8ad4c1eff19399614253507c0fe))
-fix(RimeWithWeasel): blend_colors algorithm, fix issue like #1405 ([fxliang](https://github.com/rime/weasel/commit/5dbafbb893cd79c876dab8600833266ce12ecdbd))
-fix(WeaselUI): highlight back is not drawn correctly when fullscreen layout set ([fxliang](https://github.com/rime/weasel/commit/8b95887f4e2375659ed228e921f481a462b97376))
+fix(RimeWithHRime): blend_colors algorithm, fix issue like #1405 ([fxliang](https://github.com/rime/weasel/commit/5dbafbb893cd79c876dab8600833266ce12ecdbd))
+fix(HRimeUI): highlight back is not drawn correctly when fullscreen layout set ([fxliang](https://github.com/rime/weasel/commit/8b95887f4e2375659ed228e921f481a462b97376))
 fix(CandidateList): null pointer error ([居戎氏](https://github.com/rime/weasel/commit/588a31f8eedf6066e5b6a1cc7f010ed528154445))
 fix: silent installation script repeated call ([居戎氏](https://github.com/rime/weasel/commit/150c5608ba5338cedf124a0c1adf2caf5948a6cf))
 fix: silent installation script typo ([Yh793](https://github.com/rime/weasel/commit/c599f2e67ab26dac3f77066d4d57d9295092be96))
@@ -114,7 +114,7 @@ fix: candidate ui can't be drawn correctly after GPU reset ([fxliang](https://gi
 
 #### Commits
 remove duplicated branch ([Qijia Liu](https://github.com/rime/weasel/commit/78e20ab7893ffe07904ef10eebe55c27bb05cc2a))
-refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://github.com/rime/weasel/commit/836dc9e35c25564fb4b8ab95e575afa4454ee5f3))
+refactorï(RimeWithHRime) simplify color parsing function ([fxliang](https://github.com/rime/weasel/commit/836dc9e35c25564fb4b8ab95e575afa4454ee5f3))
 
 <a name="0.16.3"></a>
 ## [0.16.3](https://github.com/rime/weasel/compare/0.16.2...0.16.3)(2024-10-04)
@@ -178,7 +178,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 **⚠如您由0.16.0之前的版本升級，請確認您的 `installation.yaml` 文件編碼爲 `UTF-8`, 否則如您在其中修改了非 ASCII 字符內容的路徑時，有可能會引起未明錯誤。**
 
 #### 主要更新
-* 爲`WeaselServer.exe`使能Windows Error Reporting, 提供對應的`WeaselServer.pdb`文件, 在`WeaselServer.exe`崩潰時可以生成dmp報告文件在日誌文件夾中
+* 爲`WeaselServer.exe`使能Windows Error Reporting, 提供對應的`HRimeServer.pdb`文件, 在`WeaselServer.exe`崩潰時可以生成dmp報告文件在日誌文件夾中
 * 提供`WeaselServer.exe`守護，在服務崩潰後6個按鍵事件（三次擊鍵Down&Up)後拉起服務
 * 新增英文界面語言
 * 更新7z和curl到最新版本，修復一些因爲7z的bug引起的問題
@@ -222,9 +222,9 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 * 32 位算法服務增加 LARGE ADDRESS AWARE 支持
 * 升級 boost 算法庫至 1.84.0
 * IME改爲可選項，默認不安裝
-* 棄用 `weaselt*.dll`，增加註冊香港、澳門、新加坡區域語言配置（默認未啓用，需在控制面板/設置中手工添加）；支持簡繁體小狼毫同時使能
-* 棄用 `weaselt*.ime`
-* 移除 `pyweasel`
+* 棄用 `hrimet*.dll`，增加註冊香港、澳門、新加坡區域語言配置（默認未啓用，需在控制面板/設置中手工添加）；支持簡繁體小狼毫同時使能
+* 棄用 `hrimet*.ime`
+* 移除 `pyhrime`
 * 候選窗口 UI 內存優化
 * 改善候選窗口 UI 繪製性能
 * 升級 WTL 庫至 10.0，gdi+ 至 1.1
@@ -255,7 +255,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 * `hilited_mark_color` 非透明，`mark_text` 爲空字符串時，類 windowns 11 的高亮標識
 * 切換方案後，提示方案圖標和方案名字
 * 支持全部 switch 提示使用方案內設定的 label
-* WeaselSetup通過打開目錄窗口設置用戶目錄路徑
+* HRimeSetup通過打開目錄窗口設置用戶目錄路徑
 * 新增支持方案內定義方案專用配色
 * 支持 imtip
 * 增加類微軟拼音的高亮標識在鼠標點擊時的動態
@@ -264,7 +264,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 * 豎直佈局反轉時，互換上下方向鍵
 * 候選窗超出下方邊界時，在當前合成結束前保持在輸入位置上方，減少候選窗口高度變小時潛在的窗口上下跳動
 * 調整 TSF 光標位置（`inline_preedit: false` 時），減少光標閃爍
-* WeaselSetup 修改用戶目錄路徑（已安裝時）
+* HRimeSetup 修改用戶目錄路徑（已安裝時）
 * 語言欄新增菜單，重啓服務
 * IPC 報文轉義 `\n`、`\t`，不再因 `\n` 引發應用崩潰
 * 使用 clang-format 格式化代碼，統一代碼風格
@@ -307,7 +307,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 #### 已知問題
 
 * 部分應用仍存在輸入法無法輸入文字或響應異常的問題
-* WeaselServer 仍可能發生崩潰
+* HRimeServer 仍可能發生崩潰
 * 仍有極少部分防病毒軟件可能誤報病毒
 
 
@@ -407,7 +407,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 #### 已知問題
 
 * 部分應用仍存在輸入法無法輸入文字的問題
-* WeaselServer 仍可能發生崩潰
+* HRimeServer 仍可能發生崩潰
 * 部分防病毒軟件可能誤報病毒
 
 
@@ -443,7 +443,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 #### 主要更新
 
 * 升級核心算法庫 [librime 1.5.1](https://github.com/rime/librime/blob/master/CHANGELOG.md#151-2019-06-16)
-  * 修復未裝配語言模型時缺省的造句算法 ([weasel#383](https://github.com/rime/weasel/issues/383))
+  * 修復未裝配語言模型時缺省的造句算法 ([hrime#383](https://github.com/rime/weasel/issues/383))
 
 
 
@@ -464,7 +464,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 
 #### Features
 
-* **ui:**  high-res status icons; display larger icons in WeaselPanel ([093fa806](https://github.com/rime/weasel/commit/093fa80678422f972e7a7285060553eeedb0e591))
+* **ui:**  high-res status icons; display larger icons in HRimePanel ([093fa806](https://github.com/rime/weasel/commit/093fa80678422f972e7a7285060553eeedb0e591))
 
 
 
@@ -488,7 +488,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 
 #### Bug Fixes
 
-* **WeaselSetup.vcxproj:**  Debug build linker options ([eb885fe0](https://github.com/rime/weasel/commit/eb885fe06ffd720d3de1101be2410a94bd3747c0))
+* **HRimeSetup.vcxproj:**  Debug build linker options ([eb885fe0](https://github.com/rime/weasel/commit/eb885fe06ffd720d3de1101be2410a94bd3747c0))
 * **output/install.nsi:**  bundle new yaml files from rime/rime-prelude ([cba35e9b](https://github.com/rime/weasel/commit/cba35e9b2c34d095b9ca1eb44e923e004cf23ddc))
 * **test:**  Debug build ([c771126c](https://github.com/rime/weasel/commit/c771126c74fa1c4f91d4bfd8fb5ab8c16dcb7c4c))
 * **tsf:**  set current page to 0 as page count is always 1 ([5447f63b](https://github.com/rime/weasel/commit/5447f63bc7c9d0e31d7ba8ead1e1229938be276d))
@@ -520,7 +520,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 * **compartment:** show IME disabled on language bar ([#263](https://github.com/rime/weasel/issues/263)) ([4015d18](https://github.com/rime/weasel/commit/4015d18))
 * **install:** combine IME and TSF ([#257](https://github.com/rime/weasel/issues/257)) ([91cbd2c](https://github.com/rime/weasel/commit/91cbd2c))
 * **tsf:** get IME keyboard identifier by searching registry ([#272](https://github.com/rime/weasel/issues/272)) ([b60b5b1](https://github.com/rime/weasel/commit/b60b5b1))
-* **WeaselSetup:** detect 64-bit on single 32-bit build ([#266](https://github.com/rime/weasel/issues/266)) ([fb3ae0f](https://github.com/rime/weasel/commit/fb3ae0f))
+* **HRimeSetup:** detect 64-bit on single 32-bit build ([#266](https://github.com/rime/weasel/issues/266)) ([fb3ae0f](https://github.com/rime/weasel/commit/fb3ae0f))
 
 
 
@@ -567,7 +567,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 
 #### Features
 
-* **WeaselDeployer:**  add Get Schemata button to run plum script (#174) ([c786bb5b](https://github.com/rime/weasel/commit/c786bb5ba2f1cc7e79b66f36d0190e61cd7233ae))
+* **HRimeDeployer:**  add Get Schemata button to run plum script (#174) ([c786bb5b](https://github.com/rime/weasel/commit/c786bb5ba2f1cc7e79b66f36d0190e61cd7233ae))
 * **build.bat:**  customize PLATFORM_TOOLSET settings ([c7a9a4fb](https://github.com/rime/weasel/commit/c7a9a4fb530e0274450e4296cb0db2906d2f1fb4))
 * **config:**
   *  enable customization of label format ([76b08bae](https://github.com/rime/weasel/commit/76b08bae810735c5f1c8626ec39a7afd463f0269))
@@ -591,16 +591,16 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 
 *   fix defects according to Coverity Scan ([526a91d2](https://github.com/rime/weasel/commit/526a91d2954492cc8e23c2c4c8def2a053af7c20))
 *   inline_preedit && fullscreen causing dead lock when there's no candidates. ([deb0bb24](https://github.com/rime/weasel/commit/deb0bb24b3f3aeaf73aef344968b7f15b471443f))
-* **RimeWithWeasel:**  fix wild pointer ([ae2e3c4a](https://github.com/rime/weasel/commit/ae2e3c4a256fb9a2f7851c54114822d1bfbf0316))
+* **RimeWithHRime:**  fix wild pointer ([ae2e3c4a](https://github.com/rime/weasel/commit/ae2e3c4a256fb9a2f7851c54114822d1bfbf0316))
 * **ServerImpl:**  do finalization before exit process ([b1bae01e](https://github.com/rime/weasel/commit/b1bae01eb25c5e24e074807b7b3cb8a6d8401276))
-* **WeaselUI:**
+* **HRimeUI:**
   *  specify default label format in constructor ([4374d244](https://github.com/rime/weasel/commit/4374d2440b99726894799861fb3bd5b93e73dec5), closes [#147](https://github.com/rime/weasel/issues/147))
   *  limit to subscript range when processing candidates ([6b686c71](https://github.com/rime/weasel/commit/6b686c717bfab141469c3d48ec1c6acbeb79921e), closes [#121](https://github.com/rime/weasel/issues/121))
 * **composition:**
   *  improve compositions and edit sessions (#146) ([fbdb6679](https://github.com/rime/weasel/commit/fbdb66791da3291b740edf3c337032674e4377e8))
   *  fix crashes in notebook with inline preedit ([5e257088](https://github.com/rime/weasel/commit/5e257088be823a2569609f0b3591af3a51d47a46))
   *  fix crashes in notebook with inline preedit ([892930ce](https://github.com/rime/weasel/commit/892930cebc4235a0a1ef58803fe88c32ccc8b4e9))
-* **install.bat:**  run in elevate cmd; detach WeaselServer process ([2194d9fb](https://github.com/rime/weasel/commit/2194d9fbd7d0341fef94efdbe9268af8a6237438))
+* **install.bat:**  run in elevate cmd; detach HRimeServer process ([2194d9fb](https://github.com/rime/weasel/commit/2194d9fbd7d0341fef94efdbe9268af8a6237438))
 * **ipc:**
   *  add version check for security descriptor initialization ([b97ccffe](https://github.com/rime/weasel/commit/b97ccffe76a6abf3e353724ce0607d5dd97de6f2), closes [#157](https://github.com/rime/weasel/issues/157))
   *  grant access to IE protected mode ([16c163a4](https://github.com/rime/weasel/commit/16c163a41d0afc9824723009ba8b9b9ba37b1c72))
@@ -643,8 +643,8 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 #### Bug Fixes
 
 *   Support High DPI Display [#28](https://github.com/rime/weasel/issues/28)
-* **WeaselUI:**  limit to subscript range when processing candidates ([6b686c71](https://github.com/rime/weasel/commit/6b686c717bfab141469c3d48ec1c6acbeb79921e), closes [#121](https://github.com/rime/weasel/issues/121))
-* **install.bat:**  run in elevate cmd; detach WeaselServer process ([2194d9fb](https://github.com/rime/weasel/commit/2194d9fbd7d0341fef94efdbe9268af8a6237438))
+* **HRimeUI:**  limit to subscript range when processing candidates ([6b686c71](https://github.com/rime/weasel/commit/6b686c717bfab141469c3d48ec1c6acbeb79921e), closes [#121](https://github.com/rime/weasel/issues/121))
+* **install.bat:**  run in elevate cmd; detach HRimeServer process ([2194d9fb](https://github.com/rime/weasel/commit/2194d9fbd7d0341fef94efdbe9268af8a6237438))
 * **librime:**  make rime_api.h available in librime\build\include\ ([3793e22c](https://github.com/rime/weasel/commit/3793e22c47b34c61d305ca80567dfdafe08b2302))
 * **tsf:**
   *  Results of auto-selection cleared by subsequent manual selection [#107](https://github.com/rime/weasel/issues/107)
@@ -986,7 +986,7 @@ refactorï(RimeWithWeasel) simplify color parsing function ([fxliang](https://gi
 ## 小狼毫 0.9.15 (2012-09-12)
 
 * 新增：橫排候選欄——歡迎 wishstudio 同學加入開發！
-* 新增：綠色安裝工具 WeaselSetup，註冊輸入語言、自訂用戶目錄
+* 新增：綠色安裝工具 HRimeSetup，註冊輸入語言、自訂用戶目錄
 * 新增：碼表輸入法啓用用戶詞典、字頻調整
 * 優化：自動編譯輸入方案依賴項，如五筆·拼音的反查詞典
 * 修改：日誌系統改用glog，輸出到 `%TEMP%\rime.weasel.*`

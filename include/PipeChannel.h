@@ -6,10 +6,10 @@
 #include <boost/thread.hpp>
 #include <boost/thread/tss.hpp>
 
-namespace weasel {
+namespace hrime {
 
-// Upper bounds for client-side pipe I/O. WeaselTSF callbacks run on
-// application UI threads; blocking forever on a slow or hung WeaselServer
+// Upper bounds for client-side pipe I/O. HRimeTSF callbacks run on
+// application UI threads; blocking forever on a slow or hung HRimeServer
 // freezes the app (and, through CTF, the shell), so every wait is bounded.
 inline constexpr DWORD kClientConnectTimeoutMs = 1000;
 inline constexpr DWORD kClientIoTimeoutMs = 2000;
@@ -227,4 +227,4 @@ class PipeChannel : public PipeChannelBase {
     return (buff_size - _ResSize) * sizeof(char) / sizeof(wchar_t);
   }
 };
-};  // namespace weasel
+};  // namespace hrime

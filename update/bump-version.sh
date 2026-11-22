@@ -133,7 +133,7 @@ update_bat() {
 update_xml() {
   # update release notes link
   replace_str "$1" "\(<sparkle:releaseNotesLink>\)[^<]*\(</sparkle:releaseNotesLink>\)" \
-    "\1http://rime.github.io/release/weasel/\2"
+    "\1http://rime.github.io/release/hrime/\2"
   # update version tag
   replace_str "$1" "[0-9]\+\.[0-9]\+\.[0-9]\+" "$tag"
   # update pubDate
@@ -170,10 +170,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-# check if the script run under the weasel root directory
-if ! [[ -f weasel.sln && -d .git ]]; then
-  echo "Current directory is: $(pwd), it's not the weasel root directory"
-  echo "please run 'update/bump_version.sh' with parameters under the weasel root in bash"
+# check if the script run under the hrime root directory
+if ! [[ -f hrime.sln && -d .git ]]; then
+  echo "Current directory is: $(pwd), it's not the hrime root directory"
+  echo "please run 'update/bump_version.sh' with parameters under the hrime root in bash"
   exit 1
 fi
 # check if the tag is in correct format

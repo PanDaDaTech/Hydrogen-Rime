@@ -1,6 +1,6 @@
 ﻿# 轻韵 Hydrogen-Rime
 
-基于 [中州韵输入法引擎 / Rime](https://rime.im/) 与 [小狼毫 Weasel](https://github.com/rime/weasel) 的 Windows 简体中文发行版。面向大陆用户与 WinPE 环境做了取舍：默认简体、默认现代主题、安装即用。
+基于 [中州韵输入法引擎 / Rime](https://rime.im/) 与 [小狼毫 HRime](https://github.com/rime/weasel) 的 Windows 简体中文发行版。面向大陆用户与 WinPE 环境做了取舍：默认简体、默认现代主题、安装即用。
 
 - 简写：**HRime**
 - 上游：`rime/weasel`
@@ -100,7 +100,7 @@ build.bat arm64 installer
 
 ## 致谢
 
-- [Rime](https://rime.im/) / [Weasel](https://github.com/rime/weasel)：输入法引擎与 Windows 前端。
+- [Rime](https://rime.im/) / [HRime](https://github.com/rime/weasel)：输入法引擎与 Windows 前端。
 - [雾凇拼音](https://github.com/iDvel/rime-ice)、[薄荷拼音](https://github.com/Mintimate/oh-my-rime)：词库与方案。
 - 上游作者佛振（式恕堂）及所有 Rime 贡献者。
 

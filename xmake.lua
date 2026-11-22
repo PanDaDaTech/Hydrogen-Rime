@@ -52,18 +52,18 @@ end
 
 add_links("atls", "shell32", "advapi32", "gdi32", "user32", "uuid", "ole32")
 
-includes("WeaselIPC", "WeaselUI", "WeaselTSF")
+includes("HRimeIPC", "HRimeUI", "HRimeTSF")
 
 if is_arch("x64") or is_arch("x86") then
-  includes("RimeWithWeasel", "WeaselIPCServer", "WeaselServer", "WeaselDeployer")
+  includes("RimeWithHRime", "HRimeIPCServer", "HRimeServer", "HRimeDeployer")
 end
 
 if is_arch("x86") then
-  includes("WeaselSetup")
+  includes("HRimeSetup")
 end
 
 if is_mode("debug") then
-  includes("test/TestWeaselIPC")
+  includes("test/TestHRimeIPC")
   includes("test/TestResponseParser")
 else
   add_cxflags("/GL")
@@ -89,20 +89,20 @@ rule("add_rcfiles")
       "PRODUCT_VERSION=" .. (os.getenv("PRODUCT_VERSION") or "\"0.0.0.0\"")
     }})
   end)
-rule("use_weaselconstants")
+rule("use_hrimeconstants")
   on_load(function(target)
-    function check_include_weasel_constants_in_dir(dir)
+    function check_include_hrime_constants_in_dir(dir)
       local files = os.files(path.join(dir, "**.h"))
       table.join2(files, os.files(path.join(dir, "**.cpp")))
       for _, file in ipairs(files) do
         local content = io.readfile(file)
-        if content:find('#include%s+"WeaselConstants%.h"') or content:find('#include%s+<WeaselConstants%.h>') then
+        if content:find('#include%s+"HRimeConstants%.h"') or content:find('#include%s+<HRimeConstants%.h>') then
           return true
         end
       end
       return false
     end
-    if check_include_weasel_constants_in_dir(target:scriptdir()) then
+    if check_include_hrime_constants_in_dir(target:scriptdir()) then
       target:add("rcflags", {
         "/dVERSION_MAJOR=" .. (os.getenv("VERSION_MAJOR") or "0"),
         "/dVERSION_MINOR=" .. (os.getenv("VERSION_MINOR") or "0"),

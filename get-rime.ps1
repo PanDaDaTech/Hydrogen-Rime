@@ -14,7 +14,7 @@ if ($h -or $help -eq "--help") {
   -os [string]                   default your running system if it's not set, Windows or macOS optional
   -build_variant [string]        default msvc for Windows, universal for macOS. clang and mingw are optional for Windows too
   -extract [boolean]             default false, 7z in PATH is required
-  -use [string]                  dev is for building weasel, weasel is for common usage in weasel(update rime.dll)
+  -use [string]                  dev is for building hrime, hrime is for common usage in hrime(update rime.dll)
 
   All these params are optional.
   To use some kind of mirror of github, set it up in ~/.git-rime.conf.ps1
@@ -316,8 +316,8 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           Write-Host "☑  $(Split-Path $src -Leaf)\$subpath has been copied to $dest"
         }
       }
-      function KillWeaselServer {
-        $processName = "WeaselServer"
+      function KillHRimeServer {
+        $processName = "HRimeServer"
         $process = Get-Process $processName -ErrorAction SilentlyContinue
         while ($process) {
           if ($process) {
@@ -334,7 +334,7 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
         if ((Test-Path ".\include") `
         -and (Test-Path ".\lib") -and (Test-Path ".\lib64") `
         -and (Test-Path ".\output\Win32")) {
-          KillWeaselServer
+          KillHRimeServer
           Remove-Item include\rime_*.h -ErrorAction SilentlyContinue
           MyCopyItem -src $dir86 -subpath "dist\include\rime_*.h" -dest "include\"
           MyCopyItem -src $dir86 -subpath "dist\lib\rime.lib"     -dest "lib\"
@@ -347,7 +347,7 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           Remove-Item -Path $dir64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
           Remove-Item -Path $dir86 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
         } else {
-          Write-Host "❌ current directory is not a weasel source directory"
+          Write-Host "❌ current directory is not a hrime source directory"
         }
       } elseif ($use -eq "weasel") {
         if ([Environment]::Is64BitOperatingSystem) {
@@ -356,25 +356,25 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
         }
         try {
-          $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
-          $servercmd = Join-Path -Path $weaselRoot -ChildPath "WeaselServer.exe"
-          KillWeaselServer
-          $processName = "WeaselServer"
+          $hrimeRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
+          $servercmd = Join-Path -Path $hrimeRoot -ChildPath "WeaselServer.exe"
+          KillHRimeServer
+          $processName = "HRimeServer"
           $dllbit64 = Is64Bit
-          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.dll" -dest $weaselRoot
-          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.pdb" -dest $weaselRoot
+          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.dll" -dest $hrimeRoot
+          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.pdb" -dest $hrimeRoot
           if ($dllbit64) {
             Remove-Item -Path $dir64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
           } else {
             Remove-Item -Path $dir86 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
           }
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
+          Start-Process $servercmd -WorkingDirectory $hrimeRoot
           if ($(Get-Process $processName -ErrorAction SilentlyContinue)) {
             Write-Host "☑  $processName has been started"
           }
         } catch [System.UnauthorizedAccessException] {
           Write-Host "❗ $_ please run as Administrator!"
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
+          Start-Process $servercmd -WorkingDirectory $hrimeRoot
           Write-Host "☑  $processName started"
           SafeExit
         } catch {

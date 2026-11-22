@@ -16,12 +16,21 @@ target("WeaselServer")
     target:set("targetdir", target_dir)
   end)
   after_build(function(target)
+    -- The debug symbol file follows the name of the target, so pick it up by
+    -- pattern instead of guessing the exact file name.
+    local target_dir = target:targetdir()
+    local function copy_debug(dest)
+      local pdbs = os.files(path.join(target_dir, "*.pdb"))
+      if pdbs and #pdbs > 0 then
+        os.cp(pdbs, dest)
+      end
+    end
     if is_arch("x86") then
-      os.cp(path.join(target:targetdir(), "WeaselServer.exe"), "$(projectdir)/output/Win32")
-      os.cp(path.join(target:targetdir(), "HRimeServer.pdb"), "$(projectdir)/output/Win32")
+      os.cp(path.join(target_dir, "WeaselServer.exe"), "$(projectdir)/output/Win32")
+      copy_debug("$(projectdir)/output/Win32")
     else
-      os.cp(path.join(target:targetdir(), "WeaselServer.exe"), "$(projectdir)/output")
-      os.cp(path.join(target:targetdir(), "HRimeServer.pdb"), "$(projectdir)/output")
+      os.cp(path.join(target_dir, "WeaselServer.exe"), "$(projectdir)/output")
+      copy_debug("$(projectdir)/output")
     end
   end)
 

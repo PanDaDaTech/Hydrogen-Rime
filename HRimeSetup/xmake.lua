@@ -31,5 +31,10 @@ target("WeaselSetup")
       os.cp("$(projectdir)/HRimeSetup/HRimeLanguageProfile.ps1", target:targetdir())
       os.cp("$(projectdir)/HRimeSetup/HRimeLanguageProfile.ps1", "$(projectdir)/output")
       os.cp(path.join(target:targetdir(), "WeaselSetup.exe"), "$(projectdir)/output")
-      os.cp(path.join(target:targetdir(), "HRimeSetup.pdb"), "$(projectdir)/output")
+      -- The debug symbol file follows the name of the target, so pick it up by
+      -- pattern instead of guessing the exact file name.
+      local pdbs = os.files(path.join(target:targetdir(), "*.pdb"))
+      if pdbs and #pdbs > 0 then
+        os.cp(pdbs, "$(projectdir)/output")
+      end
   end)

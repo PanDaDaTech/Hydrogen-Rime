@@ -150,7 +150,9 @@ BOOL CALLBACK HideStaticProc(HWND hwnd, LPARAM) {
 }  // namespace
 
 UIStyleSettingsDialog::UIStyleSettingsDialog(UIStyleSettings* settings)
-    : settings_(settings), loaded_(false) {}
+    : settings_(settings), loaded_(false) {
+  tab_labels_ = {L"配色方案", L"候选样式"};
+}
 
 UIStyleSettingsDialog::~UIStyleSettingsDialog() {
   if (preview_ui_)
@@ -247,7 +249,7 @@ void UIStyleSettingsDialog::ApplyWindowChrome() {
   ::SetWindowLongW(m_hWnd, GWL_STYLE, style);
 
   const int width = Scale(768);
-  const int height = Scale(608);
+  const int height = Scale(680);
   ::SetWindowPos(m_hWnd, nullptr, 0, 0, width, height,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
@@ -375,61 +377,63 @@ void UIStyleSettingsDialog::Layout() {
   close_rect_ = {client.right - Scale(26) - Scale(30), Scale(23),
                  client.right - Scale(26), Scale(53)};
   divider_y_ = Scale(74);
-  footer_line_y_ = Scale(556);
+  footer_line_y_ = Scale(628);
 
-  const LONG card_top = Scale(92);
-  const LONG card_bottom = Scale(372);
-  const int card_width = (client.right - Scale(26) * 2 - Scale(16)) / 2;
-  SetRect(&card_a_, Scale(26), card_top, Scale(26) + card_width, card_bottom);
-  SetRect(&card_b_, card_a_.right + Scale(16), card_top,
-          card_a_.right + Scale(16) + card_width, card_bottom);
-  SetRect(&preview_card_, Scale(26), Scale(386), card_b_.right, Scale(540));
+  // Left navigation: one row per section, so a user who only wants another
+  // colour scheme never has to look at the candidate-style keys.
+  tab_chips_.clear();
+  for (size_t i = 0; i < tab_labels_.size(); ++i) {
+    Chip chip;
+    const int top = Scale(96) + static_cast<int>(i) * Scale(46);
+    SetRect(&chip.rc, Scale(20), top, Scale(196), top + Scale(40));
+    chip.index = static_cast<int>(i);
+    tab_chips_.push_back(chip);
+  }
+
+  // One content card, shared by both tabs, with the candidate preview below.
+  SetRect(&card_a_, Scale(232), Scale(92), client.right - Scale(26),
+          Scale(486));
+  SetRect(&preview_card_, Scale(232), Scale(502), client.right - Scale(26),
+          Scale(614));
   SetRect(&preview_stage_, preview_card_.left + Scale(12),
           preview_card_.top + Scale(40), preview_card_.right - Scale(12),
-          preview_card_.bottom - Scale(12));
+          preview_card_.bottom - Scale(10));
 
   HDC hdc = GetDC();
 
-  // Colour card: scheme chips on top, colour list, value well + apply button.
   const LONG chips_top = card_a_.top + Scale(44);
-  const int chips_a_height =
-      FlowChips(hdc, card_a_.left + Scale(14), card_a_.right - Scale(14),
-                chips_top, scheme_chip_labels_, &scheme_chips_);
-  const LONG band_a_top = card_a_.bottom - Scale(44);
-  const LONG list_a_top = chips_top + chips_a_height + Scale(10);
-  const LONG list_a_bottom = band_a_top - Scale(8);
+  const LONG band_top = card_a_.bottom - Scale(44);
+  const int chips_left = card_a_.left + Scale(14);
+  const int chips_right = card_a_.right - Scale(14);
 
-  RECT apply_a = {card_a_.right - Scale(14) - Scale(56), band_a_top,
-                  card_a_.right - Scale(14), band_a_top + Scale(32)};
-  SetRect(&well_color_rect_, card_a_.left + Scale(14), band_a_top,
-          apply_a.left - Scale(8), band_a_top + Scale(32));
+  const int scheme_chips_height =
+      FlowChips(hdc, chips_left, chips_right, chips_top, scheme_chip_labels_,
+                &scheme_chips_);
+  const int value_chips_height =
+      FlowChips(hdc, chips_left, chips_right, chips_top, value_chip_labels_,
+                &value_chips_);
 
-  // Style card: style list, then either a value well + apply button or the
-  // value chips flowing up from the bottom edge.
-  const int chips_b_height =
-      FlowChips(hdc, card_b_.left + Scale(14), card_b_.right - Scale(14),
-                chips_top, value_chip_labels_, &value_chips_);
-  const LONG band_b_top = card_b_.bottom - Scale(44);
-  LONG list_b_bottom = 0;
+  RECT apply_a = {card_a_.right - Scale(14) - Scale(56), band_top,
+                  card_a_.right - Scale(14), band_top + Scale(32)};
+  SetRect(&well_color_rect_, chips_left, band_top, apply_a.left - Scale(8),
+          band_top + Scale(32));
+  SetRect(&well_style_rect_, well_color_rect_.left, well_color_rect_.top,
+          well_color_rect_.right, well_color_rect_.bottom);
+
+  LONG style_list_bottom = 0;
   if (!value_chips_.empty()) {
-    const LONG chips_bottom = card_b_.bottom - Scale(14);
-    const LONG offset = chips_bottom - (chips_top + chips_b_height);
+    const LONG chips_bottom = card_a_.bottom - Scale(14);
+    const LONG offset = chips_bottom - (chips_top + value_chips_height);
     for (auto& chip : value_chips_) {
       chip.rc.top += static_cast<int>(offset);
       chip.rc.bottom += static_cast<int>(offset);
     }
-    list_b_bottom = value_chips_.front().rc.top - Scale(10);
+    style_list_bottom = value_chips_.front().rc.top - Scale(10);
   } else if (value_edit_mode_) {
-    list_b_bottom = band_b_top - Scale(8);
+    style_list_bottom = band_top - Scale(8);
   } else {
-    list_b_bottom = card_b_.bottom - Scale(14);
+    style_list_bottom = card_a_.bottom - Scale(14);
   }
-  const LONG list_b_top = chips_top + chips_b_height + Scale(10);
-
-  RECT apply_b = {card_b_.right - Scale(14) - Scale(56), band_b_top,
-                  card_b_.right - Scale(14), band_b_top + Scale(32)};
-  SetRect(&well_style_rect_, card_b_.left + Scale(14), band_b_top,
-          apply_b.left - Scale(8), band_b_top + Scale(32));
 
   ReleaseDC(hdc);
 
@@ -440,19 +444,20 @@ void UIStyleSettingsDialog::Layout() {
                    rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
   };
 
-  RECT list_a = {card_a_.left + Scale(6), list_a_top, card_a_.right - Scale(6),
-                 list_a_bottom};
+  RECT list_a = {card_a_.left + Scale(6),
+                 chips_top + scheme_chips_height + Scale(10),
+                 card_a_.right - Scale(6), band_top - Scale(8)};
   if (list_a.bottom < list_a.top + Scale(24))
     list_a.bottom = list_a.top + Scale(24);
-  RECT list_b = {card_b_.left + Scale(6), list_b_top, card_b_.right - Scale(6),
-                 list_b_bottom};
+  RECT list_b = {card_a_.left + Scale(6), chips_top, card_a_.right - Scale(6),
+                 style_list_bottom};
   if (list_b.bottom < list_b.top + Scale(24))
     list_b.bottom = list_b.top + Scale(24);
 
   place(color_list_.m_hWnd, list_a);
   place(style_list_.m_hWnd, list_b);
   place(set_color_.m_hWnd, apply_a);
-  place(set_style_.m_hWnd, apply_b);
+  place(set_style_.m_hWnd, apply_a);
 
   auto place_edit = [&](HWND hwnd, const RECT& well, bool visible) {
     if (!hwnd)
@@ -470,14 +475,22 @@ void UIStyleSettingsDialog::Layout() {
                inner.right - Scale(8), mid + edit_height / 2};
     place(hwnd, rc);
   };
-  place_edit(color_value_.m_hWnd, well_color_rect_, true);
-  place_edit(style_value_edit_.m_hWnd, well_style_rect_, value_edit_mode_);
+  const bool colour_tab = tab_ == 0;
+  place_edit(color_value_.m_hWnd, well_color_rect_, colour_tab);
+  place_edit(style_value_edit_.m_hWnd, well_style_rect_,
+             !colour_tab && value_edit_mode_);
 
-  RECT ok_rect = {client.right - Scale(26) - Scale(92), Scale(566),
-                  client.right - Scale(26), Scale(598)};
-  RECT cancel_rect = {ok_rect.left - Scale(8) - Scale(92), Scale(566),
-                      ok_rect.left - Scale(8), Scale(598)};
-  RECT font_rect = {Scale(26), Scale(566), Scale(150), Scale(598)};
+  ::ShowWindow(color_list_.m_hWnd, colour_tab ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(set_color_.m_hWnd, colour_tab ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(style_list_.m_hWnd, colour_tab ? SW_HIDE : SW_SHOW);
+  ::ShowWindow(set_style_.m_hWnd,
+               (!colour_tab && value_edit_mode_) ? SW_SHOW : SW_HIDE);
+
+  RECT ok_rect = {client.right - Scale(26) - Scale(92), Scale(638),
+                  client.right - Scale(26), Scale(670)};
+  RECT cancel_rect = {ok_rect.left - Scale(8) - Scale(92), Scale(638),
+                      ok_rect.left - Scale(8), Scale(670)};
+  RECT font_rect = {Scale(26), Scale(638), Scale(150), Scale(670)};
   place(GetDlgItem(IDOK), ok_rect);
   place(cancel_button_.m_hWnd, cancel_rect);
   place(GetDlgItem(IDC_SELECT_FONT), font_rect);
@@ -658,6 +671,66 @@ void UIStyleSettingsDialog::DrawButton(const DRAWITEMSTRUCT& dis) {
   }
 }
 
+void UIStyleSettingsDialog::DrawTabs(HDC hdc) {
+  for (size_t i = 0; i < tab_chips_.size() && i < tab_labels_.size(); ++i) {
+    const RECT& rc = tab_chips_[i].rc;
+    const bool selected = static_cast<int>(i) == tab_;
+    const bool is_hot = !selected && hot_ == HOT_TAB + static_cast<int>(i);
+    if (selected || is_hot) {
+      FillRoundRect(hdc, rc, Scale(12),
+                    selected ? palette_.chip_bg : palette_.hover_fill,
+                    selected ? palette_.chip_bg : palette_.hover_border,
+                    selected ? 0 : 1);
+    }
+
+    const int icon_size = Scale(24);
+    RECT icon = {rc.left + Scale(8),
+                 rc.top + (rc.bottom - rc.top - icon_size) / 2,
+                 rc.left + Scale(8) + icon_size,
+                 rc.top + (rc.bottom - rc.top + icon_size) / 2};
+    FillRoundRect(
+        hdc, icon, Scale(7), selected ? palette_.primary : palette_.field,
+        selected ? palette_.primary : palette_.border, selected ? 0 : 1);
+
+    HBRUSH glyph_brush =
+        CreateSolidBrush(selected ? palette_.on_primary : palette_.chip_text);
+    HGDIOBJ old_brush = SelectObject(hdc, glyph_brush);
+    const int cx = (icon.left + icon.right) / 2;
+    const int cy = (icon.top + icon.bottom) / 2;
+    if (i == 0) {
+      // Four swatches read as a colour palette.
+      const int cell = Scale(4);
+      const int gap = Scale(2);
+      const int step = cell + gap;
+      RECT top_left = {cx - step, cy - step, cx - step + cell,
+                       cy - step + cell};
+      RECT top_right = {cx + gap, cy - step, cx + gap + cell, cy - step + cell};
+      RECT low_left = {cx - step, cy + gap, cx - step + cell, cy + gap + cell};
+      RECT low_right = {cx + gap, cy + gap, cx + gap + cell, cy + gap + cell};
+      FillRect(hdc, &top_left, glyph_brush);
+      FillRect(hdc, &top_right, glyph_brush);
+      FillRect(hdc, &low_left, glyph_brush);
+      FillRect(hdc, &low_right, glyph_brush);
+    } else {
+      // Three candidate rows, the last one shorter.
+      RECT row1 = {cx - Scale(6), cy - Scale(6), cx + Scale(6), cy - Scale(3)};
+      RECT row2 = {cx - Scale(6), cy - Scale(1), cx + Scale(6), cy + Scale(2)};
+      RECT row3 = {cx - Scale(6), cy + Scale(4), cx + Scale(2), cy + Scale(7)};
+      FillRect(hdc, &row1, glyph_brush);
+      FillRect(hdc, &row2, glyph_brush);
+      FillRect(hdc, &row3, glyph_brush);
+    }
+    SelectObject(hdc, old_brush);
+    DeleteObject(glyph_brush);
+
+    RECT label = {icon.right + Scale(10), rc.top, rc.right - Scale(10),
+                  rc.bottom};
+    DrawTextWith(hdc, tab_labels_[i], label, font_body_,
+                 selected ? palette_.chip_text : palette_.text,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  }
+}
+
 void UIStyleSettingsDialog::DrawChrome(HDC hdc) {
   RECT client = {0, 0, 0, 0};
   GetClientRect(&client);
@@ -696,19 +769,23 @@ void UIStyleSettingsDialog::DrawChrome(HDC hdc) {
                   palette_.hover_border, 1);
   DrawCloseGlyph(hdc);
 
-  DrawCard(hdc, card_a_, L"配色方案");
-  DrawCard(hdc, card_b_, L"候选样式");
+  DrawCard(hdc, card_a_, tab_ == 0 ? L"配色方案" : L"候选样式");
   DrawCard(hdc, preview_card_, L"候选窗口预览");
 
-  DrawChips(hdc, scheme_chips_, scheme_chip_labels_, color_schemes_.GetCurSel(),
-            HOT_SCHEME_CHIP, scheme_chip_modified_);
-  DrawChips(hdc, value_chips_, value_chip_labels_,
-            style_value_combo_.GetCurSel(), HOT_VALUE_CHIP,
-            std::vector<bool>());
+  DrawTabs(hdc);
 
-  DrawWell(hdc, well_color_rect_);
-  if (value_edit_mode_)
-    DrawWell(hdc, well_style_rect_);
+  if (tab_ == 0) {
+    DrawChips(hdc, scheme_chips_, scheme_chip_labels_,
+              color_schemes_.GetCurSel(), HOT_SCHEME_CHIP,
+              scheme_chip_modified_);
+    DrawWell(hdc, well_color_rect_);
+  } else {
+    DrawChips(hdc, value_chips_, value_chip_labels_,
+              style_value_combo_.GetCurSel(), HOT_VALUE_CHIP,
+              std::vector<bool>());
+    if (value_edit_mode_)
+      DrawWell(hdc, well_style_rect_);
+  }
 
   FillRoundRect(hdc, preview_stage_, Scale(10), palette_.field, palette_.border,
                 1);
@@ -844,6 +921,10 @@ LRESULT UIStyleSettingsDialog::OnDrawItem(UINT,
 int UIStyleSettingsDialog::HitTest(POINT pt) const {
   if (PtInRect(&close_rect_, pt))
     return HOT_CLOSE;
+  for (const auto& chip : tab_chips_) {
+    if (PtInRect(&chip.rc, pt))
+      return HOT_TAB + chip.index;
+  }
   for (const auto& chip : scheme_chips_) {
     if (PtInRect(&chip.rc, pt))
       return HOT_SCHEME_CHIP + chip.index;
@@ -859,6 +940,16 @@ bool UIStyleSettingsDialog::FindHotRect(int hot, RECT* rc) const {
   if (hot == HOT_CLOSE) {
     *rc = close_rect_;
     return true;
+  }
+  if (hot >= HOT_TAB) {
+    const int index = hot - HOT_TAB;
+    for (const auto& chip : tab_chips_) {
+      if (chip.index == index) {
+        *rc = chip.rc;
+        return true;
+      }
+    }
+    return false;
   }
   if (hot >= HOT_SCHEME_CHIP && hot < HOT_SCHEME_CHIP + 100) {
     const int index = hot - HOT_SCHEME_CHIP;
@@ -988,6 +1079,10 @@ LRESULT UIStyleSettingsDialog::OnLButtonUp(UINT,
 
   if (pressed == HOT_CLOSE) {
     EndDialog(IDCANCEL);
+    return 0;
+  }
+  if (pressed >= HOT_TAB) {
+    SetTab(pressed - HOT_TAB);
     return 0;
   }
   if (pressed >= HOT_SCHEME_CHIP && pressed < HOT_SCHEME_CHIP + 100) {
@@ -1220,6 +1315,13 @@ void UIStyleSettingsDialog::SelectScheme(int index) {
   PopulateColorSettings();
   RefreshStyleList();
   UpdatePreview();
+  RefreshChips();
+}
+
+void UIStyleSettingsDialog::SetTab(int tab) {
+  if (tab < 0 || tab >= static_cast<int>(tab_labels_.size()) || tab_ == tab)
+    return;
+  tab_ = tab;
   RefreshChips();
 }
 

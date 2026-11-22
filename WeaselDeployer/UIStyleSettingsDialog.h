@@ -50,6 +50,7 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
     HOT_CLOSE = 1,
     HOT_SCHEME_CHIP = 100,
     HOT_VALUE_CHIP = 1000,
+    HOT_TAB = 2000,
   };
 
   BEGIN_MSG_MAP(UIStyleSettingsDialog)
@@ -121,6 +122,7 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
   const weasel::StyleKeyInfo* SelectedStyleKey() const;
   void SelectScheme(int index);
   void SelectStyleValue(int index);
+  void SetTab(int tab);
 
   // Chrome
   int Scale(int value) const;
@@ -140,6 +142,7 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
                 const std::vector<std::wstring>& labels,
                 std::vector<Chip>* chips) const;
   void DrawChrome(HDC hdc);
+  void DrawTabs(HDC hdc);
   void DrawCard(HDC hdc, const RECT& card, const wchar_t* title);
   void DrawWell(HDC hdc, const RECT& well);
   void DrawChips(HDC hdc,
@@ -193,7 +196,6 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
   RECT logo_rect_ = {0, 0, 0, 0};
   RECT close_rect_ = {0, 0, 0, 0};
   RECT card_a_ = {0, 0, 0, 0};
-  RECT card_b_ = {0, 0, 0, 0};
   RECT preview_card_ = {0, 0, 0, 0};
   RECT preview_stage_ = {0, 0, 0, 0};
   RECT well_color_rect_ = {0, 0, 0, 0};
@@ -205,6 +207,9 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
   std::vector<std::wstring> value_chip_labels_;
   std::vector<Chip> scheme_chips_;
   std::vector<Chip> value_chips_;
+  std::vector<std::wstring> tab_labels_;
+  std::vector<Chip> tab_chips_;
+  int tab_ = 0;
   bool value_edit_mode_ = false;
   int hot_ = HOT_NONE;
   int pressed_ = HOT_NONE;

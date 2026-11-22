@@ -1,8 +1,8 @@
-﻿# 轻韵 Hydrogen-Rime
+# 轻韵 HRime
 
-基于 [中州韵输入法引擎 / Rime](https://rime.im/) 与 [小狼毫 HRime](https://github.com/rime/weasel) 的 Windows 简体中文发行版。面向大陆用户与 WinPE 环境做了取舍：默认简体、默认现代主题、安装即用。
+基于 [中州韵输入法引擎 / Rime](https://rime.im/) 与 [小狼毫](https://github.com/rime/weasel) 的 Windows 简体中文发行版。面向大陆用户与 WinPE 环境做了取舍：默认简体、默认现代主题、安装即用。
 
-- 简写：**HRime**
+- 名称：**轻韵 HRime**（仓库 Hydrogen-Rime）
 - 上游：`rime/weasel`
 - 授权：GPLv3
 
@@ -39,7 +39,7 @@
 
 - 服务端不再拒绝 `SYSTEM` 用户，PE 的 SYSTEM 桌面可以直接运行算法服务。
 - `cmd.exe` / `conhost.exe` 默认不再强制英文模式，命令行里也能直接打中文。
-- 安装完成后检测 PE 环境，重启 `ctfmon.exe` 与 `explorer.exe`，让新安装的 TSF DLL 立刻生效。
+- 安装器不再结束 `ctfmon.exe` / `explorer.exe`，安装后不会强制重启外壳；需要让新 TSF DLL 立刻生效时，注销或重启一次即可。
 - 安装器提供静默参数，便于写进 PE 启动脚本。
 
 ### 稳定性
@@ -51,7 +51,11 @@
 
 - 移除 WinSparkle 自动更新，安装包不再附带更新组件；版本更新由发布页手动下载。托盘和语言栏菜单里的「检查更新」一并去掉。
 - 去掉托盘菜单的「帮助文档」「参加讨论」，以及方案菜单设置里的「获取更多输入方案…」入口；安装包不再附带 `7z.exe`、`curl.exe` 及其许可文件。
-- 安装包文件名、卸载项、开始菜单、程序集信息统一为 Hydrogen-Rime / 轻韵。
+- 候选窗只显示候选词本身，不再附带拼音音节与〔…〕注记。
+- 界面风格设置页改为「配色方案 / 候选样式」两个标签页：只想换配色时不必再翻样式项，标签页内即时预览。
+- 应用图标换成 HRime 的新图标（安装包、程序、托盘、语言栏同款）。
+- 源码、工程、目录与类名统一改为 HRime 命名（`hrime.sln`、`HRime*` 目录）；对外仍保留 `WeaselServer.exe`、`WeaselDeployer.exe`、`WeaselSetup.exe`、`weasel*.dll`、`Software\Rime\Weasel`、`weasel.yaml` 等兼容标识，旧版本可直接覆盖升级。
+- 安装包文件名、卸载项、开始菜单、程序集信息统一为 轻韵 HRime。
 
 ## 安装
 
@@ -72,7 +76,7 @@ hrime-0.18.0.0-installer.exe /S /NOASS   :: 关闭词语联想
 
 ### WinPE
 
-安装器会自动处理服务启动与外壳重载。若要把输入法固化进 PE 镜像：
+安装器会自动处理服务启动，不会重启外壳进程。若要把输入法固化进 PE 镜像：
 
 1. 正常安装，或把程序目录整体复制到镜像。
 2. 将 `WeaselServer.exe`、`WeaselDeployer.exe`、`rime.dll`、`weasel*.dll` 与 `data\` 放到镜像内固定路径。
@@ -100,7 +104,7 @@ build.bat arm64 installer
 
 ## 致谢
 
-- [Rime](https://rime.im/) / [HRime](https://github.com/rime/weasel)：输入法引擎与 Windows 前端。
+- [Rime](https://rime.im/) / [小狼毫](https://github.com/rime/weasel)：输入法引擎与 Windows 前端。
 - [雾凇拼音](https://github.com/iDvel/rime-ice)、[薄荷拼音](https://github.com/Mintimate/oh-my-rime)：词库与方案。
 - 上游作者佛振（式恕堂）及所有 Rime 贡献者。
 

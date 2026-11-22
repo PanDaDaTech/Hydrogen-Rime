@@ -481,7 +481,7 @@ int install(const std::wstring& profile, bool silent) {
   }
 
   // persist the installing profile so that uninstall removes the right one
-  const WCHAR PROFILE_KEY[] = L"Software\\Rime\\HRime";
+  const WCHAR PROFILE_KEY[] = L"Software\\Rime\\Weasel";
   ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Profile",
                        profile.c_str(), REG_SZ);
   if (FAILED(HRESULT_FROM_WIN32(ret))) {
@@ -538,7 +538,7 @@ int uninstall(bool silent) {
   // 注销输入法
   int retval = 0;
 
-  const WCHAR KEY[] = L"Software\\Rime\\HRime";
+  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
   HKEY hKey;
   std::wstring profile = L"hans";
   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);

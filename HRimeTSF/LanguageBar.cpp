@@ -37,9 +37,9 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
 static LPCWSTR GetHRimeRegName() {
   LPCWSTR HRIME_REG_NAME_;
   if (is_wow64())
-    HRIME_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\HRime";
+    HRIME_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\Weasel";
   else
-    HRIME_REG_NAME_ = L"Software\\Rime\\HRime";
+    HRIME_REG_NAME_ = L"Software\\Rime\\Weasel";
 
   return HRIME_REG_NAME_;
 }
@@ -308,7 +308,7 @@ void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
       }
       break;
     case ID_HRIMETRAY_USERCONFIG:
-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
+      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                                    L"RimeUserDir", dir)) ||
           dir.empty()) {
         WCHAR _path[MAX_PATH] = {0};

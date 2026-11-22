@@ -49,7 +49,7 @@ void PrintDictCliUsage() {
 static std::wstring GetInstallerSetting(const wchar_t* name,
                                         const wchar_t* fallback) {
   std::wstring value = fallback;
-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime", name, value);
+  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel", name, value);
   return value;
 }
 

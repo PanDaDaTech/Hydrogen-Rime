@@ -61,7 +61,7 @@ static int CustomInstall(bool installing) {
   std::wstring user_dir;
   (void)installing;
 
-  const WCHAR KEY[] = L"Software\\Rime\\HRime";
+  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
   HKEY hKey;
   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
   if (ret == ERROR_SUCCESS) {

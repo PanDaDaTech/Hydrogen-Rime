@@ -218,7 +218,7 @@ inline LONG RegGetStringValue(HKEY key,
 
 inline LANGID get_language_id() {
   std::wstring lang{};
-  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
+  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
                         L"Language", lang) == ERROR_SUCCESS) {
     if (lang == L"eng")
       return MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
@@ -261,7 +261,7 @@ inline void SetHRimeLogLevel(int level) {
 }
 
 inline void LoadHRimeLogLevelFromRegistry() {
-  constexpr const LPCWSTR key = L"Software\\Rime\\HRime";
+  constexpr const LPCWSTR key = L"Software\\Rime\\Weasel";
   constexpr const LPCWSTR value = L"LogLevel";
   DWORD type = 0;
   DWORD data = 0;

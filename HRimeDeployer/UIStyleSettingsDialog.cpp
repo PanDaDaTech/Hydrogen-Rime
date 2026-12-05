@@ -147,11 +147,44 @@ BOOL CALLBACK HideStaticProc(HWND hwnd, LPARAM) {
   return TRUE;
 }
 
+// 一个 style 键归哪一页。0 外观 / 1 输入 / 2 候选窗。字体那六项走「更换字体」
+// 对话框，不在这里列；配色方案两项由「外观」页的三态开关接管，也不列。
+// 没在这张表里的键（min/max 尺寸、baseline、linespacing、vertical_* 等冷门项）
+// 归到候选窗页 —— 宁可多一行，也别让老用户找不到原来能改的东西。
+int TabForKey(const std::string& key) {
+  static const char* kLook[] = {
+      "style/layout/corner_radius",   "style/layout/hilited_corner_radius",
+      "style/layout/shadow_radius",   "style/layout/shadow_offset_x",
+      "style/layout/shadow_offset_y", "style/antialias_mode",
+      "style/label_format",           "style/mark_text",
+  };
+  static const char* kInput[] = {
+      "style/inline_preedit",
+      "style/click_to_capture",
+      "style/paging_on_scroll",
+      "style/hover_type",
+      "style/display_tray_icon",
+      "style/ascii_tip_follow_cursor",
+      "style/enhanced_position",
+      "style/preedit_type",
+      "style/candidate_abbreviate_length",
+  };
+  for (const char* k : kLook) {
+    if (key == k)
+      return 0;
+  }
+  for (const char* k : kInput) {
+    if (key == k)
+      return 1;
+  }
+  return 2;
+}
+
 }  // namespace
 
 UIStyleSettingsDialog::UIStyleSettingsDialog(UIStyleSettings* settings)
     : settings_(settings), loaded_(false) {
-  tab_labels_ = {L"外观", L"候选样式"};
+  tab_labels_ = {L"外观", L"输入", L"候选窗", L"配色"};
 }
 
 UIStyleSettingsDialog::~UIStyleSettingsDialog() {
@@ -343,26 +376,42 @@ int UIStyleSettingsDialog::FlowChips(HDC hdc,
   chips->clear();
   if (labels.empty())
     return 0;
-  const int height = Scale(26);
-  const int gap = Scale(8);
-  const int padx = Scale(14);
-  int x = left;
-  int y = top;
+  // 对齐 Hydrogen-Spec 的 DrawSegmented：整条胶囊凹槽里分格，选中项是一枚
+  // 内缩的白胶囊加主色描边 —— 不再给每一格单独画边框，所以没有「一排框」。
+  const int height = Scale(30);
+  const int padx = Scale(16);
+  const int min_width = Scale(64);
+  std::vector<int> widths(labels.size(), 0);
+  int total = 0;
   for (size_t i = 0; i < labels.size(); ++i) {
     int width = TextWidth(hdc, font_small_, labels[i]) + padx * 2;
-    if (width > right - left)
-      width = right - left;
-    if (x > left && x + width > right) {
-      x = left;
-      y += height + gap;
+    if (width < min_width)
+      width = min_width;
+    widths[i] = width;
+    total += width;
+  }
+  const int avail = right - left;
+  if (total > avail && avail > 0 && total > 0) {
+    // 塞不下就按比例压缩，保证这一条始终是一行。
+    const int original = total;
+    total = 0;
+    for (size_t i = 0; i < widths.size(); ++i) {
+      widths[i] = static_cast<int>(static_cast<long long>(widths[i]) * avail /
+                                   original);
+      if (widths[i] < Scale(40))
+        widths[i] = Scale(40);
+      total += widths[i];
     }
+  }
+  int x = left;
+  for (size_t i = 0; i < labels.size(); ++i) {
     Chip chip;
-    SetRect(&chip.rc, x, y, x + width, y + height);
+    SetRect(&chip.rc, x, top, x + widths[i], top + height);
     chip.index = static_cast<int>(i);
     chips->push_back(chip);
-    x += width + gap;
+    x += widths[i];
   }
-  return (y + height) - top;
+  return height;
 }
 
 void UIStyleSettingsDialog::Layout() {
@@ -407,11 +456,17 @@ void UIStyleSettingsDialog::Layout() {
   const int chips_right = card_a_.right - Scale(14);
 
   const int scheme_chips_height =
-      FlowChips(hdc, chips_left, chips_right, chips_top, scheme_chip_labels_,
-                &scheme_chips_);
+      (tab_ == 0) ? FlowChips(hdc, chips_left, chips_right, chips_top,
+                              scheme_chip_labels_, &scheme_chips_)
+                  : 0;
+  if (tab_ != 0)
+    scheme_chips_.clear();
   const int value_chips_height =
-      FlowChips(hdc, chips_left, chips_right, chips_top, value_chip_labels_,
-                &value_chips_);
+      (tab_ != 3) ? FlowChips(hdc, chips_left, chips_right, chips_top,
+                              value_chip_labels_, &value_chips_)
+                  : 0;
+  if (tab_ == 3)
+    value_chips_.clear();
 
   RECT apply_a = {card_a_.right - Scale(14) - Scale(56), band_top,
                   card_a_.right - Scale(14), band_top + Scale(32)};
@@ -444,13 +499,13 @@ void UIStyleSettingsDialog::Layout() {
                    rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
   };
 
-  RECT list_a = {card_a_.left + Scale(6),
-                 chips_top + scheme_chips_height + Scale(10),
-                 card_a_.right - Scale(6), band_top - Scale(8)};
+  RECT list_a = {card_a_.left + Scale(6), chips_top, card_a_.right - Scale(6),
+                 band_top - Scale(8)};
   if (list_a.bottom < list_a.top + Scale(24))
     list_a.bottom = list_a.top + Scale(24);
-  RECT list_b = {card_a_.left + Scale(6), chips_top, card_a_.right - Scale(6),
-                 style_list_bottom};
+  RECT list_b = {card_a_.left + Scale(6),
+                 chips_top + (tab_ == 0 ? scheme_chips_height + Scale(10) : 0),
+                 card_a_.right - Scale(6), style_list_bottom};
   if (list_b.bottom < list_b.top + Scale(24))
     list_b.bottom = list_b.top + Scale(24);
 
@@ -475,7 +530,7 @@ void UIStyleSettingsDialog::Layout() {
                inner.right - Scale(8), mid + edit_height / 2};
     place(hwnd, rc);
   };
-  const bool colour_tab = tab_ == 0;
+  const bool colour_tab = tab_ == 3;
   place_edit(color_value_.m_hWnd, well_color_rect_, colour_tab);
   place_edit(style_value_edit_.m_hWnd, well_style_rect_,
              !colour_tab && value_edit_mode_);
@@ -588,20 +643,29 @@ void UIStyleSettingsDialog::DrawChips(HDC hdc,
                                       int selected,
                                       int hot_base,
                                       const std::vector<bool>& modified) {
+  if (chips.empty())
+    return;
+  // 整条凹槽的底：所有格子共用一个胶囊，格子本身不再画边框。
+  RECT track = {chips.front().rc.left, chips.front().rc.top,
+                chips.back().rc.right, chips.back().rc.bottom};
+  const int radius = (track.bottom - track.top) / 2;
+  FillRoundRect(hdc, track, radius, palette_.chip_bg, palette_.chip_bg, 0);
   for (const auto& chip : chips) {
     if (chip.index < 0 || chip.index >= static_cast<int>(labels.size()))
       continue;
     const bool is_selected = chip.index == selected;
     const bool is_hot = !is_selected && hot_ == hot_base + chip.index;
-    const COLORREF fill =
-        is_selected ? palette_.primary
-                    : (is_hot ? palette_.hover_fill : palette_.chip_bg);
-    const COLORREF border =
-        is_selected ? palette_.primary
-                    : (is_hot ? palette_.hover_border : palette_.border);
+    if (is_selected || is_hot) {
+      RECT pill = chip.rc;
+      InflateRect(&pill, -Scale(3), -Scale(3));
+      if (is_selected)
+        FillRoundRect(hdc, pill, Scale(12), palette_.card, palette_.primary, 1);
+      else
+        FillRoundRect(hdc, pill, Scale(12), palette_.hover_fill,
+                      palette_.hover_fill, 0);
+    }
     const COLORREF text =
-        is_selected ? palette_.on_primary : palette_.chip_text;
-    FillRoundRect(hdc, chip.rc, Scale(9), fill, border, 1);
+        is_selected ? palette_.chip_text : palette_.text_muted;
     RECT text_rc = chip.rc;
     DrawTextWith(
         hdc, labels[chip.index], text_rc, font_small_, text,
@@ -610,8 +674,7 @@ void UIStyleSettingsDialog::DrawChips(HDC hdc,
         modified[chip.index]) {
       RECT dot = {chip.rc.right - Scale(8), chip.rc.top + Scale(6),
                   chip.rc.right - Scale(4), chip.rc.top + Scale(10)};
-      HBRUSH brush = CreateSolidBrush(is_selected ? palette_.on_primary
-                                                  : palette_.primary);
+      HBRUSH brush = CreateSolidBrush(palette_.primary);
       FillRect(hdc, &dot, brush);
       DeleteObject(brush);
     }
@@ -769,17 +832,19 @@ void UIStyleSettingsDialog::DrawChrome(HDC hdc) {
                   palette_.hover_border, 1);
   DrawCloseGlyph(hdc);
 
-  DrawCard(hdc, card_a_, tab_ == 0 ? L"外观" : L"候选样式");
+  DrawCard(hdc, card_a_, tab_labels_[tab_].c_str());
   DrawCard(hdc, preview_card_, L"候选窗口预览");
 
   DrawTabs(hdc);
 
-  if (tab_ == 0) {
-    DrawChips(hdc, scheme_chips_, scheme_chip_labels_,
-              static_cast<int>(color_mode_), HOT_SCHEME_CHIP,
-              scheme_chip_modified_);
+  if (tab_ == 3) {
     DrawWell(hdc, well_color_rect_);
   } else {
+    if (tab_ == 0) {
+      DrawChips(hdc, scheme_chips_, scheme_chip_labels_,
+                static_cast<int>(color_mode_), HOT_SCHEME_CHIP,
+                scheme_chip_modified_);
+    }
     DrawChips(hdc, value_chips_, value_chip_labels_,
               style_value_combo_.GetCurSel(), HOT_VALUE_CHIP,
               std::vector<bool>());
@@ -1319,6 +1384,11 @@ void UIStyleSettingsDialog::SetTab(int tab) {
   if (tab < 0 || tab >= static_cast<int>(tab_labels_.size()) || tab_ == tab)
     return;
   tab_ = tab;
+  // 每一页只列自己那组键：换页就得重建列表，否则还是上一页的内容。
+  if (tab_ == 3)
+    PopulateColorSettings();
+  else
+    PopulateStyleKeys();
   RefreshChips();
 }
 
@@ -1475,11 +1545,19 @@ void UIStyleSettingsDialog::PopulateStyleKeys() {
   style_list_.ResetContent();
   original_style_values_.clear();
   visible_keys_.clear();
+  const int page = tab_ == 3 ? -1 : tab_;
   for (const auto& key : hrime::GetStyleKeys()) {
     // 这两项已经由「外观」页的三态开关接管（跟随系统 / 浅色 / 深色）。
     // 继续把它们列成可编辑行，等于给同一个设置留了第二个手动入口。
     const std::string path(key.key);
     if (path == "style/color_scheme" || path == "style/color_scheme_dark")
+      continue;
+    // 字体六项藏在「更换字体」对话框后面，列表里再列一遍只会让人以为
+    // 这里改的和那边改的不是一回事。
+    if (path.find("font_face") != std::string::npos ||
+        path.find("font_point") != std::string::npos)
+      continue;
+    if (page >= 0 && TabForKey(path) != page)
       continue;
     visible_keys_.push_back(&key);
     std::string original;

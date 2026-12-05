@@ -1078,11 +1078,9 @@ LRESULT HRimePanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
 LRESULT HRimePanel::OnLeftClickDown(UINT uMsg, WPARAM wParam, LPARAM lParam) {
   if (m_preview_mode) {
-    GetCursorPos(&m_drag_start);
-    GetWindowRect(m_hWnd, &m_drag_window);
-    m_dragging = true;
-    m_preview_detached = true;
-    SetCapture(m_hWnd);
+    // 预览窗钉死在设置页给的锚点里。上游留了「按住拖出去、再点一下吸回来」
+    // 这套，实际用起来只会让人以为预览坏了 —— 拖出框后它既不在框里，也不
+    // 跟着设置窗走。这里直接吞掉按下，m_dragging 就永远不会置位。
     return 0;
   }
   if (hide_candidates || m_candidateCount <= 0)

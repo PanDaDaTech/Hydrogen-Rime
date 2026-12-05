@@ -164,7 +164,8 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
   UIStyleSettings* settings_;
   bool loaded_;
   // 「跟随系统 / 浅色 / 深色」，取代原来的配色方案下拉与 chip。
-  UIStyleSettings::ColorMode color_mode_ = UIStyleSettings::ColorMode::kFollowSystem;
+  UIStyleSettings::ColorMode color_mode_ =
+      UIStyleSettings::ColorMode::kFollowSystem;
   std::vector<ColorSchemeInfo> preset_;
   // style_list_ 里实际展示的行 → 真实键。color_scheme / color_scheme_dark
   // 已由三态开关接管，不再作为可编辑行出现，所以不能直接用 GetStyleKeys()

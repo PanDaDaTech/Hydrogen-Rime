@@ -192,7 +192,7 @@ bool UIStyleSettings::ApplyColorPatches(
     const char* dark_scheme =
         (color_mode_ == ColorMode::kFollowSystem) ? "win11dark" : "";
     if (!api_->customize_string(settings_, "style/color_scheme_dark",
-                               dark_scheme))
+                                dark_scheme))
       return false;
     color_mode_dirty_ = false;
   }

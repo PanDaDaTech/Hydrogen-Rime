@@ -1301,8 +1301,7 @@ LRESULT UIStyleSettingsDialog::OnColorSchemeSelChange(WORD, WORD, HWND, BOOL&) {
 }
 
 void UIStyleSettingsDialog::SelectScheme(int index) {
-  if (index < 0 ||
-      index > static_cast<int>(UIStyleSettings::ColorMode::kDark))
+  if (index < 0 || index > static_cast<int>(UIStyleSettings::ColorMode::kDark))
     return;
   const auto next = static_cast<UIStyleSettings::ColorMode>(index);
   // 点当前档不该产生任何写盘动作，否则会平白覆盖用户手改过的方案键。

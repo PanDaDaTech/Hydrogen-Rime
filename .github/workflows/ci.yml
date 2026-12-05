@@ -129,7 +129,6 @@ jobs:
       # 所以这一步无条件执行，不去赌 cache-hit 那个输出。
       - name: Age librime sources so the cache counts as up to date
         shell: pwsh
-        shell: pwsh
         run: |
           $cutoff = [datetime]'2000-01-01'
           $exts = '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.inl', '.rc', '.lua'

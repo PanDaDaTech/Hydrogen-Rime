@@ -132,6 +132,8 @@ jobs:
         id: build_hrime
         env:
           RELEASE_BUILD: ${{ (github.repository == 'PanDaDaTech/Hydrogen-Rime' && startsWith(github.ref, 'refs/tags/')) && '1' || '' }}
+          # 命中 librime 缓存时别让 build.bat 把它 rd /s /q 掉，否则缓存等于没存。
+          HRIME_SKIP_RIME_CLEAN: ${{ steps.cache-librime.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ('${{ matrix.variant }}' -eq 'msbuild') {

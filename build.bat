@@ -157,15 +157,19 @@ if %build_rime% == 1 (
   rem "submodules: true" checkout leaves deps/glog empty and CMake fails
   git submodule update --init --recursive
   cd %HRIME_ROOT%\librime
-  rem clean cache before building
-  for %%a in ( build dist lib ^
-    deps\glog\build ^
-    deps\googletest\build ^
-    deps\leveldb\build ^
-    deps\marisa-trie\build ^
-    deps\opencc\build ^
-    deps\yaml-cpp\build ) do (
-      if exist %%a rd /s /q %%a
+  rem clean cache before building — unless CI restored the build tree from
+  rem actions/cache. Deleting it there would throw the cache away and force a
+  rem full librime rebuild on every run (measured: 18 of the 26 minutes).
+  if not defined HRIME_SKIP_RIME_CLEAN (
+    for %%a in ( build dist lib ^
+      deps\glog\build ^
+      deps\googletest\build ^
+      deps\leveldb\build ^
+      deps\marisa-trie\build ^
+      deps\opencc\build ^
+      deps\yaml-cpp\build ) do (
+        if exist %%a rd /s /q %%a
+    )
   )
 
   rem build x64 librime

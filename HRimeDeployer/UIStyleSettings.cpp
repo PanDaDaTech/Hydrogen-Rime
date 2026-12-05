@@ -185,6 +185,34 @@ bool UIStyleSettings::ApplyColorPatches(
         return false;
     }
   }
+  // 「跟随系统 / 浅色 / 深色」三态的深色那一半。color_scheme 上面已经按
+  // preview_color_scheme_ 写过了；这里只补 color_scheme_dark —— 空串即删除
+  // 该键，删除后候选窗就固定成 color_scheme 指定的那一套，不再跟随系统。
+  if (color_mode_dirty_) {
+    const char* dark_scheme =
+        (color_mode_ == ColorMode::kFollowSystem) ? "win11dark" : "";
+    if (!api_->customize_string(settings_, "style/color_scheme_dark",
+                               dark_scheme))
+      return false;
+    color_mode_dirty_ = false;
+  }
+  return true;
+}
+
+UIStyleSettings::ColorMode UIStyleSettings::GetColorMode() {
+  if (!GetDarkColorScheme().empty())
+    return ColorMode::kFollowSystem;
+  return GetActiveColorScheme() == "win11dark" ? ColorMode::kDark
+                                               : ColorMode::kLight;
+}
+
+bool UIStyleSettings::SetColorMode(ColorMode mode) {
+  color_mode_ = mode;
+  color_mode_dirty_ = true;
+  // 颜色项列表与预览都读 preview_color_scheme_，切换三态要立刻反映到那两处，
+  // 否则「深色」档下改颜色改的其实是浅色那套。
+  preview_color_scheme_ =
+      (mode == ColorMode::kDark) ? "win11dark" : "win11light";
   return true;
 }
 

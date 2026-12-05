@@ -42,6 +42,13 @@ class UIStyleSettings {
   bool SetStyleValue(const hrime::StyleKeyInfo& info, const std::string& value);
   bool UnsetStyleValue(const std::string& key);
   std::string GetDarkColorScheme();
+
+  // 外观模式。用 color_scheme + color_scheme_dark 两个既有键表达，不新增
+  // 配置项：存在 dark 方案就是「跟随系统」，否则按 color_scheme 判浅/深。
+  // 这样老用户升级后打开设置页，默认就落在「跟随系统」上，不需要重新选。
+  enum class ColorMode { kFollowSystem = 0, kLight = 1, kDark = 2 };
+  ColorMode GetColorMode();
+  bool SetColorMode(ColorMode mode);
   bool ApplyColorPatches(
       const std::map<std::string, std::vector<ColorSettingInfo>>& originals,
       const std::string& original_color_scheme);
@@ -65,6 +72,9 @@ class UIStyleSettings {
   RimeLeversApi* api_;
   RimeCustomSettings* settings_;
   std::string preview_color_scheme_;
+  ColorMode color_mode_ = ColorMode::kFollowSystem;
+  // 只有用户真的动过三态开关才写盘，避免打开设置页就覆盖用户手改的配置。
+  bool color_mode_dirty_ = false;
   std::map<std::string, std::map<std::string, std::string>>
       preview_color_overrides_;
   // In-memory overrides for style/... keys edited this session. They drive

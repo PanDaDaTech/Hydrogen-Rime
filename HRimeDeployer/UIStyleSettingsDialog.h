@@ -121,6 +121,9 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
                        const std::string& value);
   const hrime::StyleKeyInfo* SelectedStyleKey() const;
   void SelectScheme(int index);
+  // 当前正在编辑的那套配色。走三态而不是下拉框 —— 下拉框已不再填充，
+  // 它的 GetCurSel() 恒为 -1，继续依赖它会让颜色列表整片空白。
+  std::string ActiveSchemeId() const;
   void SelectStyleValue(int index);
   void SetTab(int tab);
 
@@ -160,7 +163,13 @@ class UIStyleSettingsDialog : public CDialogDpiAware<UIStyleSettingsDialog> {
 
   UIStyleSettings* settings_;
   bool loaded_;
+  // 「跟随系统 / 浅色 / 深色」，取代原来的配色方案下拉与 chip。
+  UIStyleSettings::ColorMode color_mode_ = UIStyleSettings::ColorMode::kFollowSystem;
   std::vector<ColorSchemeInfo> preset_;
+  // style_list_ 里实际展示的行 → 真实键。color_scheme / color_scheme_dark
+  // 已由三态开关接管，不再作为可编辑行出现，所以不能直接用 GetStyleKeys()
+  // 的下标去索引。
+  std::vector<const hrime::StyleKeyInfo*> visible_keys_;
   std::vector<ColorSettingInfo> color_settings_;
   std::set<std::string> modified_schemes_;
   std::map<std::string, std::vector<ColorSettingInfo>> original_colors_;

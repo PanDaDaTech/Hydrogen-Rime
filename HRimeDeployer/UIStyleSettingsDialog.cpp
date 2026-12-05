@@ -151,7 +151,7 @@ BOOL CALLBACK HideStaticProc(HWND hwnd, LPARAM) {
 
 UIStyleSettingsDialog::UIStyleSettingsDialog(UIStyleSettings* settings)
     : settings_(settings), loaded_(false) {
-  tab_labels_ = {L"配色方案", L"候选样式"};
+  tab_labels_ = {L"外观", L"候选样式"};
 }
 
 UIStyleSettingsDialog::~UIStyleSettingsDialog() {
@@ -177,27 +177,30 @@ int UIStyleSettingsDialog::Scale(int value) const {
 }
 
 void UIStyleSettingsDialog::BuildPalette() {
+  // 与 hkeyboard / panda-app 共用的 Ethereal hue=300 令牌（primary
+  // #AC89E8，深色 #BC98F9）。设置页原先走 hue 340 玫粉，和应用图标
+  // 对不上；换 hue 后三处（图标、设置页、候选窗）才是一个色系。
   const bool dark = IsUserDarkMode() != FALSE;
   if (dark) {
-    palette_.page = RGB(0x12, 0x0C, 0x0E);
-    palette_.card = RGB(0x23, 0x1B, 0x1E);
-    palette_.divider = RGB(0x47, 0x3E, 0x41);
-    palette_.text = RGB(0xD9, 0xCB, 0xCF);
-    palette_.text_muted = RGB(0x93, 0x85, 0x89);
-    palette_.primary = RGB(0xF9, 0x98, 0xBC);
-    palette_.on_primary = RGB(0x4B, 0x2E, 0x38);
-    palette_.chip_bg = RGB(0x45, 0x31, 0x38);
-    palette_.chip_text = RGB(0xE4, 0xA0, 0xB7);
+    palette_.page = RGB(0x0E, 0x0C, 0x12);
+    palette_.card = RGB(0x1E, 0x1B, 0x23);
+    palette_.divider = RGB(0x33, 0x2E, 0x3C);
+    palette_.text = RGB(0xCF, 0xCB, 0xD9);
+    palette_.text_muted = RGB(0x8E, 0x87, 0x9C);
+    palette_.primary = RGB(0xBC, 0x98, 0xF9);
+    palette_.on_primary = RGB(0x38, 0x2E, 0x4B);
+    palette_.chip_bg = RGB(0x38, 0x31, 0x45);
+    palette_.chip_text = RGB(0xB7, 0xA0, 0xE4);
   } else {
-    palette_.page = RGB(0xF4, 0xED, 0xEF);
+    palette_.page = RGB(0xEF, 0xED, 0xF4);
     palette_.card = RGB(0xFF, 0xFF, 0xFF);
-    palette_.divider = RGB(0xD4, 0xD2, 0xD3);
-    palette_.text = RGB(0x2A, 0x20, 0x23);
-    palette_.text_muted = RGB(0x8A, 0x80, 0x83);
-    palette_.primary = RGB(0xE8, 0x89, 0xAC);
-    palette_.on_primary = RGB(0x2A, 0x20, 0x23);
-    palette_.chip_bg = RGB(0xFD, 0xEB, 0xF1);
-    palette_.chip_text = RGB(0xAD, 0x5F, 0x7D);
+    palette_.divider = RGB(0xE4, 0xE0, 0xEC);
+    palette_.text = RGB(0x23, 0x20, 0x2A);
+    palette_.text_muted = RGB(0x85, 0x7F, 0x8F);
+    palette_.primary = RGB(0xAC, 0x89, 0xE8);
+    palette_.on_primary = RGB(0x23, 0x20, 0x2A);
+    palette_.chip_bg = RGB(0xF1, 0xEB, 0xFD);
+    palette_.chip_text = RGB(0x7D, 0x5F, 0xAD);
   }
   palette_.field = Mix(palette_.card, palette_.text, 4);
   palette_.border = Mix(palette_.divider, palette_.card, 30);
@@ -306,13 +309,10 @@ void UIStyleSettingsDialog::LoadLogo() {
 }
 
 void UIStyleSettingsDialog::RefreshChips() {
-  scheme_chip_labels_.clear();
-  scheme_chip_modified_.clear();
-  for (const auto& info : preset_) {
-    scheme_chip_labels_.push_back(u8tow(info.name));
-    scheme_chip_modified_.push_back(
-        modified_schemes_.count(info.color_scheme_id) > 0);
-  }
+  // 三态固定标签，不再从 preset_ 生成 —— 配色方案由系统深浅决定，用户不需要
+  // 在方案列表里挑。索引即 UIStyleSettings::ColorMode 的取值。
+  scheme_chip_labels_ = {L"跟随系统", L"浅色", L"深色"};
+  scheme_chip_modified_.assign(scheme_chip_labels_.size(), false);
 
   value_chip_labels_.clear();
   if (style_value_combo_.IsWindow()) {
@@ -769,14 +769,14 @@ void UIStyleSettingsDialog::DrawChrome(HDC hdc) {
                   palette_.hover_border, 1);
   DrawCloseGlyph(hdc);
 
-  DrawCard(hdc, card_a_, tab_ == 0 ? L"配色方案" : L"候选样式");
+  DrawCard(hdc, card_a_, tab_ == 0 ? L"外观" : L"候选样式");
   DrawCard(hdc, preview_card_, L"候选窗口预览");
 
   DrawTabs(hdc);
 
   if (tab_ == 0) {
     DrawChips(hdc, scheme_chips_, scheme_chip_labels_,
-              color_schemes_.GetCurSel(), HOT_SCHEME_CHIP,
+              static_cast<int>(color_mode_), HOT_SCHEME_CHIP,
               scheme_chip_modified_);
     DrawWell(hdc, well_color_rect_);
   } else {
@@ -1280,23 +1280,16 @@ void UIStyleSettingsDialog::Populate() {
     return;
   std::string active(settings_->GetActiveColorScheme());
   original_color_scheme_ = active;
-  int active_index = -1;
-  color_schemes_.ResetContent();
   settings_->GetPresetColorSchemes(&preset_);
-  for (size_t i = 0; i < preset_.size(); ++i) {
-    std::wstring txt = u8tow(preset_[i].name);
-    if (modified_schemes_.count(preset_[i].color_scheme_id))
-      txt += L" +";
-    color_schemes_.AddString(txt.c_str());
-    if (preset_[i].color_scheme_id == active) {
-      active_index = static_cast<int>(i);
-    }
-  }
-  if (active_index >= 0) {
-    color_schemes_.SetCurSel(active_index);
-    PopulateColorSettings();
-    UpdatePreview();
-  }
+  // 存量配置里若有 color_scheme_dark，就说明本来就在跟随系统；老用户升级后
+  // 打开这一页不会再看到需要手选的方案。
+  color_mode_ = settings_->GetColorMode();
+  settings_->SelectColorScheme(color_mode_ == UIStyleSettings::ColorMode::kDark
+                                   ? "win11dark"
+                                   : "win11light");
+  color_schemes_.ResetContent();
+  PopulateColorSettings();
+  UpdatePreview();
   PopulateStyleKeys();
   RefreshChips();
   loaded_ = true;
@@ -1308,10 +1301,15 @@ LRESULT UIStyleSettingsDialog::OnColorSchemeSelChange(WORD, WORD, HWND, BOOL&) {
 }
 
 void UIStyleSettingsDialog::SelectScheme(int index) {
-  if (index < 0 || index >= static_cast<int>(preset_.size()))
+  if (index < 0 ||
+      index > static_cast<int>(UIStyleSettings::ColorMode::kDark))
     return;
-  color_schemes_.SetCurSel(index);
-  settings_->SelectColorScheme(preset_[index].color_scheme_id);
+  const auto next = static_cast<UIStyleSettings::ColorMode>(index);
+  // 点当前档不该产生任何写盘动作，否则会平白覆盖用户手改过的方案键。
+  if (next == color_mode_)
+    return;
+  color_mode_ = next;
+  settings_->SetColorMode(color_mode_);
   PopulateColorSettings();
   RefreshStyleList();
   UpdatePreview();
@@ -1345,15 +1343,16 @@ void UIStyleSettingsDialog::UpdateColorValue() {
   RefreshChips();
 }
 
+std::string UIStyleSettingsDialog::ActiveSchemeId() const {
+  return color_mode_ == UIStyleSettings::ColorMode::kDark ? "win11dark"
+                                                          : "win11light";
+}
+
 void UIStyleSettingsDialog::PopulateColorSettings() {
-  int scheme_index = color_schemes_.GetCurSel();
   color_list_.ResetContent();
   color_settings_.clear();
-  if (scheme_index < 0 || scheme_index >= static_cast<int>(preset_.size()))
-    return;
-  settings_->GetColorSettings(preset_[scheme_index].color_scheme_id,
-                              &color_settings_);
-  const std::string& scheme_id = preset_[scheme_index].color_scheme_id;
+  const std::string scheme_id = ActiveSchemeId();
+  settings_->GetColorSettings(scheme_id, &color_settings_);
   if (original_colors_.find(scheme_id) == original_colors_.end())
     original_colors_[scheme_id] = color_settings_;
   for (const auto& item : color_settings_) {
@@ -1369,10 +1368,9 @@ void UIStyleSettingsDialog::PopulateColorSettings() {
 }
 
 LRESULT UIStyleSettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
-  int scheme_index = color_schemes_.GetCurSel();
+  const std::string scheme_id = ActiveSchemeId();
   int color_index = color_list_.GetCurSel();
-  if (scheme_index < 0 || color_index < 0 ||
-      scheme_index >= static_cast<int>(preset_.size()) ||
+  if (color_index < 0 ||
       color_index >= static_cast<int>(color_settings_.size()))
     return 0;
   CString value;
@@ -1387,11 +1385,11 @@ LRESULT UIStyleSettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
         L"颜色设置", MB_ICONWARNING | MB_OK);
     return 0;
   }
-  if (settings_->SetColorSetting(preset_[scheme_index].color_scheme_id,
-                                 color_settings_[color_index].key, value_u8)) {
-    modified_schemes_.insert(preset_[scheme_index].color_scheme_id);
+  if (settings_->SetColorSetting(scheme_id, color_settings_[color_index].key,
+                                 value_u8)) {
+    modified_schemes_.insert(scheme_id);
     if (value_u8.empty()) {
-      const std::string& scheme_id = preset_[scheme_index].color_scheme_id;
+      const auto baseline = original_colors_.find(scheme_id);
       const auto baseline = original_colors_.find(scheme_id);
       if (baseline != original_colors_.end()) {
         auto original =
@@ -1421,7 +1419,6 @@ LRESULT UIStyleSettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
     color_list_.SetCurSel(color_index);
     UpdateColorValue();
     UpdatePreview();
-    const std::string& scheme_id = preset_[scheme_index].color_scheme_id;
     bool modified = false;
     const auto baseline = original_colors_.find(scheme_id);
     if (baseline != original_colors_.end() &&
@@ -1446,20 +1443,7 @@ LRESULT UIStyleSettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
       modified_schemes_.insert(scheme_id);
     else
       modified_schemes_.erase(scheme_id);
-    int text_length = color_schemes_.GetLBTextLen(scheme_index);
-    if (text_length >= 0) {
-      std::wstring scheme_name(text_length + 1, L'\0');
-      color_schemes_.GetLBText(scheme_index, scheme_name.data());
-      scheme_name.resize(text_length);
-      size_t marker = scheme_name.rfind(L" +");
-      if (marker != std::wstring::npos)
-        scheme_name.resize(marker);
-      if (modified)
-        scheme_name += L" +";
-      color_schemes_.DeleteString(scheme_index);
-      color_schemes_.InsertString(scheme_index, scheme_name.c_str());
-      color_schemes_.SetCurSel(scheme_index);
-    }
+    // 方案名不再有下拉框要打「+」标记，改完刷新三态 chip 即可。
     RefreshChips();
   }
   return 0;
@@ -1484,23 +1468,28 @@ void UIStyleSettingsDialog::UpdatePreview() {
 
 const hrime::StyleKeyInfo* UIStyleSettingsDialog::SelectedStyleKey() const {
   const int index = style_list_.GetCurSel();
-  const auto& keys = hrime::GetStyleKeys();
-  if (index < 0 || index >= static_cast<int>(keys.size()))
+  if (index < 0 || index >= static_cast<int>(visible_keys_.size()))
     return nullptr;
-  return &keys[index];
+  return visible_keys_[index];
 }
 
 void UIStyleSettingsDialog::PopulateStyleKeys() {
   style_list_.ResetContent();
   original_style_values_.clear();
-  const auto& keys = hrime::GetStyleKeys();
-  for (const auto& key : keys) {
+  visible_keys_.clear();
+  for (const auto& key : hrime::GetStyleKeys()) {
+    // 这两项已经由「外观」页的三态开关接管（跟随系统 / 浅色 / 深色）。
+    // 继续把它们列成可编辑行，等于给同一个设置留了第二个手动入口。
+    const std::string path(key.key);
+    if (path == "style/color_scheme" || path == "style/color_scheme_dark")
+      continue;
+    visible_keys_.push_back(&key);
     std::string original;
     if (settings_->GetStyleValue(key, &original))
       original_style_values_[key.key] = original;
     style_list_.AddString(u8tow(hrime::Localize(key.label)).c_str());
   }
-  if (!keys.empty()) {
+  if (!visible_keys_.empty()) {
     style_list_.SetCurSel(0);
     UpdateStyleValue();
   }

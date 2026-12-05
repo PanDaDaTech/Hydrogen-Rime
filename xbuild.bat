@@ -180,10 +180,13 @@ xmake f -a x64 -m %build_config% %build_sdk_option%
 if %build_rebuild% == 1 ( xmake clean )
 xmake
 if errorlevel 1 goto error
-xmake f -a x86 -m %build_config% %build_sdk_option%
-if %build_rebuild% == 1 ( xmake clean )
-xmake
-if errorlevel 1 goto error
+rem x86 在 x64-only 的 CI 跑里跳过，和 build.bat 的行为对齐（省一半时间）。
+if not defined HRIME_X64_ONLY (
+  xmake f -a x86 -m %build_config% %build_sdk_option%
+  if %build_rebuild% == 1 ( xmake clean )
+  xmake
+  if errorlevel 1 goto error
+)
 
 if %build_arm64% == 1 (
   pushd arm64x_wrapper

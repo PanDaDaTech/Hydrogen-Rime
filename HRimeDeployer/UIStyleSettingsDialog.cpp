@@ -1389,7 +1389,6 @@ LRESULT UIStyleSettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
     modified_schemes_.insert(scheme_id);
     if (value_u8.empty()) {
       const auto baseline = original_colors_.find(scheme_id);
-      const auto baseline = original_colors_.find(scheme_id);
       if (baseline != original_colors_.end()) {
         auto original =
             std::find_if(baseline->second.begin(), baseline->second.end(),

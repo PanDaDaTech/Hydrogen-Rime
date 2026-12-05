@@ -56,10 +56,10 @@ jobs:
       HRIME_X64_ONLY: ${{ github.ref_type != 'tag' && '1' || '' }}
     strategy:
       matrix:
-        # 日常 push 只跑 msbuild；xmake 那条链路在打 tag 和每周定时构建时
-        # 才一起验。两个 variant 并行时墙钟由慢的那个决定（实测 xmake 16
-        # 分钟 vs msbuild 13 分钟），日常推送没必要为它多等。
-        variant: ${{ fromJSON((github.ref_type == 'tag' || github.event_name == 'schedule') && '["msbuild","xmake"]' || '["msbuild"]') }}
+        variant: [msbuild, xmake]
+    # 日常 push 只跑 msbuild；xmake 那条链路在打 tag 和每周定时构建时才一起
+    # 验。两个 variant 并行时墙钟由慢的那个决定，日常推送没必要为它多等。
+    if: matrix.variant == 'msbuild' || github.ref_type == 'tag' || github.event_name == 'schedule'
     steps:
       - name: Checkout last commit
         uses: actions/checkout@v4

@@ -46,6 +46,9 @@ jobs:
       boost_version: 1.84.0
       BOOST_ROOT: ${{ github.workspace }}\deps\boost_1_84_0
       SDKVER: 10.0.19041.0
+      # 日常 push 只编 x64（约省一半编译量）；打 tag 时才是全量 + 安装包。
+      # 安装包要打包 Win32\ 产物，所以 x64-only 时也不能编它。
+      HRIME_X64_ONLY: ${{ github.ref_type != 'tag' && '1' || '' }}
     strategy:
       matrix:
         variant: [msbuild, xmake]
@@ -103,9 +106,29 @@ jobs:
         with:
           path: |
             librime/**/build
+            librime/**/build_*
+            librime/**/dist
+            librime/**/dist_*
+            librime/**/lib_*
             lib
             lib64
           key: ${{ runner.os }}-librime-${{ matrix.variant }}-${{ env.librime_sha }}-boost${{ env.boost_version }}-${{ env.PLATFORM_TOOLSET }}
+
+      # 缓存里的 .obj 保留着上次构建的时间戳，而 checkout 刚写出的源码比它新，
+      # CMake/MSBuild 因此判定所有目标过期 —— 缓存等于白存（实测命中后仍然跑
+      # 满 18 分钟）。librime 的 commit 已经在缓存键里，命中就说明源码没变，
+      # 可以把源文件时间压老，让增量真正生效。
+      - name: Age librime sources so the cache counts as up to date
+        if: steps.cache-librime.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $cutoff = [datetime]'2000-01-01'
+          $exts = '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.inl', '.rc', '.lua'
+          $n = 0
+          Get-ChildItem -Path 'librime' -Recurse -File |
+            Where-Object { $exts -contains $_.Extension -and $_.FullName -notmatch '\\build\\' } |
+            ForEach-Object { $_.LastWriteTimeUtc = $cutoff; $n++ }
+          Write-Host "aged $n librime source files to $cutoff"
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -136,13 +159,16 @@ jobs:
           HRIME_SKIP_RIME_CLEAN: ${{ steps.cache-librime.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
+          # "rime" builds librime so include/rime_api.h exists; "weasel" is
+          # required because build.bat jumps to :end before the installer
+          # step when it is not set
+          $full = -not $env:HRIME_X64_ONLY
           if ('${{ matrix.variant }}' -eq 'msbuild') {
-            # "rime" builds librime so include/rime_api.h exists; "weasel" is
-            # required because build.bat jumps to :end before the installer
-            # step when it is not set
-            .\build.bat rime hrime arm64 installer
+            if ($full) { .\build.bat rime hrime arm64 installer }
+            else { .\build.bat rime hrime }
           } else {
-            .\xbuild.bat rime hrime arm64 installer
+            if ($full) { .\xbuild.bat rime hrime arm64 installer }
+            else { .\xbuild.bat rime hrime }
           }
 
       - name: Test language profile helper
@@ -151,7 +177,7 @@ jobs:
         run: .\test\TestHRimeLanguageProfile.ps1
 
       - name: Test upgrade language settings
-        if: matrix.variant == 'msbuild'
+        if: matrix.variant == 'msbuild' && env.HRIME_X64_ONLY == ''
         shell: powershell
         timeout-minutes: 5
         run: |
@@ -159,7 +185,7 @@ jobs:
           .\test\TestHRimeUpgrade.ps1 -Installer $installer.FullName
 
       - name: Upload artifacts
-        if: matrix.variant == 'msbuild'
+        if: matrix.variant == 'msbuild' && env.HRIME_X64_ONLY == ''
         uses: actions/upload-artifact@v4
         with:
           name: hrime-artifact-${{ env.git_ref_name }}

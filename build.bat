@@ -175,9 +175,10 @@ if %build_rime% == 1 (
   rem build x64 librime
   set ARCH=x64
   call :build_librime_platform x64 %HRIME_ROOT%\lib64 %HRIME_ROOT%\output
-  rem build Win32 librime
-  set ARCH=Win32
-  call :build_librime_platform Win32 %HRIME_ROOT%\lib %HRIME_ROOT%\output\Win32
+  rem build Win32 librime — skipped in x64-only CI runs, which roughly halves
+  rem the compile time. Release builds never set HRIME_X64_ONLY.
+  if not defined HRIME_X64_ONLY set ARCH=Win32
+  if not defined HRIME_X64_ONLY call :build_librime_platform Win32 %HRIME_ROOT%\lib %HRIME_ROOT%\output\Win32
   rem clean the modified file
   rem git checkout .
   rem git submodule foreach git checkout .
@@ -224,8 +225,10 @@ if %build_arm64% == 1 (
 
 msbuild.exe hrime.sln %build_option% /p:Configuration=%build_config% /p:Platform="x64" /fl2 %build_sdk_option%
 if errorlevel 1 goto error
-msbuild.exe hrime.sln %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /fl1 %build_sdk_option%
-if errorlevel 1 goto error
+if not defined HRIME_X64_ONLY (
+  msbuild.exe hrime.sln %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /fl1 %build_sdk_option%
+  if errorlevel 1 goto error
+)
 
 if %build_arm64% == 1 (
   pushd arm64x_wrapper

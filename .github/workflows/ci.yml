@@ -16,6 +16,11 @@ on:
   schedule:
     - cron: '0 3 * * 1'
 
+# 连续推送时只留最新一轮，别让两个 run 抢同一台 runner 互相拖慢。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-22.04
@@ -51,7 +56,10 @@ jobs:
       HRIME_X64_ONLY: ${{ github.ref_type != 'tag' && '1' || '' }}
     strategy:
       matrix:
-        variant: [msbuild, xmake]
+        # 日常 push 只跑 msbuild；xmake 那条链路在打 tag 和每周定时构建时
+        # 才一起验。两个 variant 并行时墙钟由慢的那个决定（实测 xmake 16
+        # 分钟 vs msbuild 13 分钟），日常推送没必要为它多等。
+        variant: ${{ fromJSON((github.ref_type == 'tag' || github.event_name == 'schedule') && '["msbuild","xmake"]' || '["msbuild"]') }}
     steps:
       - name: Checkout last commit
         uses: actions/checkout@v4
@@ -116,10 +124,11 @@ jobs:
 
       # 缓存里的 .obj 保留着上次构建的时间戳，而 checkout 刚写出的源码比它新，
       # CMake/MSBuild 因此判定所有目标过期 —— 缓存等于白存（实测命中后仍然跑
-      # 满 18 分钟）。librime 的 commit 已经在缓存键里，命中就说明源码没变，
-      # 可以把源文件时间压老，让增量真正生效。
+      # 满 18 分钟）。librime 的 commit 在缓存键里，命中就说明源码没变；缓存没
+      # 命中时 build 目录本来就是空的，压老时间戳也不会让谁跳过编译。
+      # 所以这一步无条件执行，不去赌 cache-hit 那个输出。
       - name: Age librime sources so the cache counts as up to date
-        if: steps.cache-librime.outputs.cache-hit == 'true'
+        shell: pwsh
         shell: pwsh
         run: |
           $cutoff = [datetime]'2000-01-01'

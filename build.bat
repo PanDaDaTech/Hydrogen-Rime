@@ -259,7 +259,7 @@ rem build boost
     toolset=%BJAM_TOOLSET%^
     link=static^
     runtime-link=static^
-    --build-type=complete
+    variant=%boost_build_variant%
   
   set BJAM_OPTIONS_X86=%BJAM_OPTIONS_COMMON%^
     architecture=x86^

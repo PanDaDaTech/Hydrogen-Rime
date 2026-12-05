@@ -11,6 +11,10 @@ on:
       - '[0-9]+.*'
   pull_request:
   workflow_dispatch:
+  # GitHub 的 cache 连续 7 天没人访问就会被清掉。仓库不常推的话，下一次构建
+  # 就撞 cache miss、白编一遍 Boost（实测 13 分半）。每周热一次把它留住。
+  schedule:
+    - cron: '0 3 * * 1'
 
 jobs:
   lint:
@@ -74,7 +78,9 @@ jobs:
         with:
           path: |
             ${{ env.BOOST_ROOT }}
-          key: ${{ runner.os }}-boost-${{ env.boost_version }}
+          # -minimal 后缀：build.bat 已从 --build-type=complete 改成只编
+          # release/static，产物集合变了，不能复用旧缓存。
+          key: ${{ runner.os }}-boost-${{ env.boost_version }}-minimal
 
       - name: Install Boost
         if: steps.cache-boost.outputs.cache-hit != 'true'
@@ -82,6 +88,24 @@ jobs:
         run: |
           ./install_boost.bat
           ./build.bat boost arm64
+
+      - name: Resolve librime revision
+        id: librime-rev
+        shell: bash
+        run: echo "librime_sha=$(git -C librime rev-parse HEAD)" >> $GITHUB_ENV
+
+      # librime 及其 deps（opencc/leveldb/marisa/yaml-cpp/glog）是 Build HRime
+      # 里最大的一块，而它只在 submodule 更新时才变。按 librime 的 commit 做
+      # 缓存键，日常改上层代码就能整段跳过。
+      - name: Cache librime build
+        id: cache-librime
+        uses: actions/cache@v4
+        with:
+          path: |
+            librime/**/build
+            lib
+            lib64
+          key: ${{ runner.os }}-librime-${{ matrix.variant }}-${{ env.librime_sha }}-boost${{ env.boost_version }}-${{ env.PLATFORM_TOOLSET }}
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:

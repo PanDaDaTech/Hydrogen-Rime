@@ -696,7 +696,7 @@ void SettingsDialog::BuildSearchPage(std::vector<Card>* cards) {
     empty.label = L"没有匹配的设置项";
     empty.hint = L"换个说法试试，比如「圆角」「字号」「方案」";
     result.rows.push_back(empty);
-    result.title = L"搜索";
+    result.title = L"没有匹配";
   } else {
     result.title = L"搜索结果（" + std::to_wstring(hits) + L"）";
   }

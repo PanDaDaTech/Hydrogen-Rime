@@ -315,6 +315,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   RECT logo_rect_ = {0, 0, 0, 0};
   RECT close_rect_ = {0, 0, 0, 0};
+  RECT search_rect_ = {0, 0, 0, 0};
   RECT content_rect_ = {0, 0, 0, 0};
   RECT heading_rect_ = {0, 0, 0, 0};
   RECT preview_rect_ = {0, 0, 0, 0};

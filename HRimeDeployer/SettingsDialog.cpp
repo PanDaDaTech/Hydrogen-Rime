@@ -347,7 +347,7 @@ void SettingsDialog::PrepareControls() {
       ::SendMessageW(hwnd, EM_SETCUEBANNER, TRUE,
                      reinterpret_cast<LPARAM>(L"搜索设置项…"));
       ::SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
-                     MAKELPARAM(Scale(12), Scale(10)));
+                     MAKELPARAM(Scale(2), Scale(10)));
     }
   }
 }
@@ -589,21 +589,41 @@ void SettingsDialog::Layout() {
   place(set_color_.m_hWnd, apply, show_edit);
   ::EnableWindow(set_color_.m_hWnd, show_edit);
 
-  RECT ok_rect = {client.right - Scale(26) - Scale(96),
+  // 按钮按设计稿「文字 + 左右各 18」定宽，而不是写死 96——「关闭」两个字
+  // 撑出 96 宽会显得空。
+  HDC button_dc = GetDC();
+  auto button_width = [&](HWND hwnd) {
+    wchar_t caption[64] = {0};
+    if (hwnd)
+      ::GetWindowTextW(hwnd, caption, 64);
+    int width = TextWidth(button_dc, font_body_, caption) + Scale(36);
+    return (std::max)(width, static_cast<int>(Scale(64)));
+  };
+  const int ok_width = button_width(GetDlgItem(IDOK));
+  const int cancel_width = button_width(cancel_button_.m_hWnd);
+  ReleaseDC(button_dc);
+  RECT ok_rect = {client.right - Scale(26) - ok_width,
                   footer_line_y_ + Scale(10), client.right - Scale(26),
                   footer_line_y_ + Scale(42)};
-  RECT cancel_rect = {ok_rect.left - Scale(10) - Scale(96),
+  RECT cancel_rect = {ok_rect.left - Scale(10) - cancel_width,
                       footer_line_y_ + Scale(10), ok_rect.left - Scale(10),
                       footer_line_y_ + Scale(42)};
   place(GetDlgItem(IDOK), ok_rect, true);
   place(cancel_button_.m_hWnd, cancel_rect, true);
 
-  // 搜索框在标题右侧，随窗口宽度伸缩。
-  RECT search_rc = {Scale(320), Scale(20), client.right - Scale(90), Scale(46)};
-  if (search_rc.right > search_rc.left + Scale(80))
-    place(search_.m_hWnd, search_rc, true);
-  else
-    place(search_.m_hWnd, search_rc, false);
+  // 搜索框：一条圆角输入区，放大镜和描边由父窗口画，输入框只负责文字。
+  RECT search_box = {Scale(320), Scale(14), client.right - Scale(78),
+                     Scale(14) + Scale(32)};
+  if (search_box.right > search_box.left + Scale(120)) {
+    search_rect_ = search_box;
+    const int mid = (search_box.top + search_box.bottom) / 2;
+    RECT edit = {search_box.left + Scale(32), mid - Scale(11),
+                 search_box.right - Scale(12), mid + Scale(11)};
+    place(search_.m_hWnd, edit, true);
+  } else {
+    SetRect(&search_rect_, 0, 0, 0, 0);
+    place(search_.m_hWnd, search_box, false);
+  }
 
   const struct {
     HWND hwnd;
@@ -775,16 +795,18 @@ void SettingsDialog::DrawNavGlyphWrapper(HDC hdc,
 
 // 页标题 + 副标题，位置与设计稿 .ptitle / .psub 一致。
 void SettingsDialog::DrawHeading(HDC hdc) {
-  if (search_mode_)
-    return;
-  const std::wstring title =
-      tab_ >= 0 && tab_ < static_cast<int>(tab_labels_.size())
-          ? tab_labels_[tab_]
-          : std::wstring();
-  const std::wstring subtitle =
-      tab_ >= 0 && tab_ < static_cast<int>(tab_subtitles_.size())
-          ? tab_subtitles_[tab_]
-          : std::wstring();
+  // 搜索态也要有页标题：没有它，结果卡会直接顶到标题区，跟其它页对不上。
+  std::wstring title;
+  std::wstring subtitle;
+  if (search_mode_) {
+    title = L"搜索";
+    subtitle = L"在全部设置页里按名称与说明找，结果可以直接改";
+  } else {
+    if (tab_ >= 0 && tab_ < static_cast<int>(tab_labels_.size()))
+      title = tab_labels_[tab_];
+    if (tab_ >= 0 && tab_ < static_cast<int>(tab_subtitles_.size()))
+      subtitle = tab_subtitles_[tab_];
+  }
   // 左侧 4×24 主色条
   RECT bar = {heading_rect_.left, heading_rect_.top + Scale(8),
               heading_rect_.left + Scale(4), heading_rect_.top + Scale(32)};
@@ -837,6 +859,25 @@ void SettingsDialog::DrawChrome(HDC hdc) {
   GetClientRect(&client);
   DrawLogo(hdc);
   DrawCloseGlyph(hdc);
+  // 搜索框：圆角底板 + 1px 内描边 + 放大镜，跟设计稿 .search 一致。输入框
+  // 是子窗口，只占图标右边那块，背景用卡片色，看不出边界。
+  if (search_rect_.right > search_rect_.left) {
+    FillRoundRect(hdc, search_rect_, Scale(9), palette_.card, palette_.border,
+                  1);
+    const int cx = search_rect_.left + Scale(19);
+    const int cy = (search_rect_.top + search_rect_.bottom) / 2;
+    const int r = Scale(5);
+    HPEN pen =
+        CreatePen(PS_SOLID, std::max<int>(1, Scale(1)), palette_.text_muted);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+    MoveToEx(hdc, cx + r - Scale(1), cy + r - Scale(1), nullptr);
+    LineTo(hdc, cx + r + Scale(3), cy + r + Scale(3));
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
+  }
   RECT line = {Scale(16), divider_y_, client.right - Scale(16), divider_y_ + 1};
   HBRUSH brush = CreateSolidBrush(palette_.divider);
   FillRect(hdc, &line, brush);
@@ -1078,39 +1119,37 @@ void SettingsDialog::DrawButton(const DRAWITEMSTRUCT& dis) {
   const RECT rc = dis.rcItem;
   const bool pressed = (dis.itemState & ODS_SELECTED) != 0;
   const bool disabled = (dis.itemState & ODS_DISABLED) != 0;
-  const bool ghost = dis.CtlID == IDCANCEL;
 
   HBRUSH backdrop = CreateSolidBrush(palette_.page);
   FillRect(hdc, &rc, backdrop);
   DeleteObject(backdrop);
 
-  COLORREF fill = palette_.chip_bg;
-  COLORREF text = palette_.chip_text;
-  COLORREF border = palette_.border;
+  // 与设计稿 .btn / .btn.primary 对齐：描边幽灵按钮 + 实心主色按钮，
+  // 圆角 8，primary 不带边框（之前两者都套了 1px 框，保存按钮看着有
+  // 一圈浅紫描边）。
+  COLORREF fill = palette_.page;
+  COLORREF text = palette_.text;
+  COLORREF border = palette_.divider;
   int border_width = 1;
-  if (ghost) {
-    fill = pressed ? palette_.hover_fill : palette_.page;
-    text = palette_.text_muted;
-    border_width = 1;
-    border = palette_.border;
-  } else if (dis.CtlID == IDOK) {
+  if (dis.CtlID == IDOK) {
     fill =
         pressed ? Mix(palette_.primary, palette_.text, 12) : palette_.primary;
     text = palette_.on_primary;
-    border = palette_.primary;
+    border = fill;
+    border_width = 0;
   } else if (pressed) {
-    fill = Mix(palette_.chip_bg, palette_.text, 10);
+    fill = palette_.chip_bg;
   }
   if (disabled) {
     fill = palette_.field;
     text = palette_.text_muted;
-    border = palette_.border;
+    border = palette_.divider;
     border_width = 1;
   }
 
   RECT body = rc;
   InflateRect(&body, -1, -1);
-  FillRoundRect(hdc, body, Scale(10), fill, border, border_width);
+  FillRoundRect(hdc, body, Scale(8), fill, border, border_width);
 
   wchar_t caption[64] = {0};
   ::GetWindowTextW(dis.hwndItem, caption, 64);
@@ -1592,12 +1631,20 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
 
 LRESULT SettingsDialog::OnCtlColorEdit(UINT,
                                        WPARAM wParam,
-                                       LPARAM,
+                                       LPARAM lParam,
                                        BOOL& handled) {
   HDC hdc = reinterpret_cast<HDC>(wParam);
+  const HWND hwnd = reinterpret_cast<HWND>(lParam);
+  handled = TRUE;
+  // 搜索框嵌在圆角底板里，背景要跟底板同色（卡片白），否则会露出一个
+  // 方块灰底，把圆角描边啃掉。
+  if (hwnd == search_.m_hWnd) {
+    SetTextColor(hdc, palette_.text);
+    SetBkColor(hdc, palette_.card);
+    return reinterpret_cast<LRESULT>(card_brush_);
+  }
   SetTextColor(hdc, palette_.text);
   SetBkColor(hdc, palette_.field);
-  handled = TRUE;
   return reinterpret_cast<LRESULT>(field_brush_);
 }
 

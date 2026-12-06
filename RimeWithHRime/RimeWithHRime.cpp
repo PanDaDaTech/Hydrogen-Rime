@@ -482,11 +482,14 @@ void RimeWithHRimeHandler::_GetCandidateInfo(CandidateInfo& cinfo,
   cinfo.labels.resize(ctx.menu.num_candidates);
   for (int i = 0; i < ctx.menu.num_candidates; ++i) {
     cinfo.candies[i].str = escape_string(u8tow(ctx.menu.candidates[i].text));
-    // HRime: candidate comments (pinyin syllables like "ce shi", or 〔…〕
-    // annotations from the emoji filter) are deliberately dropped. The
-    // candidate window shows the candidate words only. The vector is still
-    // resized above so the layouts can safely index it by candidate number.
-    cinfo.comments[i].str.clear();
+    // 注释（拼音音节、emoji 标注等）默认不显示：候选窗只留词本身更干净。
+    // 用户在设置里勾上「显示候选注释」才带过来。
+    if (m_ui && m_ui->style().show_comment && ctx.menu.candidates[i].comment) {
+      cinfo.comments[i].str =
+          escape_string(u8tow(ctx.menu.candidates[i].comment));
+    } else {
+      cinfo.comments[i].str.clear();
+    }
     if (RIME_STRUCT_HAS_MEMBER(ctx, ctx.select_labels) && ctx.select_labels) {
       cinfo.labels[i].str = escape_string(u8tow(ctx.select_labels[i]));
     } else if (ctx.menu.select_keys) {
@@ -1176,6 +1179,7 @@ void LoadHRimeUIStyle(RimeConfig* config,
   _RimeGetBool(config, "style/inline_preedit", initialize,
                style.inline_preedit);
   _RimeGetBool(config, "style/auto_pair", initialize, style.auto_pair);
+  _RimeGetBool(config, "style/show_comment", initialize, style.show_comment);
   _RimeGetBool(config, "style/vertical_auto_reverse", initialize,
                style.vertical_auto_reverse);
   static constexpr Array<UIStyle::PreeditType, 3> _preeditArr = {

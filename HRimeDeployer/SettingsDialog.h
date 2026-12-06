@@ -61,7 +61,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kRowFontTarget = 7,
     kRowFontReset = 9,
     kRowUserDict = 10,
-    kRowCandComment = 11,
     kRowSpellingHints = 12,
     kRowCmdAscii = 13,
     kRowDictBase = 100,    // + 下标
@@ -266,8 +265,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   bool word_assoc_initial_ = true;
   bool user_dict_ = true;
   bool user_dict_initial_ = true;
-  bool cand_comment_ = true;
-  bool cand_comment_initial_ = true;
   int spelling_hints_ = 8;
   int spelling_hints_initial_ = 8;
   bool cmd_ascii_ = false;

@@ -22,6 +22,7 @@ const PageAssignment kPageAssignments[] = {
     {"style/preedit_type", 1},
     {"style/inline_preedit", 1},
     {"style/auto_pair", 1},
+    {"style/show_comment", 2},
     {"style/hover_type", 1},
     {"style/click_to_capture", 1},
     {"style/paging_on_scroll", 1},
@@ -320,9 +321,6 @@ bool SettingsDialog::ApplyRow(Row* row) {
     case kRowUserDict:
       user_dict_ = row->value != 0;
       return true;
-    case kRowCandComment:
-      cand_comment_ = row->value != 0;
-      return true;
     case kRowSpellingHints:
       spelling_hints_ = row->value;
       return true;
@@ -512,10 +510,7 @@ void SettingsDialog::BuildCandidatePage(std::vector<Card>* cards) {
 
   Card comment;
   comment.title = L"候选注释";
-  Row show_comment = MakeSwitch(kRowCandComment, L"显示候选注释",
-                                L"在字词右边显示拼音或编码；关掉候选窗更干净");
-  show_comment.value = cand_comment_ ? 1 : 0;
-  comment.rows.push_back(show_comment);
+  comment.rows.push_back(MakeStyleRow("style/show_comment"));
   Row hints =
       MakeSlider(kRowSpellingHints, L"拼音提示位数", 0, 8, spelling_hints_);
   hints.hint = L"只对拼音方案有效：显示几个音节的提示，0 表示不显示";

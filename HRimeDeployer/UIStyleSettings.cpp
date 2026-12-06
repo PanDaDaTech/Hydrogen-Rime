@@ -391,6 +391,8 @@ bool GetStyleFieldText(const hrime::UIStyle& style,
     *out = style.inline_preedit ? "true" : "false";
   else if (key == "style/auto_pair")
     *out = style.auto_pair ? "true" : "false";
+  else if (key == "style/show_comment")
+    *out = style.show_comment ? "true" : "false";
   else if (key == "style/display_tray_icon")
     *out = style.display_tray_icon ? "true" : "false";
   else if (key == "style/ascii_tip_follow_cursor")
@@ -539,6 +541,8 @@ bool SetStyleFieldText(hrime::UIStyle& style,
     style.inline_preedit = truthy;
   else if (key == "style/auto_pair")
     style.auto_pair = truthy;
+  else if (key == "style/show_comment")
+    style.show_comment = truthy;
   else if (key == "style/display_tray_icon")
     style.display_tray_icon = truthy;
   else if (key == "style/ascii_tip_follow_cursor")
@@ -953,19 +957,6 @@ bool PatchFile(
 }
 
 }  // namespace
-
-bool UIStyleSettings::GetCandidateComment() {
-  const std::string value = ReadPatchValue(
-      HRimeUserDataPath() / L"rime_mint.custom.yaml", "always_show_comments");
-  // 没写过就是 rime_mint 自带的 true。
-  return value.empty() ? true : value == "true";
-}
-
-bool UIStyleSettings::SetCandidateComment(bool enabled) {
-  return PatchFile(
-      HRimeUserDataPath() / L"rime_mint.custom.yaml",
-      {{"translator/always_show_comments", enabled ? "true" : "false"}});
-}
 
 int UIStyleSettings::GetSpellingHints() {
   const std::string value = ReadPatchValue(

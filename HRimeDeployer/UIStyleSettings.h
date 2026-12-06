@@ -65,9 +65,6 @@ class UIStyleSettings {
   bool GetWordAssoc();
   bool SetWordAssoc(bool enabled);
 
-  // 候选注释：rime_mint 的 always_show_comments（默认 true）。
-  bool GetCandidateComment();
-  bool SetCandidateComment(bool enabled);
   // 拼音提示位数：rime_mint 的 spelling_hints，0 表示不显示拼写提示。
   int GetSpellingHints();
   bool SetSpellingHints(int hints);

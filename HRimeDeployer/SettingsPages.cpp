@@ -831,6 +831,7 @@ void SettingsDialog::ReloadFontFamilies() {
                         reinterpret_cast<LPARAM>(&font_families_), 0);
     ReleaseDC(hdc);
   }
+  font_families_loaded_ = true;
   std::sort(font_families_.begin(), font_families_.end());
   font_families_.erase(
       std::unique(font_families_.begin(), font_families_.end()),

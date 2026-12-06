@@ -364,7 +364,7 @@ void SettingsDialog::LoadLogo() {
 
 // ---------------------------------------------------------------------------
 
-void SettingsDialog::Layout() {
+void SettingsDialog::Layout(bool rebuild_pages) {
   if (!font_body_)
     return;
   RECT client = {0, 0, 0, 0};
@@ -373,15 +373,17 @@ void SettingsDialog::Layout() {
     return;
 
   logo_rect_ = {Scale(26), Scale(18), Scale(58), Scale(50)};
-  close_rect_ = {client.right - Scale(26) - Scale(30), Scale(18),
-                 client.right - Scale(26), Scale(48)};
+  close_rect_ = {client.right - Scale(26) - Scale(30), Scale(19),
+                 client.right - Scale(26), Scale(49)};
   divider_y_ = Scale(68);
   // 页脚跟着客户区走：窗口拉高时内容区变高、拉宽时右边跟着长，而不是写死
   // 690 这种常量（窗口一改大小，卡片就会盖到页脚和按钮上）。
   footer_line_y_ = client.bottom - Scale(56);
+  // 设计稿 .ptitle 是 48 高（h1 行高 36）加 .psub 20 高（margin-top -2），
+  // 原来整块只给 44，副标题被压到 12px，字直接压在标题下沿。
   heading_rect_ = {Scale(240), divider_y_ + Scale(20), client.right - Scale(28),
-                   divider_y_ + Scale(20) + Scale(44)};
-  content_rect_ = {Scale(240), heading_rect_.bottom + Scale(14),
+                   divider_y_ + Scale(20) + Scale(66)};
+  content_rect_ = {Scale(240), heading_rect_.bottom + Scale(16),
                    client.right - Scale(28), footer_line_y_ - Scale(10)};
   if (content_rect_.bottom < content_rect_.top + Scale(80))
     content_rect_.bottom = content_rect_.top + Scale(80);
@@ -395,7 +397,8 @@ void SettingsDialog::Layout() {
             top + Scale(38));
   }
 
-  BuildPages();
+  if (rebuild_pages)
+    BuildPages();
 
   HDC hdc = GetDC();
 
@@ -403,8 +406,13 @@ void SettingsDialog::Layout() {
   // 设计稿 .card 是 padding:18 + h2 line-height:26，行统一 44 高（两行文字
   // 自然撑成 42，和只有一行的行一样高）。之前带说明的行给 58，每行白多出
   // 14px，一张四行的卡片就凭空长 56px，看着就是「上下间距不对劲」。
+  //
+  // 标题底下再留 8：两行文字会把 44 的行填满（42/44），不留这道缝的话
+  // 标题下沿直接贴住第一行，而只有一行的行是居中的、看着松——同一页里
+  // 「有的卡贴着、有的卡空一截」，就是这里来的。
+  const int title_gap = Scale(8);
   auto card_height = [&](const Card& card) {
-    LONG height = Scale(18) + Scale(26);
+    LONG height = Scale(18) + Scale(26) + title_gap;
     for (const auto& row : card.rows)
       height += Scale(44);
     if (card.has_host)
@@ -427,8 +435,10 @@ void SettingsDialog::Layout() {
   scroll_view_bottom_ = content_rect_.bottom;
   if (pinned >= 0) {
     Card& card = cards_[pinned];
-    // 上边距 + 标题 + host 下间距 + 底部留白，跟 card_height 里的口径一致
-    const LONG chrome = Scale(18) + Scale(26) + Scale(12) + Scale(18);
+    // 上边距 + 标题 + 标题下间距 + host 下间距 + 底部留白，跟 card_height
+    // 里的口径一致
+    const LONG chrome =
+        Scale(18) + Scale(26) + title_gap + Scale(12) + Scale(18);
     LONG others = 0;
     for (size_t i = 0; i < cards_.size(); ++i) {
       if (static_cast<int>(i) != pinned)
@@ -477,7 +487,7 @@ void SettingsDialog::Layout() {
 
   for (auto& card : cards_) {
     // 行内控件的位置
-    LONG row_top = card.rc.top + Scale(18) + Scale(26);
+    LONG row_top = card.rc.top + Scale(18) + Scale(26) + title_gap;
     for (auto& row : card.rows) {
       const int row_height = Scale(44);
       SetRect(&row.rc, card.rc.left + Scale(18), row_top,
@@ -617,8 +627,10 @@ void SettingsDialog::Layout() {
   place(cancel_button_.m_hWnd, cancel_rect, true);
 
   // 搜索框：一条圆角输入区，放大镜和描边由父窗口画，输入框只负责文字。
-  RECT search_box = {Scale(320), Scale(14), client.right - Scale(78),
-                     Scale(14) + Scale(32)};
+  // 顶栏三个元素同心：logo_rect_ 18~50、close_rect_ 19~49，搜索框也 18~50。
+  // 原来搜索框从 14 起，中心比另两个高 4px，看着就是「搜索栏飘在上面」。
+  RECT search_box = {Scale(320), Scale(18), client.right - Scale(78),
+                     Scale(18) + Scale(32)};
   if (search_box.right > search_box.left + Scale(120)) {
     search_rect_ = search_box;
     const int mid = (search_box.top + search_box.bottom) / 2;
@@ -813,19 +825,20 @@ void SettingsDialog::DrawHeading(HDC hdc) {
       subtitle = tab_subtitles_[tab_];
   }
   // 左侧 4×24 主色条
-  RECT bar = {heading_rect_.left, heading_rect_.top + Scale(8),
-              heading_rect_.left + Scale(4), heading_rect_.top + Scale(32)};
+  RECT bar = {heading_rect_.left, heading_rect_.top + Scale(7),
+              heading_rect_.left + Scale(4), heading_rect_.top + Scale(31)};
   HBRUSH brush = CreateSolidBrush(palette_.primary);
   FillRect(hdc, &bar, brush);
   DeleteObject(brush);
-  RECT title_rc = {heading_rect_.left + Scale(16), heading_rect_.top,
-                   heading_rect_.right, heading_rect_.top + Scale(34)};
+  // 设计稿 .ptitle 是 flex + gap:16，主色条 4 宽，文字从 4+16=20 开始。
+  RECT title_rc = {heading_rect_.left + Scale(20), heading_rect_.top,
+                   heading_rect_.right, heading_rect_.top + Scale(48)};
   DrawTextWith(hdc, title, title_rc, font_page_, palette_.text,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   if (!subtitle.empty()) {
-    RECT sub_rc = {heading_rect_.left + Scale(16),
-                   heading_rect_.top + Scale(32), heading_rect_.right,
-                   heading_rect_.bottom};
+    RECT sub_rc = {heading_rect_.left + Scale(20),
+                   heading_rect_.top + Scale(46), heading_rect_.right,
+                   heading_rect_.top + Scale(66)};
     DrawTextWith(
         hdc, subtitle, sub_rc, font_small_, palette_.text_muted,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -1477,7 +1490,8 @@ void SettingsDialog::ScrollTo(int offset) {
   if (offset == scroll_y_)
     return;
   scroll_y_ = offset;
-  Layout();
+  // 滚动只挪位置：页面内容没变，重建一遍等于把 rime 配置全读一次。
+  Layout(false);
   InvalidateRect(nullptr, FALSE);
 }
 
@@ -1786,8 +1800,10 @@ LRESULT SettingsDialog::OnSize(UINT, WPARAM wParam, LPARAM, BOOL&) {
   if (wParam == SIZE_MINIMIZED)
     return 0;
   ClipWindowRegion();
+  // 拖动窗口时 WM_SIZE 是连续来的，每次重建页面就等于连续把 rime 配置
+  // 全读一遍，引擎正在部署时会直接卡住。尺寸变了只需要重算几何。
   if (font_body_)
-    Layout();
+    Layout(false);
   InvalidateRect(nullptr, FALSE);
   return 0;
 }
@@ -2287,7 +2303,7 @@ void SettingsDialog::SetTab(int tab) {
     PopulateColorSettings();
   if (tab_ == kPageDict)
     ReloadDicts();
-  if (tab_ == kPageFont)
+  if (tab_ == kPageFont && !font_families_loaded_)
     ReloadFontFamilies();
   Layout();
   InvalidateRect(nullptr, FALSE);

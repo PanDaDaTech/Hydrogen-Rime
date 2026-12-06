@@ -225,7 +225,10 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void ApplyWindowChrome();
   void PrepareControls();
   void LoadLogo();
-  void Layout();
+  // rebuild_pages=false 时只重算几何：滚动时页面内容没变，没必要再
+  // 把所有行重建一遍（BuildPage 会逐行读 rime 配置，引擎忙着部署时
+  // 这些读会阻塞 UI 线程，窗口就卡住了）。
+  void Layout(bool rebuild_pages = true);
   void UpdatePreviewAnchor();
   void UpdateHeaderTitle();
   void ClipWindowRegion();
@@ -247,6 +250,9 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   Row* FindSpecial(int special);
   void SetTab(int tab);
   void ScrollTo(int offset);
+  // 字体列表靠 EnumFontFamiliesExW 扫全系统，几百个字体要几百毫秒。
+  // 扫一次就够：切页时复用它，别每次都把 UI 线程堵在那里。
+  bool font_families_loaded_ = false;
 
   UIStyleSettings* settings_;
   bool loaded_ = false;

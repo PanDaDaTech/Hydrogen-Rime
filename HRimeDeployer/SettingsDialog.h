@@ -35,13 +35,13 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     enum class Kind { kSegment, kSwitch, kSlider, kLink, kText };
     Kind kind = Kind::kText;
     int special = 0;  // RowId：需要特殊读写的行（方案 / 词语联想 / 字体 …）
-    int action = 0;   // ActionId：点击要执行的动作（链接行）
+    int action = 0;  // ActionId：点击要执行的动作（链接行）
     std::wstring label;
     std::wstring hint;
     std::wstring value_text;            // kText 行右侧的只读值
     std::vector<std::wstring> options;  // 分段显示的文案
     std::vector<std::string> values;    // 与 options 对应的配置值
-    int value = 0;                      // 分段下标 / 开关 0|1 / 滑杆数值
+    int value = 0;  // 分段下标 / 开关 0|1 / 滑杆数值
     int min_value = 0;
     int max_value = 100;
     const hrime::StyleKeyInfo* key = nullptr;

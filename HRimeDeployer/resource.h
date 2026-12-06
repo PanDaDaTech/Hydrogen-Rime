@@ -41,7 +41,6 @@
 #define IDC_SCHEMA_LIST                 1000
 #define IDC_SCHEMA_DESCRIPTION          1001
 #define IDC_HOTKEYS                     1003
-#define IDC_COLOR_SCHEME                1004
 #define IDC_SELECT_FONT                 1005
 #define IDC_PREVIEW                     1006
 #define IDC_USER_DICT_LIST              1007
@@ -49,9 +48,6 @@
 #define IDC_RESTORE                     1009
 #define IDC_EXPORT                      1010
 #define IDC_IMPORT                      1011
-#define IDC_COLOR_LIST                  1012
-#define IDC_COLOR_VALUE                 1013
-#define IDC_SET_COLOR                   1014
 #define IDC_STYLE_LIST                  1015
 #define IDC_STYLE_VALUE_COMBO           1016
 #define IDC_STYLE_VALUE_EDIT            1017

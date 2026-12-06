@@ -141,14 +141,13 @@ constexpr UINT_PTR kSavedTimer = 0x52;
 SettingsDialog::SettingsDialog(UIStyleSettings* settings)
     : settings_(settings) {
   // 九页：原来分散在托盘菜单与三个对话框里的东西，全在这里。
-  tab_labels_ = {L"外观",     L"字体",     L"输入",     L"候选窗", L"更多选项",
-                 L"配色微调", L"用户词典", L"算法服务", L"关于"};
+  tab_labels_ = {L"外观",     L"字体",     L"输入",     L"候选窗",
+                 L"更多选项", L"用户词典", L"算法服务", L"关于"};
   tab_subtitles_ = {L"配色、候选窗与预览",
-                    L"正文、标签、注释三组字体与字号",
+                    L"字体与字号，一套管全部",
                     L"方案与输入行为，设好一次就不用管",
                     L"尺寸、边框与圆角",
                     L"尺寸、边框与竖排等冷门项",
-                    L"逐项改颜色，不常用",
                     L"备份、恢复、导入导出与同步",
                     L"部署、重启、退出与文件夹",
                     L"版本、主页与组件许可"};
@@ -290,26 +289,9 @@ void SettingsDialog::ApplyWindowChrome() {
 }
 
 void SettingsDialog::PrepareControls() {
-  color_value_.ModifyStyle(WS_BORDER, 0);
   EnumChildWindows(m_hWnd, HideStaticProc, 0);
 
-  // 模板里为旧版页面准备的下拉框与第二个列表都不再使用。
-  if (HWND hwnd = GetDlgItem(IDC_COLOR_SCHEME))
-    ::ShowWindow(hwnd, SW_HIDE);
-  if (HWND hwnd = GetDlgItem(IDC_STYLE_LIST))
-    ::ShowWindow(hwnd, SW_HIDE);
-  if (HWND hwnd = GetDlgItem(IDC_STYLE_VALUE_COMBO))
-    ::ShowWindow(hwnd, SW_HIDE);
-  if (HWND hwnd = GetDlgItem(IDC_STYLE_VALUE_EDIT))
-    ::ShowWindow(hwnd, SW_HIDE);
-  if (HWND hwnd = GetDlgItem(IDC_SET_STYLE))
-    ::ShowWindow(hwnd, SW_HIDE);
-  if (HWND hwnd = GetDlgItem(IDC_SELECT_FONT))
-    ::ShowWindow(hwnd, SW_HIDE);
-  if (HWND hwnd = GetDlgItem(IDC_COLOR_LIST))
-    ::ShowWindow(hwnd, SW_HIDE);
-
-  const int ids[] = {IDOK, IDC_SET_COLOR};
+  const int ids[] = {IDOK};
   for (int id : ids) {
     HWND hwnd = GetDlgItem(id);
     if (!hwnd)
@@ -564,20 +546,6 @@ void SettingsDialog::Layout(bool rebuild_pages) {
 
   ReleaseDC(hdc);
 
-  // 配色页的输入框与「应用」按钮挂在「颜色项」卡片底部。
-  RECT well = {0, 0, 0, 0};
-  RECT apply = {0, 0, 0, 0};
-  if (tab_ == kPageColor && !cards_.empty()) {
-    const Card& card = cards_.back();
-    if (card.has_host) {
-      well = card.host;
-      SetRect(&apply, well.right - Scale(64), well.top, well.right,
-              well.top + Scale(30));
-      well.right = apply.left - Scale(8);
-    }
-  }
-  well_color_rect_ = well;
-
   auto place = [](HWND hwnd, const RECT& rc, bool visible) {
     if (!hwnd)
       return;
@@ -589,20 +557,6 @@ void SettingsDialog::Layout(bool rebuild_pages) {
     ::SetWindowPos(hwnd, nullptr, rc.left, rc.top, rc.right - rc.left,
                    rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
   };
-
-  RECT edit_rc = {0, 0, 0, 0};
-  if (well.right > well.left) {
-    const int height = Scale(22);
-    const int mid = (well.top + well.bottom) / 2;
-    SetRect(&edit_rc, well.left + Scale(8), mid - height / 2,
-            well.right - Scale(8), mid + height / 2);
-  }
-  const bool show_edit = edit_rc.right > edit_rc.left &&
-                         well.top >= content_rect_.top &&
-                         well.bottom <= content_rect_.bottom;
-  place(color_value_.m_hWnd, edit_rc, show_edit);
-  place(set_color_.m_hWnd, apply, show_edit);
-  ::EnableWindow(set_color_.m_hWnd, show_edit);
 
   // 按钮按设计稿「文字 + 左右各 18」定宽，而不是写死 96——「关闭」两个字
   // 撑出 96 宽会显得空。
@@ -645,9 +599,7 @@ void SettingsDialog::Layout(bool rebuild_pages) {
   const struct {
     HWND hwnd;
     HFONT font;
-  } fonts[] = {{color_value_.m_hWnd, font_body_},
-               {set_color_.m_hWnd, font_small_},
-               {GetDlgItem(IDOK), font_body_},
+  } fonts[] = {{GetDlgItem(IDOK), font_body_},
                {cancel_button_.m_hWnd, font_body_},
                {search_.m_hWnd, font_body_}};
   for (const auto& item : fonts) {
@@ -951,7 +903,7 @@ void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
   const bool hot = index >= 0 && index == hot_;
 
   // 词典条目：整行可选，选中态用主色底。
-  if (row.special >= kRowDictBase && row.special < kRowColorItem) {
+  if (row.special >= kRowDictBase && row.special < kRowFontFamily) {
     const int dict_index = row.special - kRowDictBase;
     const bool selected = dict_index == selected_dict_;
     RECT pill = row.rc;
@@ -968,49 +920,13 @@ void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
     return;
   }
 
-  // 颜色项：键名 + 色块 + 十六进制值，点哪一行就编辑哪一行。
-  if (row.special >= kRowColorItem && row.special < kRowFontFamily) {
-    const int color_index = row.special - kRowColorItem;
-    const bool selected = color_index == selected_color_;
-    RECT pill = row.rc;
-    InflateRect(&pill, Scale(4), -Scale(4));
-    if (selected)
-      FillRoundRect(hdc, pill, Scale(8), palette_.chip_bg, palette_.chip_bg, 0);
-    else if (hot)
-      FillRoundRect(hdc, pill, Scale(8), palette_.hover_fill,
-                    palette_.hover_fill, 0);
-    RECT name = {row.rc.left + Scale(10), row.rc.top, row.rc.right - Scale(150),
-                 row.rc.bottom};
-    DrawTextWith(
-        hdc, row.label, name, font_body_, palette_.text,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    RECT swatch = {row.rc.right - Scale(140), row.rc.top + Scale(13),
-                   row.rc.right - Scale(114), row.rc.top + Scale(31)};
-    unsigned int parsed = 0;
-    if (hrime::ParseColorValue(wtou8(row.value_text), hrime::COLOR_ABGR,
-                               &parsed)) {
-      const int alpha = (parsed >> 24) & 0xFF;
-      const COLORREF fill =
-          RGB(parsed & 0xFF, (parsed >> 8) & 0xFF, (parsed >> 16) & 0xFF);
-      const COLORREF base =
-          alpha < 255 ? Mix(palette_.card, fill, alpha * 100 / 255) : fill;
-      FillRoundRect(hdc, swatch, Scale(4), base, palette_.border, 1);
-    }
-    RECT value = {row.rc.right - Scale(108), row.rc.top,
-                  row.rc.right - Scale(10), row.rc.bottom};
-    DrawTextWith(hdc, row.value_text, value, font_small_, palette_.text_muted,
-                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    return;
-  }
-
   // 字体族：每个名字用自己那套字形画出来，看名字就等于看效果。
   if (row.special >= kRowFontFamily) {
     const int family_index = row.special - kRowFontFamily;
     const bool selected =
         family_index >= 0 &&
         family_index < static_cast<int>(font_families_.size()) &&
-        font_families_[family_index] ==
-            PrimaryFamily(CurrentFontFace(font_target_));
+        font_families_[family_index] == PrimaryFamily(CurrentFontFace(0));
     RECT pill = row.rc;
     InflateRect(&pill, Scale(4), -Scale(4));
     if (selected)
@@ -1570,16 +1486,9 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
   if (!row)
     return 0;
 
-  if (row->special >= kRowDictBase && row->special < kRowColorItem) {
+  if (row->special >= kRowDictBase && row->special < kRowFontFamily) {
     selected_dict_ = row->special - kRowDictBase;
     Layout();
-    InvalidateRect(nullptr, FALSE);
-    return 0;
-  }
-
-  if (row->special >= kRowColorItem) {
-    selected_color_ = row->special - kRowColorItem;
-    UpdateColorValue();
     InvalidateRect(nullptr, FALSE);
     return 0;
   }
@@ -1588,7 +1497,9 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
     const int family_index = row->special - kRowFontFamily;
     if (family_index >= 0 &&
         family_index < static_cast<int>(font_families_.size())) {
-      SetCurrentFontFace(font_target_, font_families_[family_index]);
+      // 一套字体管三组：候选词、序号、注释一起换成这个字族。
+      for (int i = 0; i < 3; ++i)
+        SetCurrentFontFace(i, font_families_[family_index]);
       Layout();
       InvalidateRect(nullptr, FALSE);
       UpdatePreview();
@@ -1667,24 +1578,9 @@ LRESULT SettingsDialog::OnCtlColorEdit(UINT,
   return reinterpret_cast<LRESULT>(field_brush_);
 }
 
-LRESULT SettingsDialog::OnCtlColorListBox(UINT,
-                                          WPARAM wParam,
-                                          LPARAM,
-                                          BOOL& handled) {
-  HDC hdc = reinterpret_cast<HDC>(wParam);
-  SetTextColor(hdc, palette_.text);
-  SetBkColor(hdc, palette_.card);
-  handled = TRUE;
-  return reinterpret_cast<LRESULT>(card_brush_);
-}
-
 // ---------------------------------------------------------------------------
 
 LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
-  color_list_.Attach(GetDlgItem(IDC_COLOR_LIST));
-  color_value_.Attach(GetDlgItem(IDC_COLOR_VALUE));
-  set_color_.Attach(GetDlgItem(IDC_SET_COLOR));
-
   HDC screen = GetDC();
   dpi_ = static_cast<UINT>(GetDeviceCaps(screen, LOGPIXELSY));
   ReleaseDC(screen);
@@ -1759,9 +1655,7 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   settings_->SelectColorScheme(color_mode_ == UIStyleSettings::ColorMode::kDark
                                    ? "win11dark"
                                    : "win11light");
-  original_colors_.clear();
   ReloadDicts();
-  PopulateColorSettings();
 
   Layout();
   UpdatePreview();
@@ -1927,8 +1821,7 @@ LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   // 把改动整份覆盖掉。
   settings_->ReloadFromDisk();
   bool ok = settings_->ApplyStylePatches();
-  ok = settings_->ApplyColorPatches(original_colors_, original_color_scheme_) &&
-       ok;
+  ok = settings_->ApplyColorPatches(original_color_scheme_) && ok;
   // 输入方案与词语联想写的是 rime 自己的文件，不走样式补丁，单独落盘。
   // 只有真改过（或者混输的列表顺序还是旧的「拼音在前」）才写：每保存一次都
   // 重写 schema_list，mtime 一变就要重编一次 prism，纯属白等。
@@ -1975,62 +1868,6 @@ void SettingsDialog::FlashStatus(const std::wstring& text, bool error) {
 }
 
 // ---------------------------------------------------------------------------
-
-std::string SettingsDialog::ActiveSchemeId() const {
-  return color_mode_ == UIStyleSettings::ColorMode::kDark ? "win11dark"
-                                                          : "win11light";
-}
-
-void SettingsDialog::PopulateColorSettings() {
-  const std::string scheme_id = ActiveSchemeId();
-  settings_->GetColorSettings(scheme_id, &color_settings_);
-  if (original_colors_.find(scheme_id) == original_colors_.end())
-    original_colors_[scheme_id] = color_settings_;
-  UpdateColorValue();
-}
-
-void SettingsDialog::UpdateColorValue() {
-  if (selected_color_ < 0 ||
-      selected_color_ >= static_cast<int>(color_settings_.size())) {
-    color_value_.SetWindowText(L"");
-    ::EnableWindow(set_color_.m_hWnd, FALSE);
-    return;
-  }
-  color_value_.SetWindowText(
-      u8tow(color_settings_[selected_color_].value).c_str());
-  ::EnableWindow(set_color_.m_hWnd, TRUE);
-}
-
-LRESULT SettingsDialog::OnColorSettingSelChange(WORD, WORD, HWND, BOOL&) {
-  UpdateColorValue();
-  return 0;
-}
-
-LRESULT SettingsDialog::OnSetColor(WORD, WORD, HWND, BOOL&) {
-  if (selected_color_ < 0 ||
-      selected_color_ >= static_cast<int>(color_settings_.size()))
-    return 0;
-  CString value;
-  color_value_.GetWindowText(value);
-  const std::string text = wtou8(std::wstring(value.GetString()));
-  if (!text.empty()) {
-    unsigned int parsed = 0;
-    if (!hrime::ParseColorValue(text, hrime::COLOR_ABGR, &parsed)) {
-      FlashStatus(L"颜色值格式无效，请输入 3/4/6/8 位十六进制或整数", true);
-      return 0;
-    }
-  }
-  if (!settings_->SetColorSetting(ActiveSchemeId(),
-                                  color_settings_[selected_color_].key, text)) {
-    FlashStatus(L"写入颜色失败", true);
-    return 0;
-  }
-  PopulateColorSettings();
-  UpdatePreview();
-  Layout();
-  InvalidateRect(nullptr, FALSE);
-  return 0;
-}
 
 void SettingsDialog::UpdatePreview() {
   if (!preview_ui_)
@@ -2299,8 +2136,6 @@ void SettingsDialog::SetTab(int tab) {
     return;
   tab_ = tab;
   scroll_y_ = 0;
-  if (tab_ == kPageColor)
-    PopulateColorSettings();
   if (tab_ == kPageDict)
     ReloadDicts();
   if (tab_ == kPageFont && !font_families_loaded_)

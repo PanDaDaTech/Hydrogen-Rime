@@ -58,13 +58,11 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kRowFontFace = 4,
     kRowFontPoint = 5,
     kRowDictTitle = 6,
-    kRowFontTarget = 7,
     kRowFontReset = 9,
     kRowUserDict = 10,
     kRowSpellingHints = 12,
     kRowCmdAscii = 13,
     kRowDictBase = 100,    // + 下标
-    kRowColorItem = 200,   // + 下标
     kRowFontFamily = 400,  // + 下标
   };
 
@@ -81,11 +79,10 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kPageInput = 2,
     kPageCand = 3,
     kPageMore = 4,
-    kPageColor = 5,
-    kPageDict = 6,
-    kPageService = 7,
-    kPageAbout = 8,
-    kPageCount = 9,
+    kPageDict = 5,
+    kPageService = 6,
+    kPageAbout = 7,
+    kPageCount = 8,
   };
 
   enum ActionId {
@@ -127,14 +124,11 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
   MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
   MESSAGE_HANDLER(WM_CTLCOLOREDIT, OnCtlColorEdit)
-  MESSAGE_HANDLER(WM_CTLCOLORLISTBOX, OnCtlColorListBox)
   MESSAGE_HANDLER(WM_DPICHANGED, OnDpiChanged)
   MESSAGE_HANDLER(WM_TIMER, OnTimer)
   MESSAGE_HANDLER(WM_CLOSE, OnClose)
   COMMAND_ID_HANDLER(IDOK, OnOK)
   COMMAND_ID_HANDLER(IDCANCEL, OnCancel)
-  COMMAND_HANDLER(IDC_COLOR_LIST, LBN_SELCHANGE, OnColorSettingSelChange)
-  COMMAND_HANDLER(IDC_SET_COLOR, BN_CLICKED, OnSetColor)
   COMMAND_HANDLER(kSearchEditId, EN_CHANGE, OnSearchChange)
   CHAIN_MSG_MAP(CDialogDpiAware<SettingsDialog>)
   END_MSG_MAP()
@@ -157,14 +151,11 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   LRESULT OnLButtonDown(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnLButtonUp(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnCtlColorEdit(UINT, WPARAM, LPARAM, BOOL&);
-  LRESULT OnCtlColorListBox(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnDpiChanged(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnTimer(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnClose(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnOK(WORD, WORD, HWND, BOOL&);
   LRESULT OnCancel(WORD, WORD, HWND, BOOL&);
-  LRESULT OnColorSettingSelChange(WORD, WORD, HWND, BOOL&);
-  LRESULT OnSetColor(WORD, WORD, HWND, BOOL&);
 
   // ---- 页面 -------------------------------------------------------------
   void BuildPages();
@@ -173,7 +164,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void BuildInputPage(std::vector<Card>* cards);
   void BuildCandidatePage(std::vector<Card>* cards);
   void BuildAdvancedPage(std::vector<Card>* cards);
-  void BuildColorPage(std::vector<Card>* cards);
   void BuildDictPage(std::vector<Card>* cards);
   void BuildServicePage(std::vector<Card>* cards);
   void BuildAboutPage(std::vector<Card>* cards);
@@ -212,9 +202,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void SetSavedFeedback();
 
   // ---- 配色页面 ---------------------------------------------------------
-  std::string ActiveSchemeId() const;
-  void PopulateColorSettings();
-  void UpdateColorValue();
   void UpdatePreview();
 
   // ---- 外观辅助 ---------------------------------------------------------
@@ -295,28 +282,20 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   std::wstring query_;
   bool search_mode_ = false;
 
-  std::vector<ColorSettingInfo> color_settings_;
-  int selected_color_ = 0;
-  std::set<std::string> modified_schemes_;
-  std::map<std::string, std::vector<ColorSettingInfo>> original_colors_;
+  // 「明暗模式」保存时需要它判断配色的三态有没有被改过。
   std::string original_color_scheme_;
 
   std::vector<std::wstring> dicts_;
   int selected_dict_ = -1;
-  // 字体页：三组（正文 / 标签 / 注释）共用同一张字体族列表，
-  // 顶部的分段决定「选中的字体改哪一组」。
+  // 字体页只有一套字体和一个字号，列表里点哪个字族就整组换掉。
   std::vector<std::wstring> font_families_;
-  int font_target_ = 0;
   int font_points_[3] = {12, 12, 12};
   std::wstring status_text_;
   bool status_error_ = false;
   UINT_PTR status_timer_ = 0;
   UINT_PTR saved_timer_ = 0;
 
-  CListBox color_list_;
-  CEdit color_value_;
   CEdit search_;
-  CButton set_color_;
   CButton cancel_button_;
   std::unique_ptr<hrime::UI> preview_ui_;
   hrime::Context preview_context_;
@@ -343,7 +322,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   RECT content_rect_ = {0, 0, 0, 0};
   RECT heading_rect_ = {0, 0, 0, 0};
   RECT preview_rect_ = {0, 0, 0, 0};
-  RECT well_color_rect_ = {0, 0, 0, 0};
   LONG divider_y_ = 0;
   LONG footer_line_y_ = 0;
 

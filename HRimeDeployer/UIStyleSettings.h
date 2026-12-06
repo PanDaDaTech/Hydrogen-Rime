@@ -13,12 +13,6 @@ struct ColorSchemeInfo {
   std::string author;
 };
 
-struct ColorSettingInfo {
-  std::string key;
-  std::string value;
-  bool defined;
-};
-
 class UIStyleSettings {
  public:
   UIStyleSettings();
@@ -33,11 +27,6 @@ class UIStyleSettings {
   std::string GetActiveColorScheme();
   bool SelectColorScheme(const std::string& color_scheme_id);
   bool LoadPreviewStyle(hrime::UIStyle* style) const;
-  bool GetColorSettings(const std::string& color_scheme_id,
-                        std::vector<ColorSettingInfo>* result);
-  bool SetColorSetting(const std::string& color_scheme_id,
-                       const std::string& key,
-                       const std::string& value);
   bool GetStyleValue(const hrime::StyleKeyInfo& info, std::string* value);
   bool SetStyleValue(const hrime::StyleKeyInfo& info, const std::string& value);
   bool UnsetStyleValue(const std::string& key);
@@ -49,9 +38,8 @@ class UIStyleSettings {
   enum class ColorMode { kFollowSystem = 0, kLight = 1, kDark = 2 };
   ColorMode GetColorMode();
   bool SetColorMode(ColorMode mode);
-  bool ApplyColorPatches(
-      const std::map<std::string, std::vector<ColorSettingInfo>>& originals,
-      const std::string& original_color_scheme);
+  // 只负责落盘「明暗模式」选的配色方案；逐项改颜色那套已经从设置页去掉。
+  bool ApplyColorPatches(const std::string& original_color_scheme);
   bool ApplyStylePatches();
   // 保存前重新从磁盘读一次：用户可能在设置页开着的时候改了
   // hrime.custom.yaml（比如 app_schemas），内存里没有这份改动，
@@ -101,8 +89,6 @@ class UIStyleSettings {
   ColorMode color_mode_ = ColorMode::kFollowSystem;
   // 只有用户真的动过三态开关才写盘，避免打开设置页就覆盖用户手改的配置。
   bool color_mode_dirty_ = false;
-  std::map<std::string, std::map<std::string, std::string>>
-      preview_color_overrides_;
   // In-memory overrides for style/... keys edited this session. They drive
   // readback and live preview until the dialog commits them.
   std::map<std::string, std::string> preview_style_overrides_;

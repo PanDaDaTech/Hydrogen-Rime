@@ -103,92 +103,13 @@ bool UIStyleSettings::GetPresetColorSchemes(
   return true;
 }
 
-bool UIStyleSettings::GetColorSettings(const std::string& color_scheme_id,
-                                       std::vector<ColorSettingInfo>* result) {
-  if (!result)
-    return false;
-  result->clear();
-  RimeConfig config = {0};
-  if (!api_->settings_get_config(settings_, &config))
-    return false;
-  RimeApi* rime = rime_get_api();
-  const std::string prefix = "preset_color_schemes/" + color_scheme_id + "/";
-  for (const char* key : hrime::GetColorKeys()) {
-    ColorSettingInfo item{key, std::string(), false};
-    std::string path = prefix + key;
-    char value[256] = {0};
-    if (rime->config_get_string(&config, path.c_str(), value, sizeof(value))) {
-      item.value = value;
-      item.defined = true;
-    } else {
-      int numeric = 0;
-      if (rime->config_get_int(&config, path.c_str(), &numeric)) {
-        item.value = std::to_string(numeric);
-        item.defined = true;
-      }
-    }
-    result->push_back(std::move(item));
-  }
-  auto overrides = preview_color_overrides_.find(color_scheme_id);
-  if (overrides != preview_color_overrides_.end()) {
-    for (auto& item : *result) {
-      auto value = overrides->second.find(item.key);
-      if (value != overrides->second.end()) {
-        item.value = value->second;
-        item.defined = true;
-      }
-    }
-  }
-  std::sort(result->begin(), result->end(),
-            [](const ColorSettingInfo& left, const ColorSettingInfo& right) {
-              return left.key < right.key;
-            });
-  return true;
-}
-
-bool UIStyleSettings::SetColorSetting(const std::string& color_scheme_id,
-                                      const std::string& key,
-                                      const std::string& value) {
-  preview_color_scheme_ = color_scheme_id;
-  auto& overrides = preview_color_overrides_[color_scheme_id];
-  if (value.empty()) {
-    overrides.erase(key);
-    if (overrides.empty())
-      preview_color_overrides_.erase(color_scheme_id);
-  } else {
-    overrides[key] = value;
-  }
-  return true;
-}
-
 bool UIStyleSettings::ApplyColorPatches(
-    const std::map<std::string, std::vector<ColorSettingInfo>>& originals,
     const std::string& original_color_scheme) {
   if (!preview_color_scheme_.empty() &&
       preview_color_scheme_ != original_color_scheme &&
       !api_->customize_string(settings_, "style/color_scheme",
                               preview_color_scheme_.c_str()))
     return false;
-  for (const auto& scheme : preview_color_overrides_) {
-    auto baseline = originals.find(scheme.first);
-    if (baseline == originals.end())
-      continue;
-    for (const auto& override_value : scheme.second) {
-      auto original =
-          std::find_if(baseline->second.begin(), baseline->second.end(),
-                       [&](const ColorSettingInfo& item) {
-                         return item.key == override_value.first;
-                       });
-      if (original == baseline->second.end() ||
-          (original->defined && original->value == override_value.second))
-        continue;
-      std::string path =
-          "preset_color_schemes/" + scheme.first + "/" + override_value.first;
-      if (!api_->customize_string(settings_, path.c_str(),
-                                  override_value.second.c_str()))
-        return false;
-    }
-  }
   // 「跟随系统 / 浅色 / 深色」三态的深色那一半。color_scheme 上面已经按
   // preview_color_scheme_ 写过了；这里只补 color_scheme_dark —— 空串即删除
   // 该键，删除后候选窗就固定成 color_scheme 指定的那一套，不再跟随系统。
@@ -326,30 +247,6 @@ bool UIStyleSettings::LoadPreviewStyle(hrime::UIStyle* style) const {
                       &style->label_font_point);
   apply_font_override("style/comment_font_point", nullptr,
                       &style->comment_font_point);
-  const auto scheme = preview_color_overrides_.find(preview_color_scheme_);
-  if (scheme != preview_color_overrides_.end()) {
-    hrime::ColorFormat format = hrime::COLOR_ABGR;
-    std::string format_path =
-        "preset_color_schemes/" + preview_color_scheme_ + "/color_format";
-    char format_buffer[32] = {0};
-    if (rime_get_api()->config_get_string(&config, format_path.c_str(),
-                                          format_buffer,
-                                          sizeof(format_buffer))) {
-      const std::string format_str = format_buffer;
-      if (format_str == "argb")
-        format = hrime::COLOR_ARGB;
-      else if (format_str == "rgba")
-        format = hrime::COLOR_RGBA;
-    }
-    for (const auto& override_value : scheme->second) {
-      unsigned int parsed = 0;
-      if (hrime::ParseColorValue(override_value.second, format, &parsed)) {
-        if (int* field =
-                hrime::GetStyleColorField(*style, override_value.first))
-          *field = static_cast<int>(parsed);
-      }
-    }
-  }
   // Apply in-session style-key edits so the preview reflects unsaved changes.
   for (const auto& override_value : preview_style_overrides_) {
     if (override_value.first == "style/color_scheme_dark")
@@ -743,9 +640,8 @@ bool UIStyleSettings::ApplyStylePatches() {
     if (key == "style/font_face" || key == "style/label_font_face" ||
         key == "style/comment_font_face" || key == "style/label_format" ||
         key == "style/mark_text" || key == "style/preedit_type" ||
-        key == "style/antialias_mode" || key == "style/hover_type" ||
-        key == "style/layout/type" || key == "style/layout/align_type" ||
-        key == "style/color_scheme_dark") {
+        key == "style/hover_type" || key == "style/layout/type" ||
+        key == "style/layout/align_type" || key == "style/color_scheme_dark") {
       if (!api_->customize_string(settings_, key.c_str(), value.c_str()))
         return false;
     } else if (key == "style/font_point" || key == "style/label_font_point" ||

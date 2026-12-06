@@ -26,20 +26,11 @@ const PageAssignment kPageAssignments[] = {
     {"style/hover_type", 1},
     {"style/click_to_capture", 1},
     {"style/paging_on_scroll", 1},
-    {"style/antialias_mode", 1},
     {"style/display_tray_icon", 1},
     {"style/ascii_tip_follow_cursor", 1},
 
     {"style/layout/type", 2},
     {"style/layout/align_type", 2},
-    {"style/layout/margin_x", 2},
-    {"style/layout/margin_y", 2},
-    {"style/layout/spacing", 2},
-    {"style/layout/candidate_spacing", 2},
-    {"style/layout/linespacing", 2},
-    {"style/layout/hilite_spacing", 2},
-    {"style/layout/hilite_padding_x", 2},
-    {"style/layout/hilite_padding_y", 2},
 };
 
 int PageForKey(const char* key) {
@@ -54,7 +45,6 @@ const char* kFontFaceKeys[3] = {"style/font_face", "style/label_font_face",
                                 "style/comment_font_face"};
 const char* kFontPointKeys[3] = {"style/font_point", "style/label_font_point",
                                  "style/comment_font_point"};
-const wchar_t* kFontTargets[3] = {L"正文", L"标签", L"注释"};
 
 std::wstring PrimaryFamily(const std::wstring& face) {
   const size_t comma = face.find(L',');
@@ -102,18 +92,7 @@ void RangeForKey(const char* key, int* min_value, int* max_value) {
   } else if (!strcmp(key, "style/layout/baseline")) {
     *min_value = -20;
     *max_value = 40;
-  } else if (!strcmp(key, "style/layout/margin_x") ||
-             !strcmp(key, "style/layout/margin_y") ||
-             !strcmp(key, "style/layout/spacing"))
-    *max_value = 64;
-  else if (!strcmp(key, "style/layout/candidate_spacing") ||
-           !strcmp(key, "style/layout/hilite_spacing"))
-    *max_value = 48;
-  else if (!strcmp(key, "style/layout/hilite_padding_x") ||
-           !strcmp(key, "style/layout/hilite_padding_y"))
-    *max_value = 32;
-  else if (!strcmp(key, "style/layout/linespacing") ||
-           !strcmp(key, "style/layout/border"))
+  } else if (!strcmp(key, "style/layout/border"))
     *max_value = 24;
   else if (!strcmp(key, "style/candidate_abbreviate_length"))
     *max_value = 20;
@@ -187,9 +166,6 @@ static const wchar_t* DefaultHintFor(const char* key) {
     return L"编码 / 首选词谁写在输入位置，看习惯，不影响实际上屏";
   if (!strcmp(key, "style/paging_on_scroll"))
     return L"滚轮翻候选页；关掉后滚轮交给程序自己滚，浏览长文时不误翻";
-  if (!strcmp(key, "style/antialias_mode"))
-    return L"默认跟随系统；彩字边缘发毛时改「灰度」，高分屏想更锐利用 "
-           L"ClearType";
   if (!strcmp(key, "style/hover_type"))
     return L"鼠标划过候选时的高亮强度；选「无」就只跟键盘走";
   if (!strcmp(key, "style/display_tray_icon"))
@@ -200,8 +176,6 @@ static const wchar_t* DefaultHintFor(const char* key) {
     return L"中英切换提示跟着光标；关掉固定在屏幕右下角";
   if (!strcmp(key, "style/layout/align_type"))
     return L"候选窗贴光标的底边、居中还是顶边；贴底边最不容易挡住正在打的字";
-  if (!strcmp(key, "style/layout/type"))
-    return L"全屏竖排只适合竖屏或触屏，普通显示器用「竖直」或「水平」";
   return L"";
 }
 
@@ -231,10 +205,7 @@ SettingsDialog::Row SettingsDialog::MakeStyleRow(const char* key) {
       // 这两项的分段格子多、原文案又长，窄格子里会被截成「竖直 + 文…」，
       // 所以在设置页里用短文案，值仍然写回原来的配置值。
       if (!strcmp(key, "style/layout/type")) {
-        row.options = {L"竖直",     L"水平",     L"竖排",
-                       L"竖直全屏", L"水平全屏", L"竖排全屏"};
-      } else if (!strcmp(key, "style/antialias_mode")) {
-        row.options = {L"默认", L"ClearType", L"灰度", L"无抗锯齿", L"强对齐"};
+        row.options = {L"竖直", L"水平", L"竖排"};
       }
       break;
     case hrime::StyleValueType::Int: {
@@ -304,8 +275,6 @@ bool SettingsDialog::ApplyRow(Row* row) {
       settings_->SelectColorScheme(
           color_mode_ == UIStyleSettings::ColorMode::kDark ? "win11dark"
                                                            : "win11light");
-      // 明暗切换会换掉「配色微调」正在编辑的那一套，颜色列表要重建。
-      PopulateColorSettings();
       // 设置窗口自己的配色也要跟着换 —— 原来只改了候选窗，用户点「深色」
       // 发现这个窗口一点没变，看着就像没生效。
       BuildPalette();
@@ -327,23 +296,23 @@ bool SettingsDialog::ApplyRow(Row* row) {
     case kRowCmdAscii:
       cmd_ascii_ = row->value != 0;
       return true;
-    case kRowFontTarget:
-      font_target_ = row->value;
-      return true;
     case kRowFontPoint: {
-      font_points_[font_target_] = row->value;
-      if (font_target_ == 0)
-        font_point_ = row->value;
-      return settings_->SetFontPoint(kFontPointKeys[font_target_], row->value);
+      bool ok = true;
+      for (int i = 0; i < 3; ++i) {
+        font_points_[i] = row->value;
+        ok = settings_->SetFontPoint(kFontPointKeys[i], row->value) && ok;
+      }
+      font_point_ = row->value;
+      return ok;
     }
     case kRowFontReset: {
-      const std::wstring defaults[3] = {L"Microsoft YaHei", L"Microsoft YaHei",
-                                        L"Microsoft YaHei"};
-      const bool ok = SetCurrentFontFace(font_target_, defaults[font_target_]);
-      font_points_[font_target_] = 12;
-      settings_->SetFontPoint(kFontPointKeys[font_target_], 12);
-      if (font_target_ == 0)
-        font_point_ = 12;
+      bool ok = true;
+      for (int i = 0; i < 3; ++i) {
+        ok = SetCurrentFontFace(i, L"Microsoft YaHei") && ok;
+        font_points_[i] = 12;
+        settings_->SetFontPoint(kFontPointKeys[i], 12);
+      }
+      font_point_ = 12;
       return ok;
     }
     default:
@@ -398,9 +367,6 @@ void SettingsDialog::BuildPage(int page, std::vector<Card>* cards) {
       break;
     case kPageMore:
       BuildAdvancedPage(cards);
-      break;
-    case kPageColor:
-      BuildColorPage(cards);
       break;
     case kPageDict:
       BuildDictPage(cards);
@@ -482,7 +448,6 @@ void SettingsDialog::BuildInputPage(std::vector<Card>* cards) {
   behaviour.rows.push_back(MakeStyleRow("style/hover_type"));
   behaviour.rows.push_back(MakeStyleRow("style/click_to_capture"));
   behaviour.rows.push_back(MakeStyleRow("style/paging_on_scroll"));
-  behaviour.rows.push_back(MakeStyleRow("style/antialias_mode"));
   cards->push_back(behaviour);
 
   Card tray;
@@ -516,22 +481,6 @@ void SettingsDialog::BuildCandidatePage(std::vector<Card>* cards) {
   hints.hint = L"只对拼音方案有效：显示几个音节的提示，0 表示不显示";
   comment.rows.push_back(hints);
   cards->push_back(comment);
-
-  Card spacing;
-  spacing.title = L"间距";
-  spacing.rows.push_back(MakeStyleRow("style/layout/margin_x"));
-  spacing.rows.push_back(MakeStyleRow("style/layout/margin_y"));
-  spacing.rows.push_back(MakeStyleRow("style/layout/spacing"));
-  spacing.rows.push_back(MakeStyleRow("style/layout/candidate_spacing"));
-  spacing.rows.push_back(MakeStyleRow("style/layout/hilite_spacing"));
-  cards->push_back(spacing);
-
-  Card padding;
-  padding.title = L"高亮内边距";
-  padding.rows.push_back(MakeStyleRow("style/layout/hilite_padding_x"));
-  padding.rows.push_back(MakeStyleRow("style/layout/hilite_padding_y"));
-  padding.rows.push_back(MakeStyleRow("style/layout/linespacing"));
-  cards->push_back(padding);
 }
 
 void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
@@ -593,37 +542,6 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
       MakeLink(kActBackupRestore, L"从备份还原", L"还原",
                L"覆盖当前用户词典与设置，还原前会自动留一份 _before_restore_"));
   cards->push_back(backup);
-}
-
-void SettingsDialog::BuildColorPage(std::vector<Card>* cards) {
-  Card target;
-  target.title = L"正在编辑";
-  Row row;
-  row.kind = Row::Kind::kText;
-  row.label = color_mode_ == UIStyleSettings::ColorMode::kDark
-                  ? L"深色这套（win11dark）"
-                  : L"浅色这套（win11light）";
-  row.value_text = L"";
-  row.hint = L"跟随系统时，这里改的是浅色；要看深色效果，回「外观」切到深色";
-  target.rows.push_back(row);
-  cards->push_back(target);
-
-  Card colors;
-  colors.title = L"颜色项";
-  if (color_settings_.empty())
-    PopulateColorSettings();
-  for (size_t i = 0; i < color_settings_.size(); ++i) {
-    Row item;
-    item.kind = Row::Kind::kText;
-    item.special = kRowColorItem + static_cast<int>(i);
-    item.label = u8tow(color_settings_[i].key);
-    item.value_text = u8tow(color_settings_[i].value);
-    colors.rows.push_back(item);
-  }
-  // 底部留给输入框与「应用」按钮。
-  colors.has_host = true;
-  SetRect(&colors.host, 0, 0, 0, Scale(44));
-  cards->push_back(colors);
 }
 
 void SettingsDialog::BuildDictPage(std::vector<Card>* cards) {
@@ -849,17 +767,12 @@ void SettingsDialog::ReloadFontFamilies() {
 }
 
 void SettingsDialog::BuildFontPage(std::vector<Card>* cards) {
+  // 候选词、序号、注释本来就是同一套视觉，分三组只会让人来回切着调。
+  // 只留一套字体 + 一个字号，三组一起变。
   Card target;
-  target.title = L"改哪一组";
-  Row which = MakeSegment(kRowFontTarget, L"应用对象",
-                          {kFontTargets[0], kFontTargets[1], kFontTargets[2]});
-  which.value = font_target_;
-  which.hint = L"候选词用正文，序号与页码用标签，提示行用注释";
-  target.rows.push_back(which);
-
-  const int point = font_points_[font_target_];
-  Row size = MakeSlider(kRowFontPoint, L"字号", 8, 32, point);
-  size.hint = L"单位是磅，正文一般 12，标签与注释可以小一档";
+  target.title = L"字体与字号";
+  Row size = MakeSlider(kRowFontPoint, L"字号", 8, 32, font_points_[0]);
+  size.hint = L"单位是磅，候选窗里所有文字统一用这个字号";
   target.rows.push_back(size);
 
   Row reset = MakeLink(kRowFontReset, L"字体与字号", L"恢复默认",

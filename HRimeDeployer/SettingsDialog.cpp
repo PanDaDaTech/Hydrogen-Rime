@@ -399,13 +399,17 @@ void SettingsDialog::Layout() {
 
   HDC hdc = GetDC();
 
-  const int gap = Scale(12);
+  const int gap = Scale(16);
+  // 设计稿 .card 是 padding:18 + h2 line-height:26，行统一 44 高（两行文字
+  // 自然撑成 42，和只有一行的行一样高）。之前带说明的行给 58，每行白多出
+  // 14px，一张四行的卡片就凭空长 56px，看着就是「上下间距不对劲」。
   auto card_height = [&](const Card& card) {
-    LONG height = Scale(44);
+    LONG height = Scale(18) + Scale(26);
     for (const auto& row : card.rows)
-      height += row.hint.empty() ? Scale(44) : Scale(58);
+      height += Scale(44);
     if (card.has_host)
       height += (card.host.bottom - card.host.top) + Scale(12);
+    height += Scale(18);
     return height;
   };
 
@@ -423,7 +427,8 @@ void SettingsDialog::Layout() {
   scroll_view_bottom_ = content_rect_.bottom;
   if (pinned >= 0) {
     Card& card = cards_[pinned];
-    const LONG chrome = Scale(44) + Scale(12);  // 标题条 + 底部留白
+    // 上边距 + 标题 + host 下间距 + 底部留白，跟 card_height 里的口径一致
+    const LONG chrome = Scale(18) + Scale(26) + Scale(12) + Scale(18);
     LONG others = 0;
     for (size_t i = 0; i < cards_.size(); ++i) {
       if (static_cast<int>(i) != pinned)
@@ -472,9 +477,9 @@ void SettingsDialog::Layout() {
 
   for (auto& card : cards_) {
     // 行内控件的位置
-    LONG row_top = card.rc.top + Scale(40);
+    LONG row_top = card.rc.top + Scale(18) + Scale(26);
     for (auto& row : card.rows) {
-      const int row_height = row.hint.empty() ? Scale(44) : Scale(58);
+      const int row_height = Scale(44);
       SetRect(&row.rc, card.rc.left + Scale(18), row_top,
               card.rc.right - Scale(18), row_top + row_height);
       row.cells.clear();
@@ -897,13 +902,13 @@ void SettingsDialog::UpdateHeaderTitle() {
 
 void SettingsDialog::DrawCard(HDC hdc, const Card& card) {
   FillRoundRect(hdc, card.rc, Scale(14), palette_.card, palette_.border, 1);
-  RECT bar = {card.rc.left + Scale(16), card.rc.top + Scale(16),
-              card.rc.left + Scale(19), card.rc.top + Scale(31)};
+  RECT bar = {card.rc.left + Scale(18), card.rc.top + Scale(18),
+              card.rc.left + Scale(21), card.rc.top + Scale(34)};
   HBRUSH brush = CreateSolidBrush(palette_.primary);
   FillRect(hdc, &bar, brush);
   DeleteObject(brush);
-  RECT title = {card.rc.left + Scale(28), card.rc.top + Scale(10),
-                card.rc.right - Scale(16), card.rc.top + Scale(36)};
+  RECT title = {card.rc.left + Scale(28), card.rc.top + Scale(18),
+                card.rc.right - Scale(16), card.rc.top + Scale(44)};
   DrawTextWith(hdc, card.title, title, font_section_, palette_.text,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
@@ -1023,12 +1028,12 @@ void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
 
   const bool two_lines = !row.hint.empty();
   if (two_lines) {
-    RECT top = {row.rc.left, row.rc.top + Scale(4), label_rc.right,
-                row.rc.top + Scale(26)};
+    RECT top = {row.rc.left, row.rc.top + Scale(1), label_rc.right,
+                row.rc.top + Scale(23)};
     DrawTextWith(hdc, row.label, top, font_body_, palette_.text,
-                 DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
-    RECT bottom = {row.rc.left, row.rc.top + Scale(26), label_rc.right,
-                   row.rc.bottom - Scale(2)};
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    RECT bottom = {row.rc.left, row.rc.top + Scale(23), label_rc.right,
+                   row.rc.top + Scale(43)};
     DrawTextWith(
         hdc, row.hint, bottom, font_small_, palette_.text_muted,
         DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);

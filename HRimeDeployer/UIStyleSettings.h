@@ -65,6 +65,20 @@ class UIStyleSettings {
   bool GetWordAssoc();
   bool SetWordAssoc(bool enabled);
 
+  // 候选注释：rime_mint 的 always_show_comments（默认 true）。
+  bool GetCandidateComment();
+  bool SetCandidateComment(bool enabled);
+  // 拼音提示位数：rime_mint 的 spelling_hints，0 表示不显示拼写提示。
+  int GetSpellingHints();
+  bool SetSpellingHints(int hints);
+  // 用户词频：两个码表的 enable_user_dict，关掉就不再学新词。
+  bool GetUserDict();
+  bool SetUserDict(bool enabled);
+  // 命令行窗口默认英文：weasel.custom.yaml 里 cmd.exe / conhost.exe 的
+  // ascii_mode，跟 rime 自带 app_options 是同一套机制。
+  bool GetCmdAscii();
+  bool SetCmdAscii(bool enabled);
+
   RimeCustomSettings* settings() { return settings_; }
   std::wstring font_face;
   std::wstring label_font_face;

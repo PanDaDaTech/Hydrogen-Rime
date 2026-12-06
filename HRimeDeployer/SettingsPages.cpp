@@ -178,6 +178,32 @@ SettingsDialog::Row SettingsDialog::MakeLink(int action,
   return row;
 }
 
+// 每一项都写清「这个默认值是在买什么、放弃什么」，而不是只摆一个开关。
+static const wchar_t* DefaultHintFor(const char* key) {
+  if (!strcmp(key, "style/inline_preedit"))
+    return L"编码直接写在输入位置；关掉后只在候选窗里显示，界面更干净";
+  if (!strcmp(key, "style/preedit_type"))
+    return L"编码 / 首选词谁写在输入位置，看习惯，不影响实际上屏";
+  if (!strcmp(key, "style/paging_on_scroll"))
+    return L"滚轮翻候选页；关掉后滚轮交给程序自己滚，浏览长文时不误翻";
+  if (!strcmp(key, "style/antialias_mode"))
+    return L"默认跟随系统；彩字边缘发毛时改「灰度」，高分屏想更锐利用 "
+           L"ClearType";
+  if (!strcmp(key, "style/hover_type"))
+    return L"鼠标划过候选时的高亮强度；选「无」就只跟键盘走";
+  if (!strcmp(key, "style/display_tray_icon"))
+    return L"Win11 会把它收进溢出区，看着像没生效，所以默认不开";
+  if (!strcmp(key, "style/click_to_capture"))
+    return L"点一下截屏取词，容易误触，默认关";
+  if (!strcmp(key, "style/ascii_tip_follow_cursor"))
+    return L"中英切换提示跟着光标；关掉固定在屏幕右下角";
+  if (!strcmp(key, "style/layout/align_type"))
+    return L"候选窗贴光标的底边、居中还是顶边；贴底边最不容易挡住正在打的字";
+  if (!strcmp(key, "style/layout/type"))
+    return L"全屏竖排只适合竖屏或触屏，普通显示器用「竖直」或「水平」";
+  return L"";
+}
+
 SettingsDialog::Row SettingsDialog::MakeStyleRow(const char* key) {
   Row row;
   const hrime::StyleKeyInfo* info = nullptr;
@@ -227,6 +253,8 @@ SettingsDialog::Row SettingsDialog::MakeStyleRow(const char* key) {
       break;
   }
   LoadRowValue(&row);
+  if (row.hint.empty())
+    row.hint = DefaultHintFor(key);
   return row;
 }
 
@@ -288,6 +316,18 @@ bool SettingsDialog::ApplyRow(Row* row) {
       return true;
     case kRowWordAssoc:
       word_assoc_ = row->value != 0;
+      return true;
+    case kRowUserDict:
+      user_dict_ = row->value != 0;
+      return true;
+    case kRowCandComment:
+      cand_comment_ = row->value != 0;
+      return true;
+    case kRowSpellingHints:
+      spelling_hints_ = row->value;
+      return true;
+    case kRowCmdAscii:
+      cmd_ascii_ = row->value != 0;
       return true;
     case kRowFontTarget:
       font_target_ = row->value;
@@ -452,6 +492,15 @@ void SettingsDialog::BuildInputPage(std::vector<Card>* cards) {
   tray.rows.push_back(MakeStyleRow("style/display_tray_icon"));
   tray.rows.push_back(MakeStyleRow("style/ascii_tip_follow_cursor"));
   cards->push_back(tray);
+
+  Card learning;
+  learning.title = L"词频与学习";
+  Row user_dict =
+      MakeSwitch(kRowUserDict, L"用户词频",
+                 L"记录你选过的词，下次把它往前排；关掉后只按词典顺序");
+  user_dict.value = user_dict_ ? 1 : 0;
+  learning.rows.push_back(user_dict);
+  cards->push_back(learning);
 }
 
 void SettingsDialog::BuildCandidatePage(std::vector<Card>* cards) {
@@ -460,6 +509,18 @@ void SettingsDialog::BuildCandidatePage(std::vector<Card>* cards) {
   layout.rows.push_back(MakeStyleRow("style/layout/type"));
   layout.rows.push_back(MakeStyleRow("style/layout/align_type"));
   cards->push_back(layout);
+
+  Card comment;
+  comment.title = L"候选注释";
+  Row show_comment = MakeSwitch(kRowCandComment, L"显示候选注释",
+                                L"在字词右边显示拼音或编码；关掉候选窗更干净");
+  show_comment.value = cand_comment_ ? 1 : 0;
+  comment.rows.push_back(show_comment);
+  Row hints =
+      MakeSlider(kRowSpellingHints, L"拼音提示位数", 0, 8, spelling_hints_);
+  hints.hint = L"只对拼音方案有效：显示几个音节的提示，0 表示不显示";
+  comment.rows.push_back(hints);
+  cards->push_back(comment);
 
   Card spacing;
   spacing.title = L"间距";
@@ -515,6 +576,15 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
     cards->push_back(border);
   if (!misc.rows.empty())
     cards->push_back(misc);
+
+  Card compat;
+  compat.title = L"按程序";
+  Row cmd = MakeSwitch(kRowCmdAscii, L"命令行默认英文",
+                       L"cmd、PowerShell、Windows Terminal 里默认进英文，"
+                       L"免得敲命令时被输入法吃掉");
+  cmd.value = cmd_ascii_ ? 1 : 0;
+  compat.rows.push_back(cmd);
+  cards->push_back(compat);
 }
 
 void SettingsDialog::BuildColorPage(std::vector<Card>* cards) {

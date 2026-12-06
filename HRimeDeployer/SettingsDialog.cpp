@@ -1725,6 +1725,14 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   schema_mode_initial_ = schema_mode_;
   word_assoc_ = settings_->GetWordAssoc();
   word_assoc_initial_ = word_assoc_;
+  user_dict_ = settings_->GetUserDict();
+  user_dict_initial_ = user_dict_;
+  cand_comment_ = settings_->GetCandidateComment();
+  cand_comment_initial_ = cand_comment_;
+  spelling_hints_ = settings_->GetSpellingHints();
+  spelling_hints_initial_ = spelling_hints_;
+  cmd_ascii_ = settings_->GetCmdAscii();
+  cmd_ascii_initial_ = cmd_ascii_;
   font_point_ = settings_->font_point;
   font_points_[0] = settings_->font_point;
   font_points_[1] = settings_->label_font_point;
@@ -1908,6 +1916,22 @@ LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   }
   if (word_assoc_ != word_assoc_initial_) {
     ok = settings_->SetWordAssoc(word_assoc_) && ok;
+    redeploy = true;
+  }
+  if (user_dict_ != user_dict_initial_) {
+    ok = settings_->SetUserDict(user_dict_) && ok;
+    redeploy = true;
+  }
+  if (cand_comment_ != cand_comment_initial_) {
+    ok = settings_->SetCandidateComment(cand_comment_) && ok;
+    redeploy = true;
+  }
+  if (spelling_hints_ != spelling_hints_initial_) {
+    ok = settings_->SetSpellingHints(spelling_hints_) && ok;
+    redeploy = true;
+  }
+  if (cmd_ascii_ != cmd_ascii_initial_) {
+    ok = settings_->SetCmdAscii(cmd_ascii_) && ok;
     redeploy = true;
   }
 

@@ -169,11 +169,14 @@ jobs:
           # step when it is not set
           $full = -not $env:HRIME_X64_ONLY
           if ('${{ matrix.variant }}' -eq 'msbuild') {
+            # 安装包每轮都要有：日常 push 只编 x64 时，install.nsi 里那几行
+            # Win32\ 产物是 /nonfatal 的，缺了也能出包（只是没有 32 位输入法，
+            # 32 位程序里用不了）；打 tag 时 Win32 会一起编，包才是完整的。
             if ($full) { .\build.bat rime hrime arm64 installer }
-            else { .\build.bat rime hrime }
+            else { .\build.bat rime hrime installer }
           } else {
             if ($full) { .\xbuild.bat rime hrime arm64 installer }
-            else { .\xbuild.bat rime hrime }
+            else { .\xbuild.bat rime hrime installer }
           }
 
       - name: Test language profile helper
@@ -190,7 +193,7 @@ jobs:
           .\test\TestHRimeUpgrade.ps1 -Installer $installer.FullName
 
       - name: Upload artifacts
-        if: matrix.variant == 'msbuild' && env.HRIME_X64_ONLY == ''
+        if: matrix.variant == 'msbuild'
         uses: actions/upload-artifact@v4
         with:
           name: hrime-artifact-${{ env.git_ref_name }}

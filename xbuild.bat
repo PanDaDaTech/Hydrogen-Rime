@@ -181,10 +181,17 @@ if %build_rebuild% == 1 ( xmake clean )
 xmake
 if errorlevel 1 goto error
 rem x86 在 x64-only 的 CI 跑里跳过，和 build.bat 的行为对齐（省一半时间）。
+rem 但安装器本体 WeaselSetup 只在 x86 配置里定义（xmake.lua 里
+rem if is_arch("x86")），所以要出安装包就得单独补编这一个目标。
 if not defined HRIME_X64_ONLY (
   xmake f -a x86 -m %build_config% %build_sdk_option%
   if %build_rebuild% == 1 ( xmake clean )
   xmake
+  if errorlevel 1 goto error
+)
+if defined HRIME_X64_ONLY if %build_installer% == 1 (
+  xmake f -a x86 -m %build_config% %build_sdk_option%
+  xmake WeaselSetup
   if errorlevel 1 goto error
 )
 

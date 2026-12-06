@@ -229,6 +229,15 @@ if not defined HRIME_X64_ONLY (
   msbuild.exe hrime.sln %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /fl1 %build_sdk_option%
   if errorlevel 1 goto error
 )
+rem x64-only 仍然要出安装包，而安装器本身（WeaselSetup）在 sln 里只映射到
+rem Win32，x64 配置下会被跳过。整台 Win32 编一遍要八九分钟，但这个小工程
+rem 只依赖 kernel32，单独编十几秒，够 installer 打包用了。
+if defined HRIME_X64_ONLY if %build_installer% == 1 (
+  rem 单独编工程时没有 SolutionDir，而 vcxproj 用 $(SolutionDir)output\ 作
+  rem 输出目录，不传就会落到 HRimeSetup\output\ 里去。
+  msbuild.exe HRimeSetup\HRimeSetup.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ /fl1 %build_sdk_option%
+  if errorlevel 1 goto error
+)
 
 if %build_arm64% == 1 (
   pushd arm64x_wrapper

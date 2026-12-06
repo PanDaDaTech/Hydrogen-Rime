@@ -73,6 +73,9 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kRowFontFamily = 400,  // + 下标
   };
 
+  // 搜索框不在对话框模板里，用自己申请的控件 id。
+  enum { kSearchEditId = 0x7401 };
+
   // 页面下标：代码里到处用 magic number 容易错位，统一走这套常量。
   enum PageId {
     kPageLook = 0,
@@ -83,6 +86,8 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kPageColor = 5,
     kPageDict = 6,
     kPageService = 7,
+    kPageAbout = 8,
+    kPageCount = 9,
   };
 
   enum ActionId {
@@ -98,15 +103,21 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kActOpenUser = 10,
     kActOpenProgram = 11,
     kActOpenLog = 12,
+    kActOpenProject = 13,
+    kActOpenReleases = 14,
+    kActCheckUpdate = 15,
   };
 
   BEGIN_MSG_MAP(SettingsDialog)
   MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
+  MESSAGE_HANDLER(WM_SIZE, OnSize)
+  MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
   MESSAGE_HANDLER(WM_WINDOWPOSCHANGED, OnWindowPosChanged)
   MESSAGE_HANDLER(WM_PAINT, OnPaint)
   MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
   MESSAGE_HANDLER(WM_DRAWITEM, OnDrawItem)
   MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTest)
+  MESSAGE_HANDLER(WM_GETMINMAXINFO, OnGetMinMaxInfo)
   MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
   MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
   MESSAGE_HANDLER(WM_MOUSELEAVE, OnMouseLeave)
@@ -122,10 +133,15 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   COMMAND_ID_HANDLER(IDCANCEL, OnCancel)
   COMMAND_HANDLER(IDC_COLOR_LIST, LBN_SELCHANGE, OnColorSettingSelChange)
   COMMAND_HANDLER(IDC_SET_COLOR, BN_CLICKED, OnSetColor)
+  COMMAND_HANDLER(kSearchEditId, EN_CHANGE, OnSearchChange)
   CHAIN_MSG_MAP(CDialogDpiAware<SettingsDialog>)
   END_MSG_MAP()
 
   LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnSettingChange(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnGetMinMaxInfo(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnSearchChange(WORD, WORD, HWND, BOOL&);
   LRESULT OnWindowPosChanged(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnPaint(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&);
@@ -157,6 +173,11 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void BuildColorPage(std::vector<Card>* cards);
   void BuildDictPage(std::vector<Card>* cards);
   void BuildServicePage(std::vector<Card>* cards);
+  void BuildAboutPage(std::vector<Card>* cards);
+  // 搜索：把前五个设置页的卡片都建一遍，挑出标题/说明里命中关键字的行。
+  void BuildSearchPage(std::vector<Card>* cards);
+  void BuildPage(int page, std::vector<Card>* cards);
+  void ApplySearch();
 
   Row MakeStyleRow(const char* key);
   Row MakeSegment(int id,
@@ -202,6 +223,8 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void LoadLogo();
   void Layout();
   void UpdatePreviewAnchor();
+  void UpdateHeaderTitle();
+  void ClipWindowRegion();
   void DrawChrome(HDC hdc);
   void DrawNav(HDC hdc);
   void DrawCard(HDC hdc, const Card& card);
@@ -232,11 +255,14 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   std::vector<Card> cards_;
   std::vector<Row*> row_index_;
   std::vector<std::wstring> tab_labels_;
-  RECT tab_rects_[8] = {};
+  RECT tab_rects_[kPageCount] = {};
   int tab_ = 0;
   int tab_count_ = 0;
   int scroll_y_ = 0;
   int scroll_max_ = 0;
+  // 搜索：query_ 非空时页面内容改由 BuildSearchPage 生成，导航高亮收起。
+  std::wstring query_;
+  bool search_mode_ = false;
 
   std::vector<ColorSettingInfo> color_settings_;
   int selected_color_ = 0;
@@ -258,6 +284,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   CListBox color_list_;
   CEdit color_value_;
+  CEdit search_;
   CButton set_color_;
   CButton cancel_button_;
   std::unique_ptr<hrime::UI> preview_ui_;

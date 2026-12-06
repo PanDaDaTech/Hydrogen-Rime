@@ -4,6 +4,7 @@
 #include <HRimeUtility.h>
 #include <algorithm>
 #include <cstring>
+#include <cwctype>
 
 namespace {
 
@@ -277,6 +278,10 @@ bool SettingsDialog::ApplyRow(Row* row) {
                                                            : "win11light");
       // 明暗切换会换掉「配色微调」正在编辑的那一套，颜色列表要重建。
       PopulateColorSettings();
+      // 设置窗口自己的配色也要跟着换 —— 原来只改了候选窗，用户点「深色」
+      // 发现这个窗口一点没变，看着就像没生效。
+      BuildPalette();
+      BuildFonts();
       return true;
     case kRowSchema:
       schema_mode_ = static_cast<UIStyleSettings::SchemaMode>(row->value);
@@ -342,33 +347,49 @@ void SettingsDialog::SyncRowValues() {
 // 页面
 // ---------------------------------------------------------------------------
 
-void SettingsDialog::BuildPages() {
-  cards_.clear();
-  switch (tab_) {
-    case 0:
-      BuildLookPage(&cards_);
+void SettingsDialog::BuildPage(int page, std::vector<Card>* cards) {
+  switch (page) {
+    case kPageLook:
+      BuildLookPage(cards);
       break;
-    case 1:
-      BuildInputPage(&cards_);
+    case kPageFont:
+      BuildFontPage(cards);
       break;
-    case 2:
-      BuildCandidatePage(&cards_);
+    case kPageInput:
+      BuildInputPage(cards);
       break;
-    case 3:
-      BuildAdvancedPage(&cards_);
+    case kPageCand:
+      BuildCandidatePage(cards);
       break;
-    case 4:
-      BuildColorPage(&cards_);
+    case kPageMore:
+      BuildAdvancedPage(cards);
       break;
-    case 5:
-      BuildDictPage(&cards_);
+    case kPageColor:
+      BuildColorPage(cards);
       break;
-    case 6:
-      BuildServicePage(&cards_);
+    case kPageDict:
+      BuildDictPage(cards);
+      break;
+    case kPageService:
+      BuildServicePage(cards);
+      break;
+    case kPageAbout:
+      BuildAboutPage(cards);
       break;
     default:
       break;
   }
+}
+
+// 页号到页面构造函数的映射只能有一处。之前这里留着 0..6 的旧 switch，加「字体」
+// 页之后每页都串了位（选「字体」显示「输入」），导航高亮与内容对不上就是这个。
+void SettingsDialog::BuildPages() {
+  cards_.clear();
+  if (search_mode_) {
+    BuildSearchPage(&cards_);
+    return;
+  }
+  BuildPage(tab_, &cards_);
 }
 
 void SettingsDialog::BuildLookPage(std::vector<Card>* cards) {
@@ -584,6 +605,105 @@ void SettingsDialog::BuildServicePage(std::vector<Card>* cards) {
   folders.rows.push_back(
       MakeLink(kActOpenLog, L"日志文件夹", L"打开", L"出问题时看这里"));
   cards->push_back(folders);
+}
+
+void SettingsDialog::BuildAboutPage(std::vector<Card>* cards) {
+  Card about;
+  about.title = L"轻韵 HRime";
+  Row version;
+  version.kind = Row::Kind::kText;
+  version.label = L"版本";
+#if defined(VERSION_MAJOR) && defined(VERSION_MINOR) && defined(VERSION_PATCH)
+  version.value_text = std::to_wstring(VERSION_MAJOR) + L"." +
+                       std::to_wstring(VERSION_MINOR) + L"." +
+                       std::to_wstring(VERSION_PATCH);
+#else
+  version.value_text = L"开发版";
+#endif
+  about.rows.push_back(version);
+
+  Row mode;
+  mode.kind = Row::Kind::kText;
+  mode.label = L"运行架构";
+#if defined(_M_ARM64)
+  mode.value_text = L"ARM64";
+#elif defined(_WIN64)
+  mode.value_text = L"x64";
+#else
+  mode.value_text = L"x86";
+#endif
+  about.rows.push_back(mode);
+
+  about.rows.push_back(MakeLink(kActOpenProject, L"项目主页", L"打开",
+                                L"github.com/PanDaDaTech/Hydrogen-Rime"));
+  about.rows.push_back(MakeLink(kActOpenReleases, L"版本发布", L"打开",
+                                L"下载历史版本与更新说明"));
+  cards->push_back(about);
+
+  Card credits;
+  credits.title = L"组件与许可";
+  Row engine;
+  engine.kind = Row::Kind::kText;
+  engine.label = L"输入引擎";
+  engine.value_text = L"librime（BSD-3-Clause）";
+  credits.rows.push_back(engine);
+  Row ui;
+  ui.kind = Row::Kind::kText;
+  ui.label = L"界面基础";
+  ui.value_text = L"weasel / WTL / Direct2D";
+  credits.rows.push_back(ui);
+  Row body;
+  body.kind = Row::Kind::kText;
+  body.label = L"本项目";
+  body.value_text = L"GPL-3.0";
+  credits.rows.push_back(body);
+  cards->push_back(credits);
+}
+
+void SettingsDialog::BuildSearchPage(std::vector<Card>* cards) {
+  std::wstring needle = query_;
+  // 大小写不敏感：设置项里有中文也有英文键名。
+  auto lower = [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); };
+  std::transform(needle.begin(), needle.end(), needle.begin(), lower);
+
+  Card result;
+  int hits = 0;
+  // 只在「设置」类页面里搜：字体族、词典、配色项这些列表是数据不是设置，
+  // 混进来会把结果淹掉，而且点它也没有可预期的行为。
+  const int pages[] = {kPageLook, kPageFont, kPageInput, kPageCand, kPageMore};
+  for (int page : pages) {
+    std::vector<Card> source;
+    BuildPage(page, &source);
+    for (auto& card : source) {
+      for (auto& row : card.rows) {
+        if (row.special >= kRowDictBase)
+          continue;
+        std::wstring haystack = row.label + L" " + row.hint;
+        std::transform(haystack.begin(), haystack.end(), haystack.begin(),
+                       lower);
+        if (haystack.find(needle) == std::wstring::npos)
+          continue;
+        // 搜索结果不重复显示卡片标题，用说明行标出它属于哪一页。
+        Row item = row;
+        if (item.hint.empty())
+          item.hint = tab_labels_[page];
+        result.rows.push_back(item);
+        ++hits;
+      }
+    }
+  }
+
+  if (hits == 0) {
+    Row empty;
+    empty.kind = Row::Kind::kText;
+    empty.label = L"没有匹配的设置项";
+    empty.hint = L"换个说法试试，比如「圆角」「字号」「方案」";
+    result.rows.push_back(empty);
+    result.title = L"搜索";
+  } else {
+    result.title = L"搜索结果（" + std::to_wstring(hits) + L"）";
+  }
+  cards->push_back(result);
 }
 
 // ---------------------------------------------------------------------------

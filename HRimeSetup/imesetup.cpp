@@ -25,7 +25,15 @@ static const GUID c_guidProfile = {
   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
   L"Reporting\\LocalDumps\\WeaselServer.exe"
 
+static bool file_exists(const std::wstring& path) {
+  return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
+  // 源文件不存在就直接返回失败；调用方会据此判断「这一份没随包发布」，
+  // 而不是把整个输入法注册流程一起中断（x64-only 安装包就是这样）。
+  if (GetFileAttributesW(src.c_str()) == INVALID_FILE_ATTRIBUTES)
+    return FALSE;
   BOOL ret = CopyFile(src.c_str(), dest.c_str(), FALSE);
   if (!ret) {
     for (int i = 0; i < 10; ++i) {
@@ -223,13 +231,19 @@ int install_ime_file(std::wstring& srcPath,
   std::wstring destPath = std::wstring(path) + L"\\weasel" + ext;
 
   int retval = 0;
-  // 复制 .dll/.ime 到系统目录
-  if (!copy_file(srcPath, destPath)) {
-    MSG_NOT_SILENT_ID_CAP(silent, destPath.c_str(), IDS_STR_INSTALL_FAILED,
-                          MB_ICONERROR | MB_OK);
-    return 1;
+  // 复制 .dll/.ime 到系统目录。
+  // 32 位那一份（weasel.dll）在 x64-only 安装包里没有，这时不能直接 return：
+  // 一 return 就连 64 位那份也不拷、语言配置也不建，结果就是「输入法连影子
+  // 都看不到」。缺一份就跳过它，能装的照装。
+  const bool have_x86 = file_exists(srcPath);
+  if (have_x86) {
+    if (!copy_file(srcPath, destPath)) {
+      MSG_NOT_SILENT_ID_CAP(silent, destPath.c_str(), IDS_STR_INSTALL_FAILED,
+                            MB_ICONERROR | MB_OK);
+      return 1;
+    }
+    retval += func(destPath, true, false, false, profile, silent);
   }
-  retval += func(destPath, true, false, false, profile, silent);
   if (is_wow64()) {
     PVOID OldValue = NULL;
     // PW64DW64FR fnWow64DisableWow64FsRedirection =
@@ -253,12 +267,14 @@ int install_ime_file(std::wstring& srcPath,
         ireplace_last(srcPathARM32, ext, L"ARM" + ext);
 
         std::wstring destPathARM32 = std::wstring(sysarm32) + L"\\weasel" + ext;
-        if (!copy_file(srcPathARM32, destPathARM32)) {
-          MSG_NOT_SILENT_ID_CAP(silent, destPathARM32.c_str(),
-                                IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-          return 1;
+        if (file_exists(srcPathARM32)) {
+          if (!copy_file(srcPathARM32, destPathARM32)) {
+            MSG_NOT_SILENT_ID_CAP(silent, destPathARM32.c_str(),
+                                  IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+            return 1;
+          }
+          retval += func(destPathARM32, true, true, true, profile, silent);
         }
-        retval += func(destPathARM32, true, true, true, profile, silent);
       }
 
       // Then install the ARM64 (and x64) version.
@@ -281,10 +297,12 @@ int install_ime_file(std::wstring& srcPath,
       std::wstring destPathARM64 = destPath;
       ireplace_last(srcPathARM64, ext, L"ARM64" + ext);
       ireplace_last(destPathARM64, ext, L"ARM64" + ext);
-      if (!copy_file(srcPathARM64, destPathARM64)) {
-        MSG_NOT_SILENT_ID_CAP(silent, destPathARM64.c_str(),
-                              IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-        return 1;
+      if (file_exists(srcPathARM64)) {
+        if (!copy_file(srcPathARM64, destPathARM64)) {
+          MSG_NOT_SILENT_ID_CAP(silent, destPathARM64.c_str(),
+                                IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+          return 1;
+        }
       }
 
       // Since weaselARM64X is just a redirector we don't have separate

@@ -6,6 +6,14 @@
 #include <HRimeUtility.h>
 #include <algorithm>
 
+// 这个工程没引 commctrl.h，搜索框的「提示文字」消息要自己补。
+#ifndef ECM_FIRST
+#define ECM_FIRST 0x1500
+#endif
+#ifndef EM_SETCUEBANNER
+#define EM_SETCUEBANNER (ECM_FIRST + 1)
+#endif
+
 namespace {
 
 COLORREF Mix(COLORREF base, COLORREF tint, int percent) {
@@ -118,10 +126,12 @@ BOOL CALLBACK HideStaticProc(HWND hwnd, LPARAM) {
 }
 
 // 与旧设置页同一套字号/字体，避免两个窗口的字重看起来不一样。
+// 必须用 CLEARTYPE_QUALITY：ANTIALIASED 是灰度抗锯齿，小字号在 LCD 上会明显
+// 发虚（=「字体全是糊的」）。
 HFONT CreateUiFont(int pixel_height) {
   return CreateFontW(-pixel_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                     ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                      L"Microsoft YaHei UI");
 }
 
@@ -132,9 +142,9 @@ constexpr UINT_PTR kSavedTimer = 0x52;
 
 SettingsDialog::SettingsDialog(UIStyleSettings* settings)
     : settings_(settings) {
-  // 八页：原来分散在托盘菜单与三个对话框里的东西，全在这里。
-  tab_labels_ = {L"外观",     L"字体",     L"输入",     L"候选窗",
-                 L"更多选项", L"配色微调", L"用户词典", L"算法服务"};
+  // 九页：原来分散在托盘菜单与三个对话框里的东西，全在这里。
+  tab_labels_ = {L"外观",     L"字体",     L"输入",     L"候选窗", L"更多选项",
+                 L"配色微调", L"用户词典", L"算法服务", L"关于"};
 }
 
 SettingsDialog::~SettingsDialog() {
@@ -227,20 +237,37 @@ void SettingsDialog::BuildFonts() {
   font_small_ = CreateUiFont(Scale(12));
 }
 
+void SettingsDialog::ClipWindowRegion() {
+  RECT client = {0, 0, 0, 0};
+  GetClientRect(&client);
+  if (client.right <= 0 || client.bottom <= 0)
+    return;
+  // SetWindowRgn 接管 region 的所有权，不能自己再删。
+  HRGN region = CreateRoundRectRgn(0, 0, client.right + 1, client.bottom + 1,
+                                   Scale(16), Scale(16));
+  ::SetWindowRgn(m_hWnd, region, TRUE);
+}
+
 void SettingsDialog::ApplyWindowChrome() {
   LONG style = ::GetWindowLongW(m_hWnd, GWL_STYLE);
-  style &= ~(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME);
-  style |= WS_POPUP | WS_CLIPCHILDREN;
+  style &= ~(WS_CAPTION | WS_SYSMENU | WS_BORDER | WS_DLGFRAME);
+  // 留 WS_THICKFRAME 给系统做边缘拖拽的手柄（配合 WM_NCHITTEST 返回
+  // HTLEFT/HTBOTTOMRIGHT 等），客户区仍然是整块自绘，没有系统边框。
+  style |= WS_POPUP | WS_CLIPCHILDREN | WS_THICKFRAME;
   ::SetWindowLongW(m_hWnd, GWL_STYLE, style);
 
-  const int width = Scale(900);
-  const int height = Scale(740);
-  ::SetWindowPos(m_hWnd, nullptr, 0, 0, width, height,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  RECT work = {0, 0, 0, 0};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
 
-  HRGN region =
-      CreateRoundRectRgn(0, 0, width + 1, height + 1, Scale(16), Scale(16));
-  ::SetWindowRgn(m_hWnd, region, TRUE);
+  const int width =
+      std::min<int>(work.right - work.left - Scale(80), Scale(1040));
+  const int height =
+      std::min<int>(work.bottom - work.top - Scale(60), Scale(780));
+  const int x = work.left + (work.right - work.left - width) / 2;
+  const int y = work.top + (work.bottom - work.top - height) / 2;
+  ::SetWindowPos(m_hWnd, nullptr, x, y, width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  ClipWindowRegion();
 }
 
 void SettingsDialog::PrepareControls() {
@@ -287,6 +314,23 @@ void SettingsDialog::PrepareControls() {
   SendMessageW(m_hWnd, DM_SETDEFID, IDOK, 0);
   if (HWND ok = GetDlgItem(IDOK))
     ::SetWindowTextW(ok, L"保存");
+
+  // 搜索框：模板里没有这个控件，自己建一个单行编辑框。
+  if (!search_.IsWindow()) {
+    HWND hwnd = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT, 0, 0, 10,
+        10, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSearchEditId)),
+        GetModuleHandleW(nullptr), nullptr);
+    if (hwnd) {
+      search_.Attach(hwnd);
+      ::SendMessageW(hwnd, EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(L"搜索设置项…"));
+      ::SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                     MAKELPARAM(Scale(12), Scale(10)));
+    }
+  }
 }
 
 void SettingsDialog::LoadLogo() {
@@ -311,20 +355,24 @@ void SettingsDialog::Layout() {
   if (client.right <= 0 || client.bottom <= 0)
     return;
 
-  logo_rect_ = {Scale(26), Scale(20), Scale(60), Scale(54)};
-  close_rect_ = {client.right - Scale(26) - Scale(30), Scale(21),
-                 client.right - Scale(26), Scale(51)};
-  divider_y_ = Scale(74);
-  footer_line_y_ = Scale(690);
-  content_rect_ = {Scale(232), Scale(92), client.right - Scale(26),
-                   footer_line_y_ - Scale(12)};
+  logo_rect_ = {Scale(26), Scale(18), Scale(58), Scale(50)};
+  close_rect_ = {client.right - Scale(26) - Scale(30), Scale(18),
+                 client.right - Scale(26), Scale(48)};
+  divider_y_ = Scale(68);
+  // 页脚跟着客户区走：窗口拉高时内容区变高、拉宽时右边跟着长，而不是写死
+  // 690 这种常量（窗口一改大小，卡片就会盖到页脚和按钮上）。
+  footer_line_y_ = client.bottom - Scale(56);
+  content_rect_ = {Scale(212), divider_y_ + Scale(16), client.right - Scale(26),
+                   footer_line_y_ - Scale(10)};
+  if (content_rect_.bottom < content_rect_.top + Scale(80))
+    content_rect_.bottom = content_rect_.top + Scale(80);
 
   tab_count_ = static_cast<int>(tab_labels_.size());
-  if (tab_count_ > 8)
-    tab_count_ = 8;
+  if (tab_count_ > kPageCount)
+    tab_count_ = kPageCount;
   for (int i = 0; i < tab_count_; ++i) {
-    const int top = Scale(88) + i * Scale(44);
-    SetRect(&tab_rects_[i], Scale(20), top, Scale(198), top + Scale(36));
+    const int top = divider_y_ + Scale(18) + i * Scale(40);
+    SetRect(&tab_rects_[i], Scale(16), top, Scale(196), top + Scale(34));
   }
 
   BuildPages();
@@ -450,12 +498,21 @@ void SettingsDialog::Layout() {
   place(set_color_.m_hWnd, apply, show_edit);
   ::EnableWindow(set_color_.m_hWnd, show_edit);
 
-  RECT ok_rect = {client.right - Scale(26) - Scale(96), Scale(700),
-                  client.right - Scale(26), Scale(732)};
-  RECT cancel_rect = {ok_rect.left - Scale(10) - Scale(96), Scale(700),
-                      ok_rect.left - Scale(10), Scale(732)};
+  RECT ok_rect = {client.right - Scale(26) - Scale(96),
+                  footer_line_y_ + Scale(10), client.right - Scale(26),
+                  footer_line_y_ + Scale(42)};
+  RECT cancel_rect = {ok_rect.left - Scale(10) - Scale(96),
+                      footer_line_y_ + Scale(10), ok_rect.left - Scale(10),
+                      footer_line_y_ + Scale(42)};
   place(GetDlgItem(IDOK), ok_rect, true);
   place(cancel_button_.m_hWnd, cancel_rect, true);
+
+  // 搜索框在标题右侧，随窗口宽度伸缩。
+  RECT search_rc = {Scale(320), Scale(20), client.right - Scale(90), Scale(46)};
+  if (search_rc.right > search_rc.left + Scale(80))
+    place(search_.m_hWnd, search_rc, true);
+  else
+    place(search_.m_hWnd, search_rc, false);
 
   const struct {
     HWND hwnd;
@@ -463,7 +520,8 @@ void SettingsDialog::Layout() {
   } fonts[] = {{color_value_.m_hWnd, font_body_},
                {set_color_.m_hWnd, font_small_},
                {GetDlgItem(IDOK), font_body_},
-               {cancel_button_.m_hWnd, font_body_}};
+               {cancel_button_.m_hWnd, font_body_},
+               {search_.m_hWnd, font_body_}};
   for (const auto& item : fonts) {
     if (item.hwnd && item.font)
       SendMessageW(item.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(item.font),
@@ -476,6 +534,7 @@ void SettingsDialog::Layout() {
   }
   hot_ = -1;
   pressed_ = -1;
+  UpdateHeaderTitle();
 }
 
 void SettingsDialog::UpdatePreviewAnchor() {
@@ -486,8 +545,8 @@ void SettingsDialog::UpdatePreviewAnchor() {
   // 留着一个算偏的锚点就会停在窗口外面。
   const bool out_of_view = preview_rect_.top < content_rect_.top ||
                            preview_rect_.bottom > content_rect_.bottom;
-  if (tab_ != kPageLook || preview_rect_.right <= preview_rect_.left ||
-      out_of_view) {
+  if (search_mode_ || tab_ != kPageLook ||
+      preview_rect_.right <= preview_rect_.left || out_of_view) {
     preview_ui_->Hide();
     return;
   }
@@ -508,14 +567,22 @@ void SettingsDialog::DrawLogo(HDC hdc) {
              logo_rect_.right - logo_rect_.left,
              logo_rect_.bottom - logo_rect_.top, 0, nullptr, DI_NORMAL);
   RECT title = {logo_rect_.right + Scale(10), logo_rect_.top,
-                logo_rect_.right + Scale(220), logo_rect_.bottom};
+                logo_rect_.right + Scale(140), logo_rect_.bottom};
   DrawTextWith(hdc, L"轻韵", title, font_title_, palette_.text,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-  RECT sub = {title.right, logo_rect_.top, title.right + Scale(120),
+  // 副标题显示当前页名，而不是永远写「设置」—— 标题栏与内容对不上是明确
+  // 的毛病：用户在「用户词典」页，抬头还写「设置」。
+  RECT sub = {title.right - Scale(4), logo_rect_.top, title.right + Scale(140),
               logo_rect_.bottom};
-  if (settings_) {
-    DrawTextWith(hdc, L"设置", sub, font_small_, palette_.text_muted,
-                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  const std::wstring page =
+      search_mode_ ? (query_.empty() ? std::wstring() : L"搜索：" + query_)
+                   : (tab_ >= 0 && tab_ < static_cast<int>(tab_labels_.size())
+                          ? tab_labels_[tab_]
+                          : std::wstring());
+  if (!page.empty()) {
+    DrawTextWith(
+        hdc, page, sub, font_small_, palette_.text_muted,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
 }
 
@@ -541,30 +608,46 @@ void SettingsDialog::DrawCloseGlyph(HDC hdc) {
 void SettingsDialog::DrawNav(HDC hdc) {
   for (int i = 0; i < tab_count_; ++i) {
     const RECT& rc = tab_rects_[i];
-    const bool selected = i == tab_;
+    // 搜索态下内容不是任何一页，导航就不该继续高亮某一项。
+    const bool selected = !search_mode_ && i == tab_;
     if (selected) {
       FillRoundRect(hdc, rc, Scale(10), palette_.chip_bg, palette_.chip_bg, 0);
-      RECT dot = {rc.left + Scale(4), rc.top + Scale(14), rc.left + Scale(7),
-                  rc.top + Scale(22)};
+      RECT dot = {rc.left + Scale(4), rc.top + Scale(13), rc.left + Scale(7),
+                  rc.top + Scale(21)};
       HBRUSH brush = CreateSolidBrush(palette_.primary);
       FillRect(hdc, &dot, brush);
       DeleteObject(brush);
+    } else if (!search_mode_ && hot_ == -3 - i) {
+      FillRoundRect(hdc, rc, Scale(10), palette_.hover_fill,
+                    palette_.hover_fill, 0);
     }
     RECT text = {rc.left + Scale(16), rc.top, rc.right - Scale(10), rc.bottom};
     DrawTextWith(hdc, tab_labels_[i], text, font_body_,
-                 selected ? palette_.chip_text : palette_.text_muted,
+                 selected ? palette_.chip_text : palette_.text,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   }
 }
 
 void SettingsDialog::DrawChrome(HDC hdc) {
-  const int width = Scale(900);
+  RECT client = {0, 0, 0, 0};
+  GetClientRect(&client);
   DrawLogo(hdc);
   DrawCloseGlyph(hdc);
-  RECT line = {Scale(20), divider_y_, width - Scale(20), divider_y_ + 1};
+  RECT line = {Scale(16), divider_y_, client.right - Scale(16), divider_y_ + 1};
   HBRUSH brush = CreateSolidBrush(palette_.divider);
   FillRect(hdc, &line, brush);
   DeleteObject(brush);
+}
+
+void SettingsDialog::UpdateHeaderTitle() {
+  std::wstring title = L"轻韵 HRime";
+  if (search_mode_ && !query_.empty())
+    title += L" · 搜索";
+  else if (tab_ >= 0 && tab_ < static_cast<int>(tab_labels_.size()))
+    title += L" · " + tab_labels_[tab_];
+  // 无边框窗口没有系统标题栏，但标题仍要跟着页面走：任务栏、任务管理器、
+  // 辅助工具读到的都是这个名字。
+  SetWindowTextW(m_hWnd, title.c_str());
 }
 
 void SettingsDialog::DrawCard(HDC hdc, const Card& card) {
@@ -855,7 +938,8 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
   DeleteObject(brush);
 
   if (!status_text_.empty()) {
-    RECT status = {Scale(28), Scale(700), Scale(560), Scale(732)};
+    RECT status = {Scale(28), footer_line_y_ + Scale(10), Scale(560),
+                   footer_line_y_ + Scale(42)};
     DrawTextWith(
         hdc, status_text_, status, font_small_,
         status_error_ ? RGB(0xE0, 0x5A, 0x6E) : palette_.text_muted,
@@ -924,6 +1008,11 @@ int SettingsDialog::HitTest(POINT pt) const {
     if (PtInRect(&tab_rects_[i], pt))
       return -3 - i;  // 导航项
   }
+  // 滚动之后行矩形可能跑到内容区外面（甚至压到导航上），点内容区之外
+  // 一律不算命中。
+  if (pt.y < content_rect_.top || pt.y > content_rect_.bottom ||
+      pt.x < content_rect_.left || pt.x > content_rect_.right)
+    return -1;
   for (size_t i = 0; i < row_index_.size(); ++i) {
     const Row* row = row_index_[i];
     if (PtInRect(&row->rc, pt))
@@ -948,6 +1037,39 @@ LRESULT SettingsDialog::OnNcHitTest(UINT,
               static_cast<short>(HIWORD(lParam))};
   POINT client = pt;
   ScreenToClient(&client);
+
+  RECT rc = {0, 0, 0, 0};
+  GetClientRect(&rc);
+  const int grip = Scale(6);
+  const bool left = client.x < grip;
+  const bool right = client.x >= rc.right - grip;
+  const bool top = client.y < grip;
+  const bool bottom = client.y >= rc.bottom - grip;
+  // 无边框窗口的拖拽/缩放全靠这里返回的命中码，系统才会接手边缘的尺寸调整。
+  auto corner = [&](bool a, bool b, LRESULT diag, LRESULT horizontal,
+                    LRESULT vertical) -> LRESULT {
+    if (a && b)
+      return diag;
+    if (a)
+      return horizontal;
+    if (b)
+      return vertical;
+    return 0;
+  };
+  if (left || right || top || bottom) {
+    handled = TRUE;
+    if (const LRESULT hit = corner(left, top, HTTOPLEFT, HTLEFT, HTTOP))
+      return hit;
+    if (const LRESULT hit = corner(right, top, HTTOPRIGHT, HTRIGHT, HTTOP))
+      return hit;
+    if (const LRESULT hit =
+            corner(left, bottom, HTBOTTOMLEFT, HTLEFT, HTBOTTOM))
+      return hit;
+    if (const LRESULT hit =
+            corner(right, bottom, HTBOTTOMRIGHT, HTRIGHT, HTBOTTOM))
+      return hit;
+  }
+
   if (client.y >= 0 && client.y < divider_y_ &&
       !PtInRect(&close_rect_, client)) {
     handled = TRUE;
@@ -1210,6 +1332,18 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   HDC screen = GetDC();
   dpi_ = static_cast<UINT>(GetDeviceCaps(screen, LOGPIXELSY));
   ReleaseDC(screen);
+  // GetDeviceCaps 给的是「系统 DPI」，多屏不同缩放时会算错（窗口按 96 排版，
+  // 系统再整体拉伸 = 字全糊）。优先取这个窗口自己的 DPI。
+  if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    auto get_dpi = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(user32, "GetDpiForWindow"));
+    if (get_dpi) {
+      const UINT window_dpi = get_dpi(m_hWnd);
+      if (window_dpi)
+        dpi_ = window_dpi;
+    }
+  }
   if (dpi_ == 0)
     dpi_ = 96;
 
@@ -1267,8 +1401,6 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
 
   Layout();
   UpdatePreview();
-  SetWindowText(L"轻韵 - 设置");
-  CenterWindow();
   BringWindowToTop();
   loaded_ = true;
   return TRUE;
@@ -1282,6 +1414,70 @@ LRESULT SettingsDialog::OnWindowPosChanged(UINT,
       ::DefWindowProcW(m_hWnd, WM_WINDOWPOSCHANGED, wParam, lParam);
   UpdatePreviewAnchor();
   return result;
+}
+
+LRESULT SettingsDialog::OnSize(UINT, WPARAM wParam, LPARAM, BOOL&) {
+  if (wParam == SIZE_MINIMIZED)
+    return 0;
+  ClipWindowRegion();
+  if (font_body_)
+    Layout();
+  InvalidateRect(nullptr, FALSE);
+  return 0;
+}
+
+LRESULT SettingsDialog::OnGetMinMaxInfo(UINT, WPARAM, LPARAM lParam, BOOL&) {
+  auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+  if (info) {
+    info->ptMinTrackSize.x = Scale(780);
+    info->ptMinTrackSize.y = Scale(520);
+  }
+  return 0;
+}
+
+LRESULT SettingsDialog::OnSettingChange(UINT, WPARAM, LPARAM lParam, BOOL&) {
+  // 只有「跟随系统」才需要响应 Windows 的深浅切换；用户显式选了浅/深就
+  // 不要被系统主题拽走。ImmersiveColorSet 是 Win10 之后的应用主题消息。
+  if (lParam &&
+      lstrcmpiW(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") != 0)
+    return 0;
+  if (color_mode_ == UIStyleSettings::ColorMode::kFollowSystem) {
+    BuildPalette();
+    BuildFonts();
+    Layout();
+    InvalidateRect(nullptr, FALSE);
+  }
+  return 0;
+}
+
+LRESULT SettingsDialog::OnSearchChange(WORD, WORD, HWND, BOOL&) {
+  if (!search_.IsWindow())
+    return 0;
+  const int length = search_.GetWindowTextLength();
+  std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+  if (length > 0)
+    search_.GetWindowText(text.data(), length + 1);
+  text.resize(static_cast<size_t>(length));
+  ApplySearch(text);
+  return 0;
+}
+
+void SettingsDialog::ApplySearch(const std::wstring& text) {
+  query_ = text;
+  // 全角空格也算空：中文输入法很容易打出全角。
+  bool blank = true;
+  for (wchar_t ch : query_) {
+    if (ch != L' ' && ch != L'\u3000' && ch != L'\t') {
+      blank = false;
+      break;
+    }
+  }
+  search_mode_ = !blank;
+  // 结果集每次输入都在变，滚动位置跟着回到顶部，否则会停在半截。
+  scroll_y_ = 0;
+  Layout();
+  InvalidateRect(nullptr, FALSE);
+  UpdatePreviewAnchor();
 }
 
 LRESULT SettingsDialog::OnDpiChanged(UINT,
@@ -1602,6 +1798,16 @@ void SettingsDialog::RunAction(int action) {
       ShellExecuteW(nullptr, L"explore", settings_actions::LogDir().c_str(),
                     nullptr, nullptr, SW_SHOWNORMAL);
       break;
+    case kActOpenProject:
+      ShellExecuteW(nullptr, L"open",
+                    L"https://github.com/PanDaDaTech/Hydrogen-Rime", nullptr,
+                    nullptr, SW_SHOWNORMAL);
+      break;
+    case kActOpenReleases:
+      ShellExecuteW(nullptr, L"open",
+                    L"https://github.com/PanDaDaTech/Hydrogen-Rime/releases",
+                    nullptr, nullptr, SW_SHOWNORMAL);
+      break;
     default:
       break;
   }
@@ -1609,6 +1815,13 @@ void SettingsDialog::RunAction(int action) {
 }
 
 void SettingsDialog::SetTab(int tab) {
+  // 从搜索结果里点某个导航项，先退出搜索态，否则画面还停在结果页。
+  if (search_mode_ || !query_.empty()) {
+    search_mode_ = false;
+    query_.clear();
+    if (search_.IsWindow())
+      ::SetWindowTextW(search_.m_hWnd, L"");
+  }
   if (tab < 0 || tab >= tab_count_ || tab == tab_)
     return;
   tab_ = tab;

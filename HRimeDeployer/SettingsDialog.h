@@ -177,7 +177,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   // 搜索：把前五个设置页的卡片都建一遍，挑出标题/说明里命中关键字的行。
   void BuildSearchPage(std::vector<Card>* cards);
   void BuildPage(int page, std::vector<Card>* cards);
-  void ApplySearch();
+  void ApplySearch(const std::wstring& text);
 
   Row MakeStyleRow(const char* key);
   Row MakeSegment(int id,

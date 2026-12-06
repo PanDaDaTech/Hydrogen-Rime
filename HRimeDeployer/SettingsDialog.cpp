@@ -647,7 +647,7 @@ void SettingsDialog::UpdateHeaderTitle() {
     title += L" · " + tab_labels_[tab_];
   // 无边框窗口没有系统标题栏，但标题仍要跟着页面走：任务栏、任务管理器、
   // 辅助工具读到的都是这个名字。
-  SetWindowTextW(m_hWnd, title.c_str());
+  ::SetWindowTextW(m_hWnd, title.c_str());
 }
 
 void SettingsDialog::DrawCard(HDC hdc, const Card& card) {

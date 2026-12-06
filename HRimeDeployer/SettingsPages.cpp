@@ -409,6 +409,7 @@ void SettingsDialog::BuildLookPage(std::vector<Card>* cards) {
   Card preview;
   preview.title = L"候选窗预览";
   preview.has_host = true;
+  preview.pinned = true;  // 固定在内容区底部，窗口再矮也不会被裁掉
   SetRect(&preview.host, 0, 0, 0, Scale(120));
   cards->push_back(preview);
 }

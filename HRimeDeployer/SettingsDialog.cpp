@@ -390,17 +390,78 @@ void SettingsDialog::Layout() {
 
   HDC hdc = GetDC();
 
-  LONG y = content_rect_.top - scroll_y_;
-  for (auto& card : cards_) {
+  const int gap = Scale(12);
+  auto card_height = [&](const Card& card) {
     LONG height = Scale(44);
     for (const auto& row : card.rows)
       height += row.hint.empty() ? Scale(44) : Scale(58);
     if (card.has_host)
       height += (card.host.bottom - card.host.top) + Scale(12);
-    height += Scale(12);
-    card.rc = {content_rect_.left, y, content_rect_.right, y + height};
-    y += height + Scale(12);
+    return height;
+  };
 
+  // 「候选窗预览」按设计稿的 position:absolute 语义固定在内容区底部，其余卡片
+  // 在它上方滚动。之前它按普通卡片排队，窗口一矮就被裁成半张白板，预览窗口
+  // 又被判成「超出可视区」藏起来，于是整张卡是空的。
+  int pinned = -1;
+  for (size_t i = 0; i < cards_.size(); ++i) {
+    if (cards_[i].pinned) {
+      pinned = static_cast<int>(i);
+      break;
+    }
+  }
+
+  scroll_view_bottom_ = content_rect_.bottom;
+  if (pinned >= 0) {
+    Card& card = cards_[pinned];
+    const LONG chrome = Scale(44) + Scale(12);  // 标题条 + 底部留白
+    LONG others = 0;
+    for (size_t i = 0; i < cards_.size(); ++i) {
+      if (static_cast<int>(i) != pinned)
+        others += card_height(cards_[i]) + gap;
+    }
+    LONG room =
+        (content_rect_.bottom - content_rect_.top) - others - chrome - gap;
+    room = (std::max)(room, static_cast<LONG>(Scale(64)));
+    room = (std::min)(room, static_cast<LONG>(Scale(140)));
+    SetRect(&card.host, 0, 0, 0, room);
+    scroll_view_bottom_ = content_rect_.bottom - (chrome + room) - gap;
+    if (scroll_view_bottom_ < content_rect_.top + Scale(40))
+      scroll_view_bottom_ = content_rect_.top + Scale(40);
+  }
+
+  // 先定可滚总高、夹住 scroll_y_，再摆卡片：否则缩窗口那一帧会拿旧偏移画，
+  // 卡片位置和滚动条对不上。
+  LONG scroll_total = 0;
+  for (size_t i = 0; i < cards_.size(); ++i) {
+    if (static_cast<int>(i) != pinned)
+      scroll_total += card_height(cards_[i]) + gap;
+  }
+  const LONG view_height = scroll_view_bottom_ - content_rect_.top;
+  scroll_max_ = static_cast<int>((std::max)(
+      0L, (content_rect_.top + scroll_total - gap) - scroll_view_bottom_));
+  if (scroll_y_ > scroll_max_)
+    scroll_y_ = scroll_max_;
+  if (scroll_y_ < 0)
+    scroll_y_ = 0;
+
+  LONG y = content_rect_.top - scroll_y_;
+  for (size_t i = 0; i < cards_.size(); ++i) {
+    if (static_cast<int>(i) == pinned)
+      continue;
+    Card& card = cards_[i];
+    const LONG height = card_height(card);
+    card.rc = {content_rect_.left, y, content_rect_.right, y + height};
+    y += height + gap;
+  }
+  if (pinned >= 0) {
+    Card& card = cards_[pinned];
+    const LONG height = card_height(card);
+    card.rc = {content_rect_.left, scroll_view_bottom_ + gap,
+               content_rect_.right, scroll_view_bottom_ + gap + height};
+  }
+
+  for (auto& card : cards_) {
     // 行内控件的位置
     LONG row_top = card.rc.top + Scale(40);
     for (auto& row : card.rows) {
@@ -460,12 +521,22 @@ void SettingsDialog::Layout() {
     }
   }
 
-  scroll_max_ = std::max<int>(
-      0, static_cast<int>((y - Scale(12)) - content_rect_.bottom));
-  if (scroll_y_ > scroll_max_)
-    scroll_y_ = scroll_max_;
-  if (scroll_y_ < 0)
-    scroll_y_ = 0;
+  // 滚动条：贴在内容区右侧的留白里，只有内容溢出时才出现。
+  SetRect(&scroll_track_, 0, 0, 0, 0);
+  SetRect(&scroll_thumb_, 0, 0, 0, 0);
+  if (scroll_max_ > 0 && view_height > Scale(60)) {
+    scroll_track_ = {client.right - Scale(14), content_rect_.top,
+                     client.right - Scale(8), scroll_view_bottom_};
+    const LONG track = scroll_track_.bottom - scroll_track_.top;
+    LONG thumb = track * view_height / (view_height + scroll_max_);
+    thumb = (std::max)(thumb, static_cast<LONG>(Scale(32)));
+    if (thumb > track)
+      thumb = track;
+    const LONG travel = track - thumb;
+    const LONG pos = scroll_max_ ? scroll_y_ * travel / scroll_max_ : 0;
+    scroll_thumb_ = {scroll_track_.left, scroll_track_.top + pos,
+                     scroll_track_.right, scroll_track_.top + pos + thumb};
+  }
 
   ReleaseDC(hdc);
 
@@ -573,24 +644,19 @@ void SettingsDialog::DrawLogo(HDC hdc) {
   DrawIconEx(hdc, logo_rect_.left, logo_rect_.top, logo_,
              logo_rect_.right - logo_rect_.left,
              logo_rect_.bottom - logo_rect_.top, 0, nullptr, DI_NORMAL);
-  RECT title = {logo_rect_.right + Scale(10), logo_rect_.top,
-                logo_rect_.right + Scale(140), logo_rect_.bottom};
-  DrawTextWith(hdc, L"轻韵", title, font_title_, palette_.text,
-               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-  // 副标题显示当前页名，而不是永远写「设置」—— 标题栏与内容对不上是明确
-  // 的毛病：用户在「用户词典」页，抬头还写「设置」。
-  RECT sub = {title.right - Scale(4), logo_rect_.top, title.right + Scale(140),
-              logo_rect_.bottom};
+  // 设计稿左上角是「轻韵 · 设置」一行灰字。之前是 20px 黑字「轻韵」加一行
+  // 13px 的页名，两种字号挤在一起，看着像没画完的面包屑。
   const std::wstring page =
       search_mode_ ? (query_.empty() ? std::wstring() : L"搜索：" + query_)
                    : (tab_ >= 0 && tab_ < static_cast<int>(tab_labels_.size())
                           ? tab_labels_[tab_]
                           : std::wstring());
-  if (!page.empty()) {
-    DrawTextWith(
-        hdc, page, sub, font_small_, palette_.text_muted,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-  }
+  const std::wstring label = L"轻韵 · " + (page.empty() ? L"设置" : page);
+  RECT title = {logo_rect_.right + Scale(12), logo_rect_.top,
+                logo_rect_.right + Scale(230), logo_rect_.bottom};
+  DrawTextWith(
+      hdc, label, title, font_small_, palette_.text_muted,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 void SettingsDialog::DrawCloseGlyph(HDC hdc) {
@@ -790,6 +856,26 @@ void SettingsDialog::DrawCard(HDC hdc, const Card& card) {
                 card.rc.right - Scale(16), card.rc.top + Scale(36)};
   DrawTextWith(hdc, card.title, title, font_section_, palette_.text,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+// 细滚动条：只在内容比可视区高的时候出现，没有它用户根本不知道下面还有东西。
+void SettingsDialog::DrawScrollbar(HDC hdc) {
+  if (scroll_thumb_.bottom <= scroll_thumb_.top)
+    return;
+  const int radius = Scale(3);
+  HBRUSH track = CreateSolidBrush(palette_.field);
+  HGDIOBJ old_brush = SelectObject(hdc, track);
+  HGDIOBJ old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+  RoundRect(hdc, scroll_track_.left, scroll_track_.top, scroll_track_.right,
+            scroll_track_.bottom, radius * 2, radius * 2);
+  SelectObject(hdc, old_brush);
+  DeleteObject(track);
+  const COLORREF thumb_color =
+      scroll_hot_ || scroll_drag_
+          ? palette_.primary
+          : Mix(palette_.divider, palette_.text_muted, 40);
+  FillRoundRect(hdc, scroll_thumb_, radius, thumb_color, thumb_color, 0);
+  SelectObject(hdc, old_pen);
 }
 
 void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
@@ -1035,12 +1121,8 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
   DrawHeading(hdc);
 
   // 内容区裁剪：滚动时卡片不能画到导航和页脚上。
-  int saved = SaveDC(hdc);
-  IntersectClipRect(hdc, content_rect_.left - Scale(8), content_rect_.top - 4,
-                    content_rect_.right + Scale(8), content_rect_.bottom + 4);
-
   preview_rect_ = {0, 0, 0, 0};
-  for (const auto& card : cards_) {
+  auto paint_card = [&](const Card& card) {
     DrawCard(hdc, card);
     for (const auto& row : card.rows) {
       // 卡片本身在裁剪区内，但字体页有几十行、每行都要建一个字体，
@@ -1051,15 +1133,34 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
       DrawRow(hdc, row);
     }
     if (card.has_host) {
-      if (card.title == L"候选窗预览") {
+      if (card.pinned)
         preview_rect_ = card.host;
-      } else {
+      else
         FillRoundRect(hdc, card.host, Scale(8), palette_.field, palette_.border,
                       1);
-      }
     }
+  };
+
+  int saved = SaveDC(hdc);
+  IntersectClipRect(hdc, content_rect_.left - Scale(8), content_rect_.top - 4,
+                    content_rect_.right + Scale(8), scroll_view_bottom_ + 4);
+  for (const auto& card : cards_) {
+    if (!card.pinned)
+      paint_card(card);
   }
   RestoreDC(hdc, saved);
+
+  // 固定尾卡单独裁一次：它在滚动区下方，别被滚动区的裁剪带掉。
+  saved = SaveDC(hdc);
+  IntersectClipRect(hdc, content_rect_.left - Scale(8), scroll_view_bottom_,
+                    content_rect_.right + Scale(8), content_rect_.bottom + 4);
+  for (const auto& card : cards_) {
+    if (card.pinned)
+      paint_card(card);
+  }
+  RestoreDC(hdc, saved);
+
+  DrawScrollbar(hdc);
 
   RECT line = {Scale(20), footer_line_y_, client.right - Scale(20),
                footer_line_y_ + 1};
@@ -1136,6 +1237,11 @@ int SettingsDialog::HitTest(POINT pt) const {
     if (PtInRect(&tab_rects_[i], pt))
       return -3 - i;  // 导航项
   }
+  // 滚动条在内容区右侧的留白里，得在内容区范围判断之前命中。
+  if (PtInRect(&scroll_thumb_, pt))
+    return kHitScrollThumb;
+  if (PtInRect(&scroll_track_, pt))
+    return kHitScrollTrack;
   // 滚动之后行矩形可能跑到内容区外面（甚至压到导航上），点内容区之外
   // 一律不算命中。
   if (pt.y < content_rect_.top || pt.y > content_rect_.bottom ||
@@ -1229,6 +1335,18 @@ LRESULT SettingsDialog::OnMouseMove(UINT, WPARAM wParam, LPARAM lParam, BOOL&) {
   POINT pt = {static_cast<short>(LOWORD(lParam)),
               static_cast<short>(HIWORD(lParam))};
 
+  if (scroll_drag_) {
+    const LONG track = scroll_track_.bottom - scroll_track_.top;
+    const LONG thumb = scroll_thumb_.bottom - scroll_thumb_.top;
+    const LONG travel = track - thumb;
+    if (travel > 0 && scroll_max_ > 0) {
+      const LONG delta = pt.y - drag_origin_.y;
+      ScrollTo(
+          static_cast<int>(drag_scroll_origin_ + delta * scroll_max_ / travel));
+    }
+    return 0;
+  }
+
   if (pressed_ >= 0 && pressed_ < static_cast<int>(row_index_.size())) {
     Row* row = row_index_[pressed_];
     if (row && row->kind == Row::Kind::kSlider) {
@@ -1250,6 +1368,11 @@ LRESULT SettingsDialog::OnMouseMove(UINT, WPARAM wParam, LPARAM lParam, BOOL&) {
   }
 
   const int hot = HitTest(pt);
+  const bool scroll_hot = hot == kHitScrollThumb || hot == kHitScrollTrack;
+  if (scroll_hot != scroll_hot_) {
+    scroll_hot_ = scroll_hot;
+    InvalidateRect(&scroll_track_, FALSE);
+  }
   if (hot != hot_) {
     const int previous = hot_;
     hot_ = hot;
@@ -1272,6 +1395,10 @@ LRESULT SettingsDialog::OnMouseMove(UINT, WPARAM wParam, LPARAM lParam, BOOL&) {
 
 LRESULT SettingsDialog::OnMouseLeave(UINT, WPARAM, LPARAM, BOOL&) {
   tracking_leave_ = false;
+  if (scroll_hot_) {
+    scroll_hot_ = false;
+    InvalidateRect(&scroll_track_, FALSE);
+  }
   if (hot_ != -1) {
     const int previous = hot_;
     hot_ = -1;
@@ -1315,6 +1442,21 @@ LRESULT SettingsDialog::OnLButtonDown(UINT,
   pressed_ = hot;
   ::SetCapture(m_hWnd);
   handled = TRUE;
+  if (hot == kHitScrollThumb) {
+    scroll_drag_ = true;
+    drag_origin_ = pt;
+    drag_scroll_origin_ = scroll_y_;
+  } else if (hot == kHitScrollTrack) {
+    // 点轨道：把滑块中心拽到点击处，相当于跳转。
+    const LONG track = scroll_track_.bottom - scroll_track_.top;
+    const LONG thumb = scroll_thumb_.bottom - scroll_thumb_.top;
+    const LONG travel = track - thumb;
+    if (travel > 0 && scroll_max_ > 0) {
+      LONG pos = pt.y - scroll_track_.top - thumb / 2;
+      pos = (std::max)(0L, (std::min)(pos, travel));
+      ScrollTo(static_cast<int>(pos * scroll_max_ / travel));
+    }
+  }
   return 0;
 }
 
@@ -1322,6 +1464,15 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
                                     WPARAM,
                                     LPARAM lParam,
                                     BOOL& handled) {
+  // 拖滑块：Layout 每次滚动都会把 pressed_ 清掉，所以松手得先认这个状态。
+  if (scroll_drag_) {
+    scroll_drag_ = false;
+    pressed_ = -1;
+    ::ReleaseCapture();
+    InvalidateRect(&scroll_track_, FALSE);
+    handled = TRUE;
+    return 0;
+  }
   if (pressed_ == -1) {
     handled = FALSE;
     return 0;
@@ -1335,6 +1486,10 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
   if (HitTest(pt) != pressed)
     return 0;
 
+  if (pressed == kHitScrollTrack) {
+    scroll_drag_ = false;
+    return 0;
+  }
   if (pressed == -2) {
     PostMessage(WM_CLOSE);
     return 0;

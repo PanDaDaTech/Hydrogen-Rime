@@ -47,6 +47,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     std::vector<Row> rows;
     RECT host = {0, 0, 0, 0};  // 卡片内留给列表/预览的区域
     bool has_host = false;
+    bool pinned = false;  // 固定在内容区底部，不跟着滚动
   };
 
   enum RowId {
@@ -66,6 +67,9 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   // 搜索框不在对话框模板里，用自己申请的控件 id。
   enum { kSearchEditId = 0x7401 };
+
+  // 命中码：-2 关闭、-3-i 导航、-1 无，滚动条占两个更靠前的值。
+  enum { kHitScrollThumb = -97, kHitScrollTrack = -98 };
 
   // 页面下标：代码里到处用 magic number 容易错位，统一走这套常量。
   enum PageId {
@@ -222,6 +226,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void DrawNavGlyphWrapper(HDC hdc, RECT box, int index, COLORREF color);
   void DrawHeading(HDC hdc);
   void DrawCard(HDC hdc, const Card& card);
+  void DrawScrollbar(HDC hdc);
   void DrawRow(HDC hdc, const Row& row);
   void DrawButton(const DRAWITEMSTRUCT& dis);
   void DrawCloseGlyph(HDC hdc);
@@ -254,7 +259,12 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   int tab_ = 0;
   int tab_count_ = 0;
   int scroll_y_ = 0;
-  int scroll_max_ = 0;
+  int scroll_max_ = 0;  // 可滚动内容比可视区高出来的部分
+  LONG scroll_view_bottom_ = 0;  // 滚动区下沿（固定尾卡上方）
+  RECT scroll_track_ = {0, 0, 0, 0};
+  RECT scroll_thumb_ = {0, 0, 0, 0};
+  bool scroll_hot_ = false;
+  bool scroll_drag_ = false;
   // 搜索：query_ 非空时页面内容改由 BuildSearchPage 生成，导航高亮收起。
   std::wstring query_;
   bool search_mode_ = false;
@@ -312,7 +322,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   int hot_ = -1;  // 当前悬停：RowId 或 kRowActionBase+n
   int pressed_ = -1;
-  bool scrolling_ = false;
   int drag_scroll_origin_ = 0;
   POINT drag_origin_ = {0, 0};
   bool tracking_leave_ = false;

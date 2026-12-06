@@ -12,7 +12,7 @@ target("WeaselDeployer")
   -- 「重新部署」、开始菜单快捷方式都先弹一个 cmd 黑框。改成 GUI 子系统并
   -- 保留 mainCRTStartup 入口：代码里的 wmain 照旧，只是不再创建控制台。
   add_ldflags("/DEBUG /OPT:ICF /LARGEADDRESSAWARE /ERRORREPORT:QUEUE",
-              "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+              "/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup")
   before_build(function(target)
     local target_dir = path.join(target:targetdir(), target:name())
     if not os.exists(target_dir) then

@@ -191,7 +191,9 @@ if not defined HRIME_X64_ONLY (
 )
 if defined HRIME_X64_ONLY if %build_installer% == 1 (
   xmake f -a x86 -m %build_config% %build_sdk_option%
-  xmake WeaselSetup
+  rem xmake 的第一个位置参数是 task，直接写目标名会被当成 task 报
+  rem "invalid task: WeaselSetup"。
+  xmake build WeaselSetup
   if errorlevel 1 goto error
 )
 

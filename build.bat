@@ -235,7 +235,9 @@ rem 只依赖 kernel32，单独编十几秒，够 installer 打包用了。
 if defined HRIME_X64_ONLY if %build_installer% == 1 (
   rem 单独编工程时没有 SolutionDir，而 vcxproj 用 $(SolutionDir)output\ 作
   rem 输出目录，不传就会落到 HRimeSetup\output\ 里去。
-  msbuild.exe HRimeSetup\HRimeSetup.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ /fl1 %build_sdk_option%
+  rem TargetName 不传的话 MSBuild 认为产物叫 HRimeSetup.exe（工程名），
+  rem 与实际 Link.OutputFile 的 WeaselSetup.exe 不一致，会报 MSB8012。
+  msbuild.exe HRimeSetup\HRimeSetup.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ /p:TargetName=WeaselSetup /fl1 %build_sdk_option%
   if errorlevel 1 goto error
 )
 

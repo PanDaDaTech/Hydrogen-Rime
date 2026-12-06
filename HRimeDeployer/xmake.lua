@@ -2,7 +2,10 @@ target("WeaselDeployer")
   set_kind("binary")
   add_files("./*.cpp")
   add_rules("add_rcfiles", "use_hrimeconstants", "subcmd")
-  add_links("imm32", "kernel32", "rime", "d2d1", "dwrite", "Shcore")
+  -- comdlg32：设置页的文件对话框（备份/恢复/导入导出）用的是 GetOpenFileNameW
+  -- 与 GetSaveFileNameW，msbuild 工程走默认库清单所以不写也能过，xmake 这边
+  -- 必须显式链，否则 LNK2001。
+  add_links("imm32", "kernel32", "rime", "d2d1", "dwrite", "Shcore", "comdlg32")
   add_deps("WeaselIPC", "RimeWithWeasel", "WeaselUI")
   add_files("$(projectdir)/PerMonitorHighDPIAware.manifest")
   add_ldflags("/DEBUG /OPT:ICF /LARGEADDRESSAWARE /ERRORREPORT:QUEUE")

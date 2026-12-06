@@ -105,6 +105,14 @@ BOOL CALLBACK HideStaticProc(HWND hwnd, LPARAM) {
   return TRUE;
 }
 
+// 与旧设置页同一套字号/字体，避免两个窗口的字重看起来不一样。
+HFONT CreateUiFont(int pixel_height) {
+  return CreateFontW(-pixel_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                     L"Microsoft YaHei UI");
+}
+
 constexpr UINT_PTR kStatusTimer = 0x51;
 constexpr UINT_PTR kSavedTimer = 0x52;
 
@@ -807,7 +815,7 @@ LRESULT SettingsDialog::OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&) {
   return 1;
 }
 
-LRESULT SettingsDialog::OnDrawItem(UINT, WPARAM wParam, LPARAM, BOOL&) {
+LRESULT SettingsDialog::OnDrawItem(UINT, WPARAM wParam, LPARAM lParam, BOOL&) {
   const DRAWITEMSTRUCT* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
   if (!dis)
     return 0;

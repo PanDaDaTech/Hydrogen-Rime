@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "SettingsDialog.h"
 #include "SettingsActions.h"
+#include <HRimeUtility.h>
 #include <algorithm>
 #include <cstring>
 

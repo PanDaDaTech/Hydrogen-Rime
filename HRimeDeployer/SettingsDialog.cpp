@@ -1,7 +1,6 @@
 #include "stdafx.h"
 #include "SettingsDialog.h"
 #include "SettingsActions.h"
-#include "FontSettingDialog.h"
 #include "UIStyleSettings.h"
 #include <HRimeStyleColor.h>
 #include <HRimeUtility.h>
@@ -91,6 +90,19 @@ int TextWidth(HDC hdc, HFONT font, const std::wstring& text) {
   return size.cx;
 }
 
+// 字体配置串的首选字族：逗号之后是补充字体与字符范围，比较时要先截掉。
+std::wstring PrimaryFamily(const std::wstring& face) {
+  const size_t comma = face.find(L',');
+  std::wstring head =
+      comma == std::wstring::npos ? face : face.substr(0, comma);
+  const size_t colon = head.find(L':');
+  if (colon != std::wstring::npos)
+    head = head.substr(0, colon);
+  while (!head.empty() && (head.back() == L' ' || head.back() == L'\t'))
+    head.pop_back();
+  return head;
+}
+
 COLORREF ContrastOn(COLORREF fill) {
   const int luma =
       (GetRValue(fill) * 299 + GetGValue(fill) * 587 + GetBValue(fill) * 114) /
@@ -120,9 +132,9 @@ constexpr UINT_PTR kSavedTimer = 0x52;
 
 SettingsDialog::SettingsDialog(UIStyleSettings* settings)
     : settings_(settings) {
-  // 七页：原来分散在托盘菜单与两个对话框里的东西，全在这里。
-  tab_labels_ = {L"外观",     L"输入",     L"候选窗",  L"更多选项",
-                 L"配色微调", L"用户词典", L"算法服务"};
+  // 八页：原来分散在托盘菜单与三个对话框里的东西，全在这里。
+  tab_labels_ = {L"外观",     L"字体",     L"输入",     L"候选窗",
+                 L"更多选项", L"配色微调", L"用户词典", L"算法服务"};
 }
 
 SettingsDialog::~SettingsDialog() {
@@ -401,7 +413,7 @@ void SettingsDialog::Layout() {
   // 配色页的输入框与「应用」按钮挂在「颜色项」卡片底部。
   RECT well = {0, 0, 0, 0};
   RECT apply = {0, 0, 0, 0};
-  if (tab_ == 4 && !cards_.empty()) {
+  if (tab_ == kPageColor && !cards_.empty()) {
     const Card& card = cards_.back();
     if (card.has_host) {
       well = card.host;
@@ -474,7 +486,8 @@ void SettingsDialog::UpdatePreviewAnchor() {
   // 留着一个算偏的锚点就会停在窗口外面。
   const bool out_of_view = preview_rect_.top < content_rect_.top ||
                            preview_rect_.bottom > content_rect_.bottom;
-  if (tab_ != 0 || preview_rect_.right <= preview_rect_.left || out_of_view) {
+  if (tab_ != kPageLook || preview_rect_.right <= preview_rect_.left ||
+      out_of_view) {
     preview_ui_->Hide();
     return;
   }
@@ -590,7 +603,7 @@ void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
   }
 
   // 颜色项：键名 + 色块 + 十六进制值，点哪一行就编辑哪一行。
-  if (row.special >= kRowColorItem) {
+  if (row.special >= kRowColorItem && row.special < kRowFontFamily) {
     const int color_index = row.special - kRowColorItem;
     const bool selected = color_index == selected_color_;
     RECT pill = row.rc;
@@ -621,6 +634,39 @@ void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
                   row.rc.right - Scale(10), row.rc.bottom};
     DrawTextWith(hdc, row.value_text, value, font_small_, palette_.text_muted,
                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    return;
+  }
+
+  // 字体族：每个名字用自己那套字形画出来，看名字就等于看效果。
+  if (row.special >= kRowFontFamily) {
+    const int family_index = row.special - kRowFontFamily;
+    const bool selected =
+        family_index >= 0 &&
+        family_index < static_cast<int>(font_families_.size()) &&
+        font_families_[family_index] ==
+            PrimaryFamily(CurrentFontFace(font_target_));
+    RECT pill = row.rc;
+    InflateRect(&pill, Scale(4), -Scale(4));
+    if (selected)
+      FillRoundRect(hdc, pill, Scale(8), palette_.chip_bg, palette_.primary, 1);
+    else if (hot)
+      FillRoundRect(hdc, pill, Scale(8), palette_.hover_fill,
+                    palette_.hover_fill, 0);
+    RECT text = {row.rc.left + Scale(10), row.rc.top, row.rc.right - Scale(10),
+                 row.rc.bottom};
+    // 只做一行预览字体，画完即删：字族名用自己渲染才有意义。
+    LOGFONTW lf = {0};
+    lf.lfHeight = -Scale(13);
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy_s(lf.lfFaceName, LF_FACESIZE, row.label.c_str(), _TRUNCATE);
+    HFONT preview = CreateFontIndirectW(&lf);
+    DrawTextWith(
+        hdc, row.label, text, preview ? preview : font_body_,
+        selected ? palette_.chip_text : palette_.text,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (preview)
+      DeleteObject(preview);
     return;
   }
 
@@ -812,7 +858,7 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
 
   EndPaint(&ps);
 
-  if (tab_ == 0)
+  if (tab_ == kPageLook)
     UpdatePreviewAnchor();
   return 0;
 }
@@ -1060,6 +1106,18 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
     return 0;
   }
 
+  if (row->special >= kRowFontFamily) {
+    const int family_index = row->special - kRowFontFamily;
+    if (family_index >= 0 &&
+        family_index < static_cast<int>(font_families_.size())) {
+      SetCurrentFontFace(font_target_, font_families_[family_index]);
+      Layout();
+      InvalidateRect(nullptr, FALSE);
+      UpdatePreview();
+    }
+    return 0;
+  }
+
   if (row->kind == Row::Kind::kLink) {
     RunAction(row->action);
     return 0;
@@ -1181,6 +1239,9 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   schema_mode_ = settings_->GetSchemaMode();
   word_assoc_ = settings_->GetWordAssoc();
   font_point_ = settings_->font_point;
+  font_points_[0] = settings_->font_point;
+  font_points_[1] = settings_->label_font_point;
+  font_points_[2] = settings_->comment_font_point;
   // 先记下打开时的配色，之后三态切换与颜色编辑都拿它做对比。
   original_color_scheme_ = settings_->GetActiveColorScheme();
   settings_->SelectColorScheme(color_mode_ == UIStyleSettings::ColorMode::kDark
@@ -1421,26 +1482,10 @@ void SettingsDialog::ReloadDicts() {
 
 void SettingsDialog::RunAction(int action) {
   switch (action) {
-    case kActChangeFont: {
-      FontSettingDialog dialog(settings_, m_hWnd);
-      if (dialog.ShowDialog() == IDOK) {
-        settings_->SetFontFace("style/font_face", wtou8(dialog.m_font_face));
-        settings_->SetFontFace("style/label_font_face",
-                               wtou8(dialog.m_label_font_face));
-        settings_->SetFontFace("style/comment_font_face",
-                               wtou8(dialog.m_comment_font_face));
-        settings_->SetFontPoint("style/font_point", dialog.m_font_point);
-        settings_->SetFontPoint("style/label_font_point",
-                                dialog.m_label_font_point);
-        settings_->SetFontPoint("style/comment_font_point",
-                                dialog.m_comment_font_point);
-        font_point_ = dialog.m_font_point;
-        Layout();
-        UpdatePreview();
-        InvalidateRect(nullptr, FALSE);
-      }
+    case kActChangeFont:
+      // 「字体」页就在导航里，直接跳过去，不再弹那个 MFC 对话框。
+      SetTab(kPageFont);
       break;
-    }
     case kActDictBackup: {
       if (selected_dict_ < 0 ||
           selected_dict_ >= static_cast<int>(dicts_.size())) {
@@ -1554,10 +1599,12 @@ void SettingsDialog::SetTab(int tab) {
     return;
   tab_ = tab;
   scroll_y_ = 0;
-  if (tab_ == 4)
+  if (tab_ == kPageColor)
     PopulateColorSettings();
-  if (tab_ == 5)
+  if (tab_ == kPageDict)
     ReloadDicts();
+  if (tab_ == kPageFont)
+    ReloadFontFamilies();
   Layout();
   InvalidateRect(nullptr, FALSE);
   UpdatePreviewAnchor();

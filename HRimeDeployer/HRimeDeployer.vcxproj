@@ -188,22 +188,18 @@
   <ItemGroup>
     <ClInclude Include="Configurator.h" />
     <ClInclude Include="DictManagementDialog.h" />
-    <ClInclude Include="FontSettingDialog.h" />
     <ClInclude Include="SettingsActions.h" />
     <ClInclude Include="SettingsDialog.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="stdafx.h" />
-    <ClInclude Include="SwitcherSettingsDialog.h" />
     <ClInclude Include="targetver.h" />
     <ClInclude Include="UIStyleSettings.h" />
-    <ClInclude Include="UIStyleSettingsDialog.h" />
     <ClInclude Include="HRimeDeployer.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\RimeWithHRime\HRimeUtility.cpp" />
     <ClCompile Include="Configurator.cpp" />
     <ClCompile Include="DictManagementDialog.cpp" />
-    <ClCompile Include="FontSettingDialog.cpp" />
     <ClCompile Include="SettingsActions.cpp" />
     <ClCompile Include="SettingsDialog.cpp" />
     <ClCompile Include="SettingsPages.cpp" />
@@ -213,9 +209,7 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="SwitcherSettingsDialog.cpp" />
     <ClCompile Include="UIStyleSettings.cpp" />
-    <ClCompile Include="UIStyleSettingsDialog.cpp" />
     <ClCompile Include="HRimeDeployer.cpp" />
   </ItemGroup>
   <ItemGroup>

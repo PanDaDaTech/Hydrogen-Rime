@@ -66,8 +66,24 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kRowFontFace = 4,
     kRowFontPoint = 5,
     kRowDictTitle = 6,
-    kRowDictBase = 100,   // + 下标
-    kRowColorItem = 200,  // + 下标
+    kRowFontTarget = 7,
+    kRowFontPoint = 8,
+    kRowFontReset = 9,
+    kRowDictBase = 100,    // + 下标
+    kRowColorItem = 200,   // + 下标
+    kRowFontFamily = 400,  // + 下标
+  };
+
+  // 页面下标：代码里到处用 magic number 容易错位，统一走这套常量。
+  enum PageId {
+    kPageLook = 0,
+    kPageFont = 1,
+    kPageInput = 2,
+    kPageCand = 3,
+    kPageMore = 4,
+    kPageColor = 5,
+    kPageDict = 6,
+    kPageService = 7,
   };
 
   enum ActionId {
@@ -135,6 +151,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   // ---- 页面 -------------------------------------------------------------
   void BuildPages();
   void BuildLookPage(std::vector<Card>* cards);
+  void BuildFontPage(std::vector<Card>* cards);
   void BuildInputPage(std::vector<Card>* cards);
   void BuildCandidatePage(std::vector<Card>* cards);
   void BuildAdvancedPage(std::vector<Card>* cards);
@@ -159,6 +176,9 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   // ---- 字典 / 同步 / 服务 -----------------------------------------------
   void ReloadDicts();
+  void ReloadFontFamilies();
+  std::wstring CurrentFontFace(int target) const;
+  bool SetCurrentFontFace(int target, const std::wstring& face);
   void RunAction(int action);
   bool PickOpenFile(std::wstring* path, const wchar_t* title) const;
   bool PickSaveFile(std::wstring* path,
@@ -227,6 +247,11 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   std::vector<std::wstring> dicts_;
   int selected_dict_ = -1;
+  // 字体页：三组（正文 / 标签 / 注释）共用同一张字体族列表，
+  // 顶部的分段决定「选中的字体改哪一组」。
+  std::vector<std::wstring> font_families_;
+  int font_target_ = 0;
+  int font_points_[3] = {12, 12, 12};
   std::wstring status_text_;
   bool status_error_ = false;
   UINT_PTR status_timer_ = 0;

@@ -47,6 +47,41 @@ int PageForKey(const char* key) {
   return 3;
 }
 
+const char* kFontFaceKeys[3] = {"style/font_face", "style/label_font_face",
+                                "style/comment_font_face"};
+const char* kFontPointKeys[3] = {"style/font_point", "style/label_font_point",
+                                 "style/comment_font_point"};
+const wchar_t* kFontTargets[3] = {L"正文", L"标签", L"注释"};
+
+std::wstring PrimaryFamily(const std::wstring& face) {
+  const size_t comma = face.find(L',');
+  std::wstring head =
+      comma == std::wstring::npos ? face : face.substr(0, comma);
+  // 首段可能带 ":style:weight" 后缀（如 "Segoe UI:bold"），去掉再比对。
+  const size_t colon = head.find(L':');
+  if (colon != std::wstring::npos)
+    head = head.substr(0, colon);
+  while (!head.empty() && (head.back() == L' ' || head.back() == L'\t'))
+    head.pop_back();
+  return head;
+}
+
+int CALLBACK CollectFontFamily(const LOGFONTW* lf,
+                               const TEXTMETRICW*,
+                               DWORD,
+                               LPARAM lparam) {
+  auto* list = reinterpret_cast<std::vector<std::wstring>*>(lparam);
+  if (!lf || lf->lfFaceName[0] == L'@')
+    return 1;  // "@" 开头是竖排变体，不列
+  const std::wstring name(lf->lfFaceName);
+  for (const auto& item : *list) {
+    if (item == name)
+      return 1;
+  }
+  list->push_back(name);
+  return 1;
+}
+
 // 滑杆的取值范围。rime 里这些键没有上下限，界面只能给一个够用的区间，
 // 超出区间的存量值在读取时会被夹到边界，写盘时再回到用户拖到的位置。
 void RangeForKey(const char* key, int* min_value, int* max_value) {
@@ -250,9 +285,25 @@ bool SettingsDialog::ApplyRow(Row* row) {
     case kRowWordAssoc:
       word_assoc_ = row->value != 0;
       return true;
-    case kRowFontPoint:
-      font_point_ = row->value;
-      return settings_->SetFontPoint("style/font_point", row->value);
+    case kRowFontTarget:
+      font_target_ = row->value;
+      return true;
+    case kRowFontPoint: {
+      font_points_[font_target_] = row->value;
+      if (font_target_ == 0)
+        font_point_ = row->value;
+      return settings_->SetFontPoint(kFontPointKeys[font_target_], row->value);
+    }
+    case kRowFontReset: {
+      const std::wstring defaults[3] = {L"Microsoft YaHei", L"Microsoft YaHei",
+                                        L"Microsoft YaHei"};
+      const bool ok = SetCurrentFontFace(font_target_, defaults[font_target_]);
+      font_points_[font_target_] = 12;
+      settings_->SetFontPoint(kFontPointKeys[font_target_], 12);
+      if (font_target_ == 0)
+        font_point_ = 12;
+      return ok;
+    }
     default:
       break;
   }
@@ -332,18 +383,10 @@ void SettingsDialog::BuildLookPage(std::vector<Card>* cards) {
 
   Card look;
   look.title = L"候选窗";
-  Row font = MakeLink(
-      kActChangeFont, L"字体", L"更换…",
-      (settings_->font_face + L" · " + std::to_wstring(font_point_) + L" pt")
-          .c_str());
-  font.special = kRowFontFace;
-  look.rows.push_back(font);
-
-  Row size = MakeSlider(kRowFontPoint, L"字号", 8, 32, font_point_);
-  look.rows.push_back(size);
-
   look.rows.push_back(MakeStyleRow("style/layout/corner_radius"));
   look.rows.push_back(MakeStyleRow("style/layout/shadow_radius"));
+  look.rows.push_back(MakeLink(kActChangeFont, L"字体与字号", L"去设置",
+                               L"正文 / 标签 / 注释三组都在「字体」页里改"));
   cards->push_back(look);
 
   Card preview;
@@ -541,4 +584,104 @@ void SettingsDialog::BuildServicePage(std::vector<Card>* cards) {
   folders.rows.push_back(
       MakeLink(kActOpenLog, L"日志文件夹", L"打开", L"出问题时看这里"));
   cards->push_back(folders);
+}
+
+// ---------------------------------------------------------------------------
+// 字体页
+//
+// 原来这一整页是一个独立的 MFC 对话框（FontSettingDialog）：三个下拉框选
+// 字体、三个下拉框选字号，再加一个 D2D 预览。它跟设置页长得完全是两套东西，
+// 所以收进来：上面选「改哪一组」，下面是一张字体族列表，每行用该字体自己
+// 渲染，看名字就等于看效果。
+// ---------------------------------------------------------------------------
+
+std::wstring SettingsDialog::CurrentFontFace(int target) const {
+  if (!settings_ || target < 0 || target > 2)
+    return std::wstring();
+  if (target == 1)
+    return settings_->label_font_face;
+  if (target == 2)
+    return settings_->comment_font_face;
+  return settings_->font_face;
+}
+
+bool SettingsDialog::SetCurrentFontFace(int target, const std::wstring& face) {
+  if (!settings_ || target < 0 || target > 2)
+    return false;
+  // 只替换首选字体，保留用户已经配好的补充字体与字符范围（逗号之后那串）。
+  const std::wstring existing = CurrentFontFace(target);
+  std::wstring merged = face;
+  const size_t comma = existing.find(L',');
+  if (comma != std::wstring::npos)
+    merged += existing.substr(comma);
+  if (!settings_->SetFontFace(kFontFaceKeys[target], wtou8(merged)))
+    return false;
+  if (target == 1) {
+    settings_->label_font_face = merged;
+  } else if (target == 2) {
+    settings_->comment_font_face = merged;
+  } else {
+    settings_->font_face = merged;
+  }
+  return true;
+}
+
+void SettingsDialog::ReloadFontFamilies() {
+  font_families_.clear();
+  HDC hdc = GetDC();
+  if (hdc) {
+    LOGFONTW filter = {0};
+    // 只要中文字体：GB2312 覆盖面够广，又把一堆纯拉丁装饰字体挡在外面，
+    // 列表长度从三四百条压到几十条。
+    filter.lfCharSet = GB2312_CHARSET;
+    filter.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+    EnumFontFamiliesExW(hdc, &filter, CollectFontFamily,
+                        reinterpret_cast<LPARAM>(&font_families_), 0);
+    ReleaseDC(hdc);
+  }
+  std::sort(font_families_.begin(), font_families_.end());
+  font_families_.erase(
+      std::unique(font_families_.begin(), font_families_.end()),
+      font_families_.end());
+  // 当前三组用的字体可能不在枚举结果里（自定义的 fallback 串），补进去，
+  // 否则选中项在列表里找不到，用户会以为没生效。
+  for (int target = 0; target < 3; ++target) {
+    const std::wstring primary = PrimaryFamily(CurrentFontFace(target));
+    if (primary.empty())
+      continue;
+    if (std::find(font_families_.begin(), font_families_.end(), primary) ==
+        font_families_.end())
+      font_families_.insert(font_families_.begin(), primary);
+  }
+}
+
+void SettingsDialog::BuildFontPage(std::vector<Card>* cards) {
+  Card target;
+  target.title = L"改哪一组";
+  Row which = MakeSegment(kRowFontTarget, L"应用对象",
+                          {kFontTargets[0], kFontTargets[1], kFontTargets[2]});
+  which.value = font_target_;
+  which.hint = L"候选词用正文，序号与页码用标签，提示行用注释";
+  target.rows.push_back(which);
+
+  const int point = font_points_[font_target_];
+  Row size = MakeSlider(kRowFontPoint, L"字号", 8, 32, point);
+  size.hint = L"单位是磅，正文一般 12，标签与注释可以小一档";
+  target.rows.push_back(size);
+
+  Row reset = MakeLink(kRowFontReset, L"字体与字号", L"恢复默认",
+                       L"回到微软雅黑 12 磅");
+  target.rows.push_back(reset);
+  cards->push_back(target);
+
+  Card families;
+  families.title = L"字体族";
+  for (size_t i = 0; i < font_families_.size(); ++i) {
+    Row item;
+    item.kind = Row::Kind::kText;
+    item.special = kRowFontFamily + static_cast<int>(i);
+    item.label = font_families_[i];
+    families.rows.push_back(item);
+  }
+  cards->push_back(families);
 }

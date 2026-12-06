@@ -252,6 +252,7 @@ if %build_arm64% == 1 (
 )
 
 if %build_installer% == 1 (
+  call :prebuilt_deploy
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DHRIME_VERSION=%HRIME_VERSION% ^
   /DHRIME_BUILD=%HRIME_BUILD% ^
@@ -261,6 +262,43 @@ if %build_installer% == 1 (
 )
 
 goto end
+
+rem -------------------------------------------------------------------------
+rem 预编译码表缓存：首次部署要编全部词库，装完第一次打字要等好几秒。
+rem 出包前先拿一版干净的部署跑一遍，把 build 目录一起打进安装包；
+rem 装的时候直接落到用户目录，部署器看到缓存比源文件新就跳过编译。
+rem 失败不影响出包（拿不到缓存就是回到老样子）。
+:prebuilt_deploy
+  set "PREBUILT_DIR=%HRIME_ROOT%\output\prebuilt"
+  if exist "%PREBUILT_DIR%" rd /s /q "%PREBUILT_DIR%"
+  mkdir "%PREBUILT_DIR%" 2>nul
+  if not exist "%PREBUILT_DIR%" goto :eof
+
+  rem 部署器从 HKCU 读用户目录，先指到临时目录，跑完再还原。
+  set "OLD_USER_DIR="
+  reg query "HKCU\Software\Rime\Weasel" /v RimeUserDir >nul 2>nul
+  if not errorlevel 1 (
+    for /f "tokens=3" %%i in ('reg query "HKCU\Software\Rime\Weasel" /v RimeUserDir ^| findstr /i RimeUserDir') do set "OLD_USER_DIR=%%i"
+  )
+  reg add "HKCU\Software\Rime\Weasel" /v RimeUserDir /t REG_SZ /d "%PREBUILT_DIR%" /f >nul
+
+  pushd output
+  WeaselDeployer.exe /deploy
+  popd
+
+  if defined OLD_USER_DIR (
+    reg add "HKCU\Software\Rime\Weasel" /v RimeUserDir /t REG_SZ /d "%OLD_USER_DIR%" /f >nul
+  ) else (
+    reg delete "HKCU\Software\Rime\Weasel" /v RimeUserDir /f >nul 2>nul
+  )
+
+  if exist "%PREBUILT_DIR%\build\" (
+    echo [prebuilt] build cache ready
+  ) else (
+    echo [prebuilt] no build cache, installer falls back to first-run deploy
+    rd /s /q "%PREBUILT_DIR%" 2>nul
+  )
+  goto :eof
 
 rem -------------------------------------------------------------------------
 rem build boost

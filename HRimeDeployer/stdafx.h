@@ -11,6 +11,7 @@
 // Windows Header Files:
 #include <windows.h>
 #include <ShellAPI.h>
+#include <shlobj.h>
 
 #include <atlbase.h>
 #include <atlwin.h>

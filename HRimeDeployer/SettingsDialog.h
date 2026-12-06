@@ -106,6 +106,8 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kActOpenReleases = 14,
     kActCheckUpdate = 15,
     kActEditAppSchemas = 16,
+    kActBackupExport = 17,
+    kActBackupRestore = 18,
   };
 
   BEGIN_MSG_MAP(SettingsDialog)
@@ -203,6 +205,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   bool SetCurrentFontFace(int target, const std::wstring& face);
   void RunAction(int action);
   bool PickOpenFile(std::wstring* path, const wchar_t* title) const;
+  bool PickFolder(std::wstring* path, const wchar_t* title) const;
   bool PickSaveFile(std::wstring* path,
                     const wchar_t* title,
                     const wchar_t* default_name) const;

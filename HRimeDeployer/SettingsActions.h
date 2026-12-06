@@ -38,4 +38,12 @@ std::wstring InstallDir();
 // 打开时若还没有这一段，先补一段注释掉的模板，用户可以照着改。
 bool OpenAppSchemaConfig();
 
+// 整机备份：整个用户目录（build 缓存除外）——用户词典、词频、各方案的
+// custom.yaml、同步目录都在里面，换机器时整体搬过去就能接着用。
+// target 返回实际建出来的文件夹，备份按「HRime-Backup-年月日-时分」命名。
+bool ExportBackup(const std::wstring& parent_dir, std::wstring* target);
+// 还原只做覆盖写入，不删备份里没有的文件：删用户数据这种事不该由一次
+// 点击决定。覆盖之前先把当前状态留一份到用户目录下的 _before_restore_*。
+bool RestoreBackup(const std::wstring& backup_dir, std::wstring* safety_copy);
+
 }  // namespace settings_actions

@@ -3,9 +3,11 @@ target("WeaselDeployer")
   add_files("./*.cpp")
   add_rules("add_rcfiles", "use_hrimeconstants", "subcmd")
   -- comdlg32：设置页的文件对话框（备份/恢复/导入导出）用的是 GetOpenFileNameW
-  -- 与 GetSaveFileNameW，msbuild 工程走默认库清单所以不写也能过，xmake 这边
-  -- 必须显式链，否则 LNK2001。
-  add_links("imm32", "kernel32", "rime", "d2d1", "dwrite", "Shcore", "comdlg32")
+  -- 与 GetSaveFileNameW；shell32：选文件夹用 SHBrowseForFolderW，以及
+  -- ShellExecuteW 打开目录 / 记事本。msbuild 工程走默认库清单所以不写也能
+  -- 过，xmake 这边必须显式链，否则 LNK2001。
+  add_links("imm32", "kernel32", "rime", "d2d1", "dwrite", "Shcore", "comdlg32",
+            "shell32")
   add_deps("WeaselIPC", "RimeWithWeasel", "WeaselUI")
   add_files("$(projectdir)/PerMonitorHighDPIAware.manifest")
   -- subcmd 规则给的是 /SUBSYSTEM:CONSOLE，那会让安装器 ExecWait、托盘

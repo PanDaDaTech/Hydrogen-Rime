@@ -256,4 +256,110 @@ bool QuitService() {
   return WaitForService(false);
 }
 
+namespace {
+
+// build 是部署缓存，抄过去没意义还占几十 MB；以 _before_restore_ 开头的
+// 是还原前的留底，也不能被下一次备份再抄一遍。
+bool SkipForBackup(const fs::path& path) {
+  const std::wstring name = path.filename().wstring();
+  if (!_wcsicmp(name.c_str(), L"build"))
+    return true;
+  if (name.rfind(L"_before_restore_", 0) == 0)
+    return true;
+  if (name.rfind(L"HRime-Backup-", 0) == 0)
+    return true;
+  return false;
+}
+
+bool CopyTree(const fs::path& from,
+              const fs::path& to,
+              bool* failed,
+              int* count) {
+  std::error_code ec;
+  fs::create_directories(to, ec);
+  if (ec) {
+    *failed = true;
+    return false;
+  }
+  for (fs::recursive_directory_iterator it(from, ec), end; it != end;
+       it.increment(ec)) {
+    if (ec)
+      break;
+    if (SkipForBackup(it->path()))
+      continue;
+    const fs::path relative = fs::relative(it->path(), from, ec);
+    if (ec || relative.empty())
+      continue;
+    const fs::path target = to / relative;
+    if (it->is_directory(ec)) {
+      fs::create_directories(target, ec);
+      continue;
+    }
+    if (!it->is_regular_file(ec))
+      continue;
+    fs::create_directories(target.parent_path(), ec);
+    ec.clear();
+    fs::copy_file(it->path(), target, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      ec.clear();
+      *failed = true;
+      continue;
+    }
+    ++(*count);
+  }
+  return !*failed;
+}
+
+std::wstring BackupStamp() {
+  SYSTEMTIME st = {0};
+  GetLocalTime(&st);
+  wchar_t name[64] = {0};
+  swprintf_s(name, L"HRime-Backup-%04d%02d%02d-%02d%02d", st.wYear, st.wMonth,
+             st.wDay, st.wHour, st.wMinute);
+  return name;
+}
+
+}  // namespace
+
+bool ExportBackup(const std::wstring& parent_dir, std::wstring* target) {
+  if (parent_dir.empty())
+    return false;
+  const fs::path src = HRimeUserDataPath();
+  std::error_code ec;
+  if (!fs::exists(src, ec))
+    return false;
+  const fs::path dst = fs::path(parent_dir) / BackupStamp();
+  bool failed = false;
+  int count = 0;
+  // build 之外全要：词典 userdb、词频、各方案 custom.yaml、sync 目录、
+  // installation.yaml 都在这一层，少抄一样还原回来就不对。
+  CopyTree(src, dst, &failed, &count);
+  if (count == 0)
+    return false;
+  if (target)
+    *target = dst.wstring();
+  return !failed;
+}
+
+bool RestoreBackup(const std::wstring& backup_dir, std::wstring* safety_copy) {
+  const fs::path src(backup_dir);
+  std::error_code ec;
+  if (!fs::exists(src, ec) || !fs::is_directory(src, ec))
+    return false;
+  const fs::path user = HRimeUserDataPath();
+
+  // 先留底：还原会覆盖用户词典和词频，出问题得能退回去。
+  const fs::path safety = user / (L"_before_restore_" + BackupStamp());
+  bool failed = false;
+  int count = 0;
+  CopyTree(user, safety, &failed, &count);
+  if (safety_copy)
+    *safety_copy = safety.wstring();
+
+  failed = false;
+  count = 0;
+  CopyTree(src, user, &failed, &count);
+  return count > 0 && !failed;
+}
+
 }  // namespace settings_actions

@@ -2047,6 +2047,23 @@ bool SettingsDialog::PickOpenFile(std::wstring* path,
   return true;
 }
 
+bool SettingsDialog::PickFolder(std::wstring* path,
+                                const wchar_t* title) const {
+  BROWSEINFOW info = {0};
+  info.hwndOwner = m_hWnd;
+  info.lpszTitle = title;
+  info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+  LPITEMIDLIST item = SHBrowseForFolderW(&info);
+  if (!item)
+    return false;
+  wchar_t buffer[MAX_PATH] = {0};
+  const bool ok = SHGetPathFromIDListW(item, buffer) != FALSE;
+  CoTaskMemFree(item);
+  if (ok)
+    *path = buffer;
+  return ok;
+}
+
 bool SettingsDialog::PickSaveFile(std::wstring* path,
                                   const wchar_t* title,
                                   const wchar_t* default_name) const {
@@ -2187,6 +2204,48 @@ void SettingsDialog::RunAction(int action) {
       const bool ok = settings_actions::OpenAppSchemaConfig();
       FlashStatus(
           ok ? L"改完保存，重新部署后生效" : L"打不开 weasel.custom.yaml", !ok);
+      break;
+    }
+    case kActBackupExport: {
+      std::wstring parent;
+      if (!PickFolder(&parent, L"选择备份放在哪个文件夹"))
+        break;
+      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      std::wstring target;
+      const bool ok = settings_actions::ExportBackup(parent, &target);
+      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      if (ok) {
+        FlashStatus(L"已备份到 " + target, false);
+        ShellExecuteW(nullptr, L"explore", target.c_str(), nullptr, nullptr,
+                      SW_SHOWNORMAL);
+      } else {
+        FlashStatus(L"备份失败，目标文件夹可能没有写权限", true);
+      }
+      break;
+    }
+    case kActBackupRestore: {
+      std::wstring dir;
+      if (!PickFolder(&dir, L"选择要还原的备份文件夹"))
+        break;
+      const int answer = MessageBoxW(
+          L"还原会用备份里的内容覆盖当前的用户词典、词频和各方案设置。\n"
+          L"覆盖之前会自动在当前用户目录留一份 _before_restore_ 备份。\n\n"
+          L"继续吗？",
+          L"还原备份", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+      if (answer != IDYES)
+        break;
+      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      std::wstring safety;
+      const bool ok = settings_actions::RestoreBackup(dir, &safety);
+      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      if (!ok) {
+        FlashStatus(L"还原失败，详见日志", true);
+        break;
+      }
+      // 用户词典和词频都换了，必须重新部署才会被引擎读进去。
+      settings_actions::Redeploy();
+      deployed_externally_ = true;
+      FlashStatus(L"已还原并重新部署", false);
       break;
     }
     case kActOpenLog:

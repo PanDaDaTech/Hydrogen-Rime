@@ -588,6 +588,16 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
       MakeLink(kActEditAppSchemas, L"按程序固定方案", L"编辑",
                L"让某个程序总是用某个方案（比如写代码用拼音），只影响它自己"));
   cards->push_back(compat);
+
+  Card backup;
+  backup.title = L"备份与还原";
+  backup.rows.push_back(MakeLink(
+      kActBackupExport, L"备份用户数据", L"导出",
+      L"把用户词典、词频、各方案设置整体复制到指定文件夹，换机器时搬过去"));
+  backup.rows.push_back(
+      MakeLink(kActBackupRestore, L"从备份还原", L"还原",
+               L"覆盖当前用户词典与设置，还原前会自动留一份 _before_restore_"));
+  cards->push_back(backup);
 }
 
 void SettingsDialog::BuildColorPage(std::vector<Card>* cards) {

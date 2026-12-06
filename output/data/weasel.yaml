@@ -31,6 +31,7 @@ style:
   horizontal: true
   fullscreen: false
   inline_preedit: true
+  auto_pair: true
   preedit_type: composition
   display_tray_icon: false
   label_format: "%s"

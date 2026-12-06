@@ -21,6 +21,7 @@ const PageAssignment kPageAssignments[] = {
 
     {"style/preedit_type", 1},
     {"style/inline_preedit", 1},
+    {"style/auto_pair", 1},
     {"style/hover_type", 1},
     {"style/click_to_capture", 1},
     {"style/paging_on_scroll", 1},
@@ -435,6 +436,9 @@ void SettingsDialog::BuildInputPage(std::vector<Card>* cards) {
                          L"打一个词能带出整句，关掉只出单字");
   assoc.value = word_assoc_ ? 1 : 0;
   behaviour.rows.push_back(assoc);
+  Row pair = MakeStyleRow("style/auto_pair");
+  pair.hint = L"打「（」自动补「）」，光标停在中间；再打「）」直接跳过";
+  behaviour.rows.push_back(pair);
   behaviour.rows.push_back(MakeStyleRow("style/preedit_type"));
   behaviour.rows.push_back(MakeStyleRow("style/inline_preedit"));
   behaviour.rows.push_back(MakeStyleRow("style/hover_type"));

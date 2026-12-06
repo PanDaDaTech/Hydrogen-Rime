@@ -389,6 +389,8 @@ bool GetStyleFieldText(const hrime::UIStyle& style,
     *out = std::to_string(style.candidate_abbreviate_length);
   else if (key == "style/inline_preedit")
     *out = style.inline_preedit ? "true" : "false";
+  else if (key == "style/auto_pair")
+    *out = style.auto_pair ? "true" : "false";
   else if (key == "style/display_tray_icon")
     *out = style.display_tray_icon ? "true" : "false";
   else if (key == "style/ascii_tip_follow_cursor")
@@ -535,6 +537,8 @@ bool SetStyleFieldText(hrime::UIStyle& style,
     return to_int(&style.candidate_abbreviate_length);
   else if (key == "style/inline_preedit")
     style.inline_preedit = truthy;
+  else if (key == "style/auto_pair")
+    style.auto_pair = truthy;
   else if (key == "style/display_tray_icon")
     style.display_tray_icon = truthy;
   else if (key == "style/ascii_tip_follow_cursor")

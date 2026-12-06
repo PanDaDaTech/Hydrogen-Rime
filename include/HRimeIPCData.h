@@ -227,6 +227,7 @@ struct UIStyle {
   int candidate_abbreviate_length;
 
   bool inline_preedit;
+  bool auto_pair;
   bool display_tray_icon;
   bool ascii_tip_follow_cursor;
   bool paging_on_scroll;
@@ -305,6 +306,7 @@ struct UIStyle {
         comment_font_point(0),
         candidate_abbreviate_length(0),
         inline_preedit(false),
+        auto_pair(false),
         display_tray_icon(false),
         ascii_tip_follow_cursor(false),
         paging_on_scroll(false),
@@ -381,7 +383,8 @@ struct UIStyle {
         label_font_point != st.label_font_point ||
         comment_font_point != st.comment_font_point ||
         candidate_abbreviate_length != st.candidate_abbreviate_length ||
-        inline_preedit != st.inline_preedit || mark_text != st.mark_text ||
+        inline_preedit != st.inline_preedit || auto_pair != st.auto_pair ||
+        mark_text != st.mark_text ||
         display_tray_icon != st.display_tray_icon ||
         ascii_tip_follow_cursor != st.ascii_tip_follow_cursor ||
         current_zhung_icon != st.current_zhung_icon ||
@@ -443,6 +446,7 @@ void serialize(Archive& ar, hrime::UIStyle& s, const unsigned int version) {
   ar & s.comment_font_point;
   ar & s.candidate_abbreviate_length;
   ar & s.inline_preedit;
+  ar & s.auto_pair;
   ar & s.align_type;
   ar & s.antialias_mode;
   ar & s.mark_text;

@@ -335,18 +335,86 @@ class CInsertTextEditSession : public CEditSession {
   CInsertTextEditSession(com_ptr<HRimeTSF> pTextService,
                          com_ptr<ITfContext> pContext,
                          com_ptr<ITfComposition> pComposition,
-                         const std::wstring& text)
+                         const std::wstring& text,
+                         bool auto_pair)
       : CEditSession(pTextService, pContext),
         _text(text),
-        _pComposition(pComposition) {}
+        _pComposition(pComposition),
+        _auto_pair(auto_pair) {}
 
   /* ITfEditSession */
   STDMETHODIMP DoEditSession(TfEditCookie ec);
 
  private:
+  // 读到插入点前面那个字符，用来判断「这个右括号是补出来的还是用户手打的」。
+  bool _PreviousChar(TfEditCookie ec, ITfRange* range, wchar_t* out);
+
   std::wstring _text;
   com_ptr<ITfComposition> _pComposition;
+  bool _auto_pair;
 };
+
+namespace {
+
+// 全角、半角两套都配，中文引号用直引号成对。
+struct AutoPairEntry {
+  wchar_t open;
+  wchar_t close;
+};
+
+constexpr AutoPairEntry kAutoPairs[] = {
+    {L'（', L'）'}, {L'【', L'】'}, {L'「', L'」'}, {L'『', L'』'},
+    {L'《', L'》'}, {L'〈', L'〉'}, {L'“', L'”'},   {L'‘', L'’'},
+    {L'〔', L'〕'}, {L'〖', L'〗'}, {L'(', L')'},   {L'[', L']'},
+    {L'{', L'}'},   {L'"', L'"'},   {L'\'', L'\''},
+};
+
+// 开符号对应的闭字符；不是开符号返回 0。
+wchar_t AutoPairCloseOf(wchar_t ch) {
+  for (const auto& pair : kAutoPairs) {
+    if (pair.open == ch)
+      return pair.close;
+  }
+  return 0;
+}
+
+// 闭字符对应的开符号。引号这种同一个字符既开又闭的，返回自己。
+wchar_t AutoPairOpenOf(wchar_t ch) {
+  wchar_t fallback = 0;
+  for (const auto& pair : kAutoPairs) {
+    if (pair.close != ch)
+      continue;
+    if (pair.open != pair.close)
+      return pair.open;
+    fallback = pair.open;
+  }
+  return fallback;
+}
+
+bool IsAutoPairClose(wchar_t ch) {
+  return AutoPairOpenOf(ch) != 0;
+}
+
+}  // namespace
+
+bool CInsertTextEditSession::_PreviousChar(TfEditCookie ec,
+                                           ITfRange* range,
+                                           wchar_t* out) {
+  com_ptr<ITfRange> before;
+  if (FAILED(range->Clone(&before)))
+    return false;
+  if (FAILED(before->Collapse(ec, TF_ANCHOR_START)))
+    return false;
+  LONG shifted = 0;
+  if (FAILED(before->ShiftStart(ec, -1, &shifted, NULL)) || shifted != -1)
+    return false;
+  wchar_t buffer[2] = {0};
+  ULONG got = 0;
+  if (FAILED(before->GetText(ec, 1, buffer, 2, &got)) || got != 1)
+    return false;
+  *out = buffer[0];
+  return true;
+}
 
 STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfRange> pRange;
@@ -358,12 +426,50 @@ STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
   if (FAILED(_pComposition->GetRange(&pRange)))
     return E_FAIL;
 
-  if (FAILED(pRange->SetText(ec, 0, _text.c_str(),
-                             static_cast<LONG>(_text.length()))))
-    return E_FAIL;
+  std::wstring text = _text;
+  bool caret_between = false;  // 光标要停在补出来的这一对中间
+  bool eat_close = false;  // 这个右括号是补出来的，不该再插一个
 
-  /* update the selection to an insertion point just past the inserted text. */
-  pRange->Collapse(ec, TF_ANCHOR_END);
+  // 只在单字符上做：选词、整句上屏一律按原样写。
+  if (_auto_pair && text.length() == 1) {
+    const wchar_t ch = text[0];
+    const wchar_t close = AutoPairCloseOf(ch);
+    if (close) {
+      text.append(1, close);
+      caret_between = true;
+      _pTextService->_SetAutoPairPending(close);
+    } else if (IsAutoPairClose(ch)) {
+      wchar_t previous = 0;
+      if (_pTextService->_TakeAutoPairPending(ch) &&
+          _PreviousChar(ec, pRange, &previous) &&
+          previous == AutoPairOpenOf(ch)) {
+        // 用户就是要闭合刚才补出来的那一对：不插字符，光标原地不动。
+        eat_close = true;
+        text.clear();
+      }
+    }
+  }
+  if (!caret_between && !eat_close)
+    _pTextService->_ClearAutoPairPending();
+
+  if (!text.empty()) {
+    if (FAILED(pRange->SetText(ec, 0, text.c_str(),
+                               static_cast<LONG>(text.length()))))
+      return E_FAIL;
+  }
+
+  if (caret_between) {
+    // 往前挪一个字符，光标停在「（|）」中间。
+    com_ptr<ITfRange> inner;
+    LONG shifted = 0;
+    if (SUCCEEDED(pRange->Clone(&inner)) &&
+        SUCCEEDED(inner->Collapse(ec, TF_ANCHOR_START)) &&
+        SUCCEEDED(inner->ShiftEnd(ec, 1, &shifted, NULL)) && shifted == 1) {
+      pRange = inner;
+    }
+  } else {
+    pRange->Collapse(ec, TF_ANCHOR_END);
+  }
 
   tfSelection.range = pRange;
   tfSelection.style.ase = TF_AE_NONE;
@@ -379,14 +485,34 @@ BOOL HRimeTSF::_InsertText(com_ptr<ITfContext> pContext,
   CInsertTextEditSession* pEditSession;
   HRESULT hr;
 
+  const bool auto_pair = _cand && _cand->style().auto_pair;
   if ((pEditSession = new CInsertTextEditSession(this, pContext, _pComposition,
-                                                 text)) != NULL) {
+                                                 text, auto_pair)) != NULL) {
     pContext->RequestEditSession(_tfClientId, pEditSession,
                                  TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
     pEditSession->Release();
   }
 
   return TRUE;
+}
+
+// 自动补出来的那一对只认「紧接着的下一次提交」，超过一分钟就当过期，
+// 否则半天后用户手打一个右括号会被莫名其妙吃掉。
+void HRimeTSF::_SetAutoPairPending(wchar_t close) {
+  _autoPairPending = close;
+  _autoPairTick = GetTickCount();
+}
+
+void HRimeTSF::_ClearAutoPairPending() {
+  _autoPairPending = 0;
+  _autoPairTick = 0;
+}
+
+bool HRimeTSF::_TakeAutoPairPending(wchar_t close) {
+  const bool matched = _autoPairPending != 0 && _autoPairPending == close &&
+                       GetTickCount() - _autoPairTick < 60000;
+  _ClearAutoPairPending();
+  return matched;
 }
 
 void HRimeTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {

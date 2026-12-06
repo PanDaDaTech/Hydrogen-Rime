@@ -122,6 +122,11 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
   void _SetComposition(com_ptr<ITfComposition> pComposition);
   void _SetCompositionPosition(const RECT& rc);
+
+  /* 标点配对：插入会话写入前后各问一次，见 Composition.cpp */
+  bool _TakeAutoPairPending(wchar_t close);
+  void _SetAutoPairPending(wchar_t close);
+  void _ClearAutoPairPending();
   BOOL _UpdateCompositionWindow(com_ptr<ITfContext> pContext);
   // Publish UI data after the composition position has been updated.
   void _FlushPendingUI();
@@ -188,6 +193,10 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   void _EnableLanguageBar(BOOL enable);
 
   BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
+
+  // 上一次提交自动补了右括号，紧跟着再打同一个右括号时不该插第二个。
+  wchar_t _autoPairPending = 0;
+  DWORD _autoPairTick = 0;
 
   void _DeleteCandidateList();
 

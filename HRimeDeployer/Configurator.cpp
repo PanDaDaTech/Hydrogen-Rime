@@ -115,6 +115,55 @@ static void CreateSchemaCustomSettings() {
   }
 }
 
+// 有的编辑器或旧版本会把 patch: 下面的路径键写成顶格、行尾写成裸 CR。
+// 那样 rime 读到的 patch 是空节点，整份自定义（配色、字号、按程序设置）
+// 一条都不生效，而界面照样显示「已保存」。这里按行修回来：只把 patch:
+// 之后、还是顶格、且带路径分隔符的键缩进两格，其它行原样保留。
+static bool NormalizeCustomYaml(std::string* inout) {
+  const std::string& text = *inout;
+  std::vector<std::string> lines;
+  for (size_t i = 0; i <= text.size();) {
+    const size_t end = text.find_first_of("\r\n", i);
+    if (end == std::string::npos) {
+      lines.push_back(text.substr(i));
+      break;
+    }
+    lines.push_back(text.substr(i, end - i));
+    if (text[end] == '\r' && end + 1 < text.size() && text[end + 1] == '\n')
+      i = end + 2;
+    else
+      i = end + 1;
+  }
+
+  bool changed = false;
+  bool in_patch = false;
+  for (auto& line : lines) {
+    if (line == "patch:") {
+      in_patch = true;
+      continue;
+    }
+    if (!in_patch || line.empty() || line[0] == ' ' || line[0] == '\t' ||
+        line[0] == '#')
+      continue;
+    // 只碰路径式键（style/... app_options/... app_schemas/...），
+    // 用户写的其它顶层结构不动。
+    if (line.find('/') == std::string::npos)
+      continue;
+    line = "  " + line;
+    changed = true;
+  }
+  if (!changed)
+    return false;
+
+  std::string out;
+  for (const auto& line : lines) {
+    out.append(line);
+    out.append("\r\n");
+  }
+  *inout = out;
+  return true;
+}
+
 // 把自带 Win11 主题写进 weasel.custom.yaml，覆盖第三方皮肤。
 static void EnsureHRimeCustomSettings() {
   const std::filesystem::path file_path =
@@ -124,6 +173,10 @@ static void EnsureHRimeCustomSettings() {
     std::ifstream in(file_path, std::ios::binary);
     content.assign(std::istreambuf_iterator<char>(in),
                    std::istreambuf_iterator<char>());
+  }
+  if (NormalizeCustomYaml(&content)) {
+    std::ofstream o(file_path, std::ios::trunc);
+    o << content;
   }
   if (content.find("win11light") != std::string::npos)
     return;

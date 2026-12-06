@@ -9,6 +9,7 @@
 #pragma warning(default : 4005)
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
 
 namespace settings_actions {
 
@@ -159,17 +160,24 @@ bool OpenAppSchemaConfig() {
 
 std::vector<std::wstring> ListUserDicts() {
   std::vector<std::wstring> result;
-  RimeLeversApi* api = Levers();
-  if (!api)
-    return result;
-  MaintenanceSession session;
-  EnsureLeversReady();
-  RimeUserDictIterator iter = {0};
-  if (!api->user_dict_iterator_init(&iter))
-    return result;
-  while (const char* dict = api->next_user_dict(&iter))
-    result.push_back(u8tow(dict));
-  api->user_dict_iterator_destroy(&iter);
+  // 直接看用户目录里的 *.userdb：levers 的 user_dict_iterator 要等引擎把
+  // 配置整份加载完才有内容，设置页刚打开那会儿经常是空的——用户明明已经
+  // 打过字上屏了，界面还写着「还没有用户词典」。目录扫描没有这个时序问题，
+  // 后面备份/恢复/导出都还是按词典名走 levers，不受影响。
+  const std::wstring suffix = L".userdb";
+  std::error_code ec;
+  const fs::path dir = HRimeUserDataPath();
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    if (!it->is_directory(ec))
+      continue;
+    const std::wstring name = it->path().filename().wstring();
+    if (name.size() > suffix.size() &&
+        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      result.push_back(name.substr(0, name.size() - suffix.size()));
+    }
+  }
+  std::sort(result.begin(), result.end());
   return result;
 }
 

@@ -2158,12 +2158,17 @@ void SettingsDialog::RunAction(int action) {
       break;
     }
     case kActRestartService: {
+      // 重启要等服务真接手（IPC 连得上）才算成功，最长几秒，先转个圈。
+      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
       const bool ok = settings_actions::RestartService();
+      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
       FlashStatus(ok ? L"算法服务已重启" : L"无法启动算法服务", !ok);
       break;
     }
     case kActQuitService: {
+      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
       const bool ok = settings_actions::QuitService();
+      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
       FlashStatus(
           ok ? L"算法服务已退出，重启后在输入时自动拉起" : L"无法退出算法服务",
           !ok);

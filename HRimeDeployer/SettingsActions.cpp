@@ -67,11 +67,39 @@ bool EnsureLeversReady() {
   return true;
 }
 
+// ShellExecuteW 的 lpFile 不接受带引号的路径：把 "\"C:\...\HRimeServer.exe\""
+// 传进去会返回 SE_ERR_FNF，于是「重启」「退出」一律报失败——服务其实没被
+// 碰过。改成 CreateProcess，路径与命令行分开传，返回值就是真实结果。
 bool Launch(const wchar_t* exe, const wchar_t* args) {
-  std::wstring path = (fs::path(InstallDir()) / exe).wstring();
-  std::wstring quoted(L"\"" + path + L"\"");
-  return (uintptr_t)ShellExecuteW(NULL, L"open", quoted.c_str(), args, NULL,
-                                  SW_SHOWNORMAL) > 32;
+  const std::wstring path = (fs::path(InstallDir()) / exe).wstring();
+  if (!fs::exists(path))
+    return false;
+  std::wstring command_line = L"\"" + path + L"\"";
+  if (args && *args) {
+    command_line += L" ";
+    command_line += args;
+  }
+  STARTUPINFOW startup = {sizeof(startup)};
+  PROCESS_INFORMATION process = {};
+  if (!CreateProcessW(path.c_str(), command_line.data(), nullptr, nullptr,
+                      FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr,
+                      &startup, &process))
+    return false;
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return true;
+}
+
+// 服务是异步接管的：新进程要先关掉旧的再自己上岗，/q 也一样。所以「成功」
+// 不能只看进程有没有起来，得看 IPC 到底连得上/连不上。
+bool WaitForService(bool expect_running) {
+  for (int i = 0; i < 25; ++i) {
+    hrime::Client probe;
+    if (probe.Connect() == expect_running)
+      return true;
+    Sleep(120);
+  }
+  return false;
 }
 
 }  // namespace
@@ -178,11 +206,15 @@ bool Redeploy() {
 }
 
 bool RestartService() {
-  return Launch(L"HRimeServer.exe", nullptr);
+  if (!Launch(L"HRimeServer.exe", nullptr))
+    return false;
+  return WaitForService(true);
 }
 
 bool QuitService() {
-  return Launch(L"HRimeServer.exe", L"/q");
+  if (!Launch(L"HRimeServer.exe", L"/q"))
+    return false;
+  return WaitForService(false);
 }
 
 }  // namespace settings_actions

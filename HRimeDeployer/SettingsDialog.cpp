@@ -431,7 +431,9 @@ void SettingsDialog::Layout() {
     SetRect(&edit_rc, well.left + Scale(8), mid - height / 2,
             well.right - Scale(8), mid + height / 2);
   }
-  const bool show_edit = edit_rc.right > edit_rc.left;
+  const bool show_edit = edit_rc.right > edit_rc.left &&
+                         well.top >= content_rect_.top &&
+                         well.bottom <= content_rect_.bottom;
   place(color_value_.m_hWnd, edit_rc, show_edit);
   place(set_color_.m_hWnd, apply, show_edit);
   ::EnableWindow(set_color_.m_hWnd, show_edit);

@@ -62,7 +62,7 @@
 系统要求：Windows 8.1 及以上（32 位 / 64 位 / ARM64）。
 
 1. 从 [Releases](https://github.com/PanDaDaTech/Hydrogen-Rime/releases) 下载 `hrime-*-installer.exe`。
-2. 运行安装器，选择 Rime 用户目录、输入模式与是否启用词语联想。
+2. 运行安装器，选择用户目录、输入模式与是否启用词语联想。
 3. 安装完成后，用 `Ctrl+空格` 或 `Win+空格` 切换到「轻韵」。
 
 静默安装：
@@ -81,13 +81,13 @@ hrime-0.18.0.0-installer.exe /S /NOASS   :: 关闭词语联想
 1. 正常安装，或把程序目录整体复制到镜像。
 2. 将 `HRimeServer.exe`、`HRimeDeployer.exe`、`rime.dll`、`hrime*.dll` 与 `data\` 放到镜像内固定路径。
 3. 在 PE 启动脚本中执行一次 `HRimeDeployer.exe /deploy`，随后启动 `HRimeServer.exe`。
-4. 用户目录默认写入 `%APPDATA%\Rime`，PE 下通常是 `X:\Users\Default\AppData\Roaming\Rime`；RAM 盘上的改动重启即失效，需要持久化时请写进镜像。
+4. 用户目录默认写入 `%APPDATA%\HRime`（和官方小狼毫的 `%APPDATA%\Rime` 分开，装在一起不会互相写坏词库），PE 下通常是 `X:\Users\Default\AppData\Roaming\HRime`；RAM 盘上的改动重启即失效，需要持久化时请写进镜像。
 
 ## 使用
 
 - `Ctrl+`` 或 `F4`：呼出方案菜单，切换输入方案或模式。
 - 托盘菜单：输入法设置、用户词典管理、数据同步、用户文件夹、程序文件夹、日志文件夹、重新部署、退出。
-- 用户词库与配置位于 `%APPDATA%\Rime`，修改后需「重新部署」生效。
+- 用户词库与配置位于 `%APPDATA%\HRime`，修改后需「重新部署」生效。
 
 定制方法见 Rime 官方 [《定制指南》](https://github.com/rime/home/wiki/CustomizationGuide) 与本仓库 [Wiki](https://github.com/PanDaDaTech/Hydrogen-Rime/wiki)。
 

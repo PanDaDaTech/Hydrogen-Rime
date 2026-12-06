@@ -2183,6 +2183,12 @@ void SettingsDialog::RunAction(int action) {
       ShellExecuteW(nullptr, L"explore", settings_actions::InstallDir().c_str(),
                     nullptr, nullptr, SW_SHOWNORMAL);
       break;
+    case kActEditAppSchemas: {
+      const bool ok = settings_actions::OpenAppSchemaConfig();
+      FlashStatus(
+          ok ? L"改完保存，重新部署后生效" : L"打不开 weasel.custom.yaml", !ok);
+      break;
+    }
     case kActOpenLog:
       ShellExecuteW(nullptr, L"explore", settings_actions::LogDir().c_str(),
                     nullptr, nullptr, SW_SHOWNORMAL);

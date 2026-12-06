@@ -57,6 +57,7 @@ RimeWithHRimeHandler::~RimeWithHRimeHandler() {
   m_show_notifications.clear();
   m_session_status_map.clear();
   m_app_options.clear();
+  m_app_schemas.clear();
 }
 
 bool add_session = false;
@@ -65,6 +66,11 @@ bool _UpdateUIStyleColor(RimeConfig* config,
                          UIStyle& style,
                          const std::string& color = std::string());
 void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
+
+// 按程序固定输入方案：app_schemas/<exe 名>: <schema id>。exe 名统一按小写
+// 比较，跟 app_options 一致。
+void _LoadAppSchemas(RimeConfig* config,
+                     std::map<std::string, std::string>& app_schemas);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
@@ -143,6 +149,7 @@ void RimeWithHRimeHandler::Initialize() {
                                   &m_show_notifications_time))
       m_show_notifications_time = 1200;
     _LoadAppOptions(&config, m_app_options);
+    _LoadAppSchemas(&config, m_app_schemas);
     rime_api->config_close(&config);
   }
   m_last_schema_id.clear();
@@ -440,6 +447,24 @@ void RimeWithHRimeHandler::_ReadClientInfo(HRimeSessionId ipc_id,
       for (const auto& pair : options) {
         DLOG(INFO) << "set app option: " << pair.first << " = " << pair.second;
         rime_api->set_option(session_id, pair.first.c_str(), Bool(pair.second));
+      }
+    }
+
+    // 按程序固定方案：select_schema 只作用于这个 session，不会改全局方案，
+    // 所以同一个输入法可以聊天用拼音、写代码用五笔。
+    auto schema_it = m_app_schemas.find(app_name);
+    if (schema_it != m_app_schemas.end() && !schema_it->second.empty()) {
+      RIME_STRUCT(RimeStatus, current);
+      std::string running;
+      if (rime_api->get_status(session_id, &current)) {
+        if (current.schema_id)
+          running = current.schema_id;
+        rime_api->free_status(&current);
+      }
+      if (running != schema_it->second) {
+        DLOG(INFO) << "app schema for " << app_name << ": "
+                   << schema_it->second;
+        rime_api->select_schema(session_id, schema_it->second.c_str());
       }
     }
   }
@@ -1426,6 +1451,19 @@ static void _LoadAppOptions(RimeConfig* config,
               }
             });
       });
+}
+
+static void _LoadAppSchemas(RimeConfig* config,
+                            std::map<std::string, std::string>& app_schemas) {
+  app_schemas.clear();
+  ForEachRimeMap(config, "app_schemas",
+                 [&](const char* app_key, const char* app_path) {
+                   char buffer[128] = {0};
+                   if (rime_api->config_get_string(config, app_path, buffer,
+                                                   sizeof(buffer) - 1) &&
+                       buffer[0])
+                     app_schemas[app_key] = buffer;
+                 });
 }
 
 void RimeWithHRimeHandler::_GetStatus(Status& stat,

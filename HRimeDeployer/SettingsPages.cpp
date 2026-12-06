@@ -584,6 +584,9 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
                        L"免得敲命令时被输入法吃掉");
   cmd.value = cmd_ascii_ ? 1 : 0;
   compat.rows.push_back(cmd);
+  compat.rows.push_back(
+      MakeLink(kActEditAppSchemas, L"按程序固定方案", L"编辑",
+               L"让某个程序总是用某个方案（比如写代码用拼音），只影响它自己"));
   cards->push_back(compat);
 }
 

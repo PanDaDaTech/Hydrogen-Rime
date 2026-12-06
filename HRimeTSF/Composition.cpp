@@ -480,12 +480,53 @@ STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
   return hRet;
 }
 
+bool HRimeTSF::_IsPairBlockedApp() {
+  // 每个按键都查一次进程太浪费，一秒内的结果直接复用；切窗口最多慢一个键。
+  static DWORD cached_tick = 0;
+  static bool cached_blocked = false;
+  const DWORD now = GetTickCount();
+  if (cached_tick != 0 && now - cached_tick < 1000)
+    return cached_blocked;
+  cached_tick = now;
+  cached_blocked = false;
+
+  HWND hwnd = _GetFocusedContextWindow();
+  if (!hwnd)
+    hwnd = GetForegroundWindow();
+  if (!hwnd)
+    return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (!pid)
+    return false;
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process)
+    return false;
+  wchar_t path[MAX_PATH] = {0};
+  DWORD size = MAX_PATH;
+  if (QueryFullProcessImageNameW(process, 0, path, &size)) {
+    const wchar_t* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    static const wchar_t* kBlocked[] = {L"EXCEL.EXE", L"et.exe", L"scalc.exe",
+                                        L"soffice.exe"};
+    for (const wchar_t* item : kBlocked) {
+      if (!_wcsicmp(name, item)) {
+        cached_blocked = true;
+        break;
+      }
+    }
+  }
+  CloseHandle(process);
+  return cached_blocked;
+}
+
 BOOL HRimeTSF::_InsertText(com_ptr<ITfContext> pContext,
                            const std::wstring& text) {
   CInsertTextEditSession* pEditSession;
   HRESULT hr;
 
-  const bool auto_pair = _cand && _cand->style().auto_pair;
+  const bool auto_pair =
+      _cand && _cand->style().auto_pair && !_IsPairBlockedApp();
   if ((pEditSession = new CInsertTextEditSession(this, pContext, _pComposition,
                                                  text, auto_pair)) != NULL) {
     pContext->RequestEditSession(_tfClientId, pEditSession,

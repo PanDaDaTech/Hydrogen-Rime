@@ -105,6 +105,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kActOpenProject = 13,
     kActOpenReleases = 14,
     kActCheckUpdate = 15,
+    kActEditAppSchemas = 16,
   };
 
   BEGIN_MSG_MAP(SettingsDialog)

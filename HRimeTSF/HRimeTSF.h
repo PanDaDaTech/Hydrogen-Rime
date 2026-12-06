@@ -194,6 +194,10 @@ class HRimeTSF : public ITfTextInputProcessorEx,
 
   BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
 
+  // 表格类程序里方向键是「确认并移动单元格」，配对后光标退不回中间，
+  // 所以这些程序不做标点配对。
+  bool _IsPairBlockedApp();
+
   // 上一次提交自动补了右括号，紧跟着再打同一个右括号时不该插第二个。
   wchar_t _autoPairPending = 0;
   DWORD _autoPairTick = 0;

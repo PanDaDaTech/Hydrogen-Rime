@@ -102,6 +102,8 @@ class RimeWithHRimeHandler : public hrime::RequestHandler {
   }
 
   AppOptionsByAppName m_app_options;
+  // 按程序固定方案：app_schemas/<exe 名> -> schema id
+  std::map<std::string, std::string> m_app_schemas;
   hrime::UI* m_ui;  // reference
   DWORD m_active_session;
   bool m_disabled;

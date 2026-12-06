@@ -34,4 +34,8 @@ std::wstring UserDataDir();
 std::wstring LogDir();
 std::wstring InstallDir();
 
+// 按程序固定输入方案：配置在 weasel.custom.yaml 的 app_schemas/<exe 名>。
+// 打开时若还没有这一段，先补一段注释掉的模板，用户可以照着改。
+bool OpenAppSchemaConfig();
+
 }  // namespace settings_actions

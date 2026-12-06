@@ -419,7 +419,7 @@ void SettingsDialog::BuildInputPage(std::vector<Card>* cards) {
   schema.title = L"输入方案";
   Row scheme = MakeSegment(kRowSchema, L"方案", {L"拼音", L"五笔 86", L"混输"});
   scheme.value = static_cast<int>(schema_mode_);
-  scheme.hint = L"混输时拼音和五笔都能直接打，不用来回切";
+  scheme.hint = L"混输时五笔为主方案，拼音走反查，两种编码都能直接打";
   schema.rows.push_back(scheme);
   Row hotkey;
   hotkey.kind = Row::Kind::kText;

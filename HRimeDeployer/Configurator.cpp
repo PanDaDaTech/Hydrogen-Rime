@@ -61,7 +61,8 @@ static void CreateDefaultCustomSettings() {
       0 == (dwAttrib & FILE_ATTRIBUTE_DIRECTORY)) {
     return;
   }
-  // Input mode chosen by the installer (default: mixed).
+  // Input mode chosen by the installer (default: mixed). 混输必须五笔在前：
+  // rime 拿第一项当默认方案，而拼音是挂在五笔方案里反查的。
   const std::wstring input_mode = GetInstallerSetting(L"InputMode", L"hs");
   std::ofstream o(file_path, std::ios::trunc);
   o << "# Rime default settings\n";
@@ -74,8 +75,8 @@ static void CreateDefaultCustomSettings() {
   } else if (input_mode == L"wb") {
     o << "    - schema: wubi86_jidian\n";
   } else {
-    o << "    - schema: rime_mint\n";
     o << "    - schema: wubi86_jidian\n";
+    o << "    - schema: rime_mint\n";
   }
 }
 

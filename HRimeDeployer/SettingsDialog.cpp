@@ -1722,7 +1722,9 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
 
   color_mode_ = settings_->GetColorMode();
   schema_mode_ = settings_->GetSchemaMode();
+  schema_mode_initial_ = schema_mode_;
   word_assoc_ = settings_->GetWordAssoc();
+  word_assoc_initial_ = word_assoc_;
   font_point_ = settings_->font_point;
   font_points_[0] = settings_->font_point;
   font_points_[1] = settings_->label_font_point;
@@ -1897,15 +1899,25 @@ LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   ok = settings_->ApplyColorPatches(original_colors_, original_color_scheme_) &&
        ok;
   // 输入方案与词语联想写的是 rime 自己的文件，不走样式补丁，单独落盘。
-  ok = settings_->SetSchemaMode(schema_mode_) && ok;
-  ok = settings_->SetWordAssoc(word_assoc_) && ok;
+  // 只有真改过（或者混输的列表顺序还是旧的「拼音在前」）才写：每保存一次都
+  // 重写 schema_list，mtime 一变就要重编一次 prism，纯属白等。
+  bool redeploy = false;
+  if (schema_mode_ != schema_mode_initial_ || settings_->SchemaOrderStale()) {
+    ok = settings_->SetSchemaMode(schema_mode_) && ok;
+    redeploy = true;
+  }
+  if (word_assoc_ != word_assoc_initial_) {
+    ok = settings_->SetWordAssoc(word_assoc_) && ok;
+    redeploy = true;
+  }
 
   if (!ok) {
     FlashStatus(L"保存失败，请查看日志", true);
     return 0;
   }
   SetSavedFeedback();
-  FlashStatus(L"已保存。改过输入方案或码表时，关闭本窗口会自动重新部署", false);
+  FlashStatus(redeploy ? L"已保存。关闭本窗口后会自动重新部署" : L"已保存",
+              false);
   return 0;
 }
 

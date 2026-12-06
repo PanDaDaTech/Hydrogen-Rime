@@ -59,6 +59,8 @@ class UIStyleSettings {
   enum class SchemaMode { kPinyin = 0, kWubi = 1, kMixed = 2 };
   SchemaMode GetSchemaMode();
   bool SetSchemaMode(SchemaMode mode);
+  // 混输的列表顺序是不是旧的「拼音在前」（那种顺序下混打不生效）。
+  bool SchemaOrderStale();
   // 词语联想：码表自带 custom.yaml 里的 enable_word_completion。
   bool GetWordAssoc();
   bool SetWordAssoc(bool enabled);

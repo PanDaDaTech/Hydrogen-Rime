@@ -250,7 +250,12 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
       UIStyleSettings::ColorMode::kFollowSystem;
   UIStyleSettings::SchemaMode schema_mode_ =
       UIStyleSettings::SchemaMode::kMixed;
+  // 打开窗口时的值：「保存」只写用户真改过的项，没改的别碰 rime 的文件
+  // （写一次 mtime 就变，等于白跑一遍全量部署）。
+  UIStyleSettings::SchemaMode schema_mode_initial_ =
+      UIStyleSettings::SchemaMode::kMixed;
   bool word_assoc_ = true;
+  bool word_assoc_initial_ = true;
   int font_point_ = 12;
 
   std::vector<Card> cards_;

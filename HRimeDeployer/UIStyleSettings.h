@@ -53,6 +53,10 @@ class UIStyleSettings {
       const std::map<std::string, std::vector<ColorSettingInfo>>& originals,
       const std::string& original_color_scheme);
   bool ApplyStylePatches();
+  // 保存前重新从磁盘读一次：用户可能在设置页开着的时候改了
+  // weasel.custom.yaml（比如 app_schemas），内存里没有这份改动，
+  // 直接 save_settings 会把它们覆盖掉。
+  bool ReloadFromDisk();
 
   // 输入方案：拼音 / 五笔 86 / 混输。写的就是 rime 的 schema_list，与安装器
   // 的 InputMode 是同一件事，所以不新增配置项，也不需要单独再弹一个对话框。

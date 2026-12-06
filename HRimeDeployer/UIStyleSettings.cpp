@@ -726,6 +726,10 @@ bool UIStyleSettings::UnsetStyleValue(const std::string& key) {
   return true;
 }
 
+bool UIStyleSettings::ReloadFromDisk() {
+  return api_->load_settings(settings_);
+}
+
 bool UIStyleSettings::ApplyStylePatches() {
   const auto apply_layout_compatibility = [&]() {
     return api_->customize_bool(settings_, "style/fullscreen", False) &&
@@ -1000,11 +1004,17 @@ bool UIStyleSettings::GetCmdAscii() {
 }
 
 bool UIStyleSettings::SetCmdAscii(bool enabled) {
-  const std::string value = enabled ? "true" : "false";
-  return PatchFile(HRimeUserDataPath() / L"weasel.custom.yaml",
-                   {{"app_options/cmd.exe/ascii_mode", value},
-                    {"app_options/conhost.exe/ascii_mode", value},
-                    {"app_options/WindowsTerminal.exe/ascii_mode", value}});
+  // 写内存里的 patch 树，由 save_settings 一起落盘。直接改文件会被后面的
+  // save_settings 整份覆盖掉（它写的是内存里那份）。
+  const Bool value = enabled ? True : False;
+  const char* apps[] = {"app_options/cmd.exe/ascii_mode",
+                        "app_options/conhost.exe/ascii_mode",
+                        "app_options/WindowsTerminal.exe/ascii_mode"};
+  for (const char* path : apps) {
+    if (!api_->customize_bool(settings_, path, value))
+      return false;
+  }
+  return true;
 }
 
 UIStyleSettings::SchemaMode UIStyleSettings::GetSchemaMode() {

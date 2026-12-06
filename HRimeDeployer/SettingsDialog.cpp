@@ -468,7 +468,11 @@ void SettingsDialog::UpdatePreviewAnchor() {
   if (!preview_ui_)
     return;
   // 预览只属于「外观」页，其它页要收起来，否则会飘在桌面上。
-  if (tab_ != 0 || preview_rect_.right <= preview_rect_.left) {
+  // 滚出内容区时同样要收起 —— 它是独立的顶层弹窗，不受设置页裁剪，
+  // 留着一个算偏的锚点就会停在窗口外面。
+  const bool out_of_view = preview_rect_.top < content_rect_.top ||
+                           preview_rect_.bottom > content_rect_.bottom;
+  if (tab_ != 0 || preview_rect_.right <= preview_rect_.left || out_of_view) {
     preview_ui_->Hide();
     return;
   }

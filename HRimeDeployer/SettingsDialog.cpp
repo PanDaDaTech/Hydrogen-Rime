@@ -252,9 +252,18 @@ void SettingsDialog::ClipWindowRegion() {
   GetClientRect(&client);
   if (client.right <= 0 || client.bottom <= 0)
     return;
+  // 客户区左上角相对窗口的位置：有非客户区时不能按 0,0 贴，否则整块画面会
+  // 偏出去一圈（右边和下边少画、顶上多一条白边）。
+  POINT origin = {0, 0};
+  ClientToScreen(&origin);
+  RECT window = {0, 0, 0, 0};
+  GetWindowRect(&window);
+  const int dx = origin.x - window.left;
+  const int dy = origin.y - window.top;
   // SetWindowRgn 接管 region 的所有权，不能自己再删。
-  HRGN region = CreateRoundRectRgn(0, 0, client.right + 1, client.bottom + 1,
-                                   Scale(16), Scale(16));
+  HRGN region =
+      CreateRoundRectRgn(dx, dy, dx + client.right + 1, dy + client.bottom + 1,
+                         Scale(12), Scale(12));
   ::SetWindowRgn(m_hWnd, region, TRUE);
 }
 
@@ -1695,6 +1704,22 @@ LRESULT SettingsDialog::OnWindowPosChanged(UINT,
       ::DefWindowProcW(m_hWnd, WM_WINDOWPOSCHANGED, wParam, lParam);
   UpdatePreviewAnchor();
   return result;
+}
+
+// WS_THICKFRAME 给窗口留了一圈非客户区：顶上那条 11px 白边就是它（被对话框
+// 类的背景刷成白色），而 SetWindowRgn 是拿客户区尺寸按窗口坐标贴的，于是右边
+// 和下边又各少画一圈，露出桌面。这里把客户区强行撑满整个窗口，圆角仍由
+// SetWindowRgn 负责，缩放仍走 WM_NCHITTEST 的 HTLEFT / HTBOTTOM 命中码。
+LRESULT SettingsDialog::OnNcCalcSize(UINT,
+                                     WPARAM wParam,
+                                     LPARAM,
+                                     BOOL& handled) {
+  if (wParam != TRUE) {
+    handled = FALSE;
+    return 0;
+  }
+  handled = TRUE;
+  return 0;
 }
 
 LRESULT SettingsDialog::OnSize(UINT, WPARAM wParam, LPARAM, BOOL&) {

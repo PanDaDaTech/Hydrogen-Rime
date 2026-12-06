@@ -105,6 +105,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
 
   BEGIN_MSG_MAP(SettingsDialog)
   MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
+  MESSAGE_HANDLER(WM_NCCALCSIZE, OnNcCalcSize)
   MESSAGE_HANDLER(WM_SIZE, OnSize)
   MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
   MESSAGE_HANDLER(WM_WINDOWPOSCHANGED, OnWindowPosChanged)
@@ -133,6 +134,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   END_MSG_MAP()
 
   LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnNcCalcSize(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnSettingChange(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnGetMinMaxInfo(UINT, WPARAM, LPARAM, BOOL&);

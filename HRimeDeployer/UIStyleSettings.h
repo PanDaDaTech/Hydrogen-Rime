@@ -54,6 +54,15 @@ class UIStyleSettings {
       const std::string& original_color_scheme);
   bool ApplyStylePatches();
 
+  // 输入方案：拼音 / 五笔 86 / 混输。写的就是 rime 的 schema_list，与安装器
+  // 的 InputMode 是同一件事，所以不新增配置项，也不需要单独再弹一个对话框。
+  enum class SchemaMode { kPinyin = 0, kWubi = 1, kMixed = 2 };
+  SchemaMode GetSchemaMode();
+  bool SetSchemaMode(SchemaMode mode);
+  // 词语联想：码表自带 custom.yaml 里的 enable_word_completion。
+  bool GetWordAssoc();
+  bool SetWordAssoc(bool enabled);
+
   RimeCustomSettings* settings() { return settings_; }
   std::wstring font_face;
   std::wstring label_font_face;

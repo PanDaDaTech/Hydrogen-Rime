@@ -1,0 +1,271 @@
+#pragma once
+
+#include "resource.h"
+#include "UIStyleSettings.h"
+#include <CDialogDpiAware.h>
+#include <HRimeUI.h>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+// 统一设置窗口。
+//
+// 原来的「输入法设置」要连着弹两个对话框：先 SwitcherSettingsDialog 让用户勾
+// 一遍输入方案，点确定之后才进 UIStyleSettingsDialog。现在一个窗口装下全部：
+// 输入方案、候选窗样式、配色、用户词典、同步、算法服务都在左边导航里，一次
+// 点开就能看到，不用先点一遍方案。
+//
+// 页面是数据驱动的：每个 Card 由若干 Row 组成，Row 只有五种形态（分段、开关、
+// 滑杆、链接、只读），所以新增一项设置只需要往页面里塞一行，不用再写一套
+// 绘制与命中测试。样式键直接从 hrime::GetStyleKeys() 生成，值类型决定控件。
+class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
+ public:
+  enum { IDD = IDD_STYLE_SETTING };
+
+  SettingsDialog(UIStyleSettings* settings);
+  ~SettingsDialog();
+
+  // 对话框里点过「重新部署」之后，Configurator 不必再部署一次。
+  bool deployed_externally() const { return deployed_externally_; }
+
+ protected:
+  struct Row {
+    enum class Kind { kSegment, kSwitch, kSlider, kLink, kText };
+    Kind kind = Kind::kText;
+    int special = 0;  // RowId：需要特殊读写的行（方案 / 词语联想 / 字体 …）
+    int action = 0;   // ActionId：点击要执行的动作（链接行）
+    std::wstring label;
+    std::wstring hint;
+    std::wstring value_text;            // kText 行右侧的只读值
+    std::vector<std::wstring> options;  // 分段显示的文案
+    std::vector<std::string> values;    // 与 options 对应的配置值
+    int value = 0;                      // 分段下标 / 开关 0|1 / 滑杆数值
+    int min_value = 0;
+    int max_value = 100;
+    const hrime::StyleKeyInfo* key = nullptr;
+    RECT rc = {0, 0, 0, 0};   // 整行
+    RECT ctl = {0, 0, 0, 0};  // 右侧控件
+    std::vector<RECT> cells;  // 分段的每一格
+  };
+
+  struct Card {
+    std::wstring title;
+    RECT rc = {0, 0, 0, 0};
+    std::vector<Row> rows;
+    RECT host = {0, 0, 0, 0};  // 卡片内留给列表/预览的区域
+    bool has_host = false;
+  };
+
+  enum RowId {
+    kRowNone = 0,
+    kRowColorMode = 1,
+    kRowSchema = 2,
+    kRowWordAssoc = 3,
+    kRowFontFace = 4,
+    kRowFontPoint = 5,
+    kRowDictTitle = 6,
+    kRowDictBase = 100,   // + 下标
+    kRowColorItem = 200,  // + 下标
+  };
+
+  enum ActionId {
+    kActChangeFont = 1,
+    kActDictBackup = 2,
+    kActDictRestore = 3,
+    kActDictExport = 4,
+    kActDictImport = 5,
+    kActSyncNow = 6,
+    kActRedeploy = 7,
+    kActRestartService = 8,
+    kActQuitService = 9,
+    kActOpenUser = 10,
+    kActOpenProgram = 11,
+    kActOpenLog = 12,
+  };
+
+  BEGIN_MSG_MAP(SettingsDialog)
+  MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
+  MESSAGE_HANDLER(WM_WINDOWPOSCHANGED, OnWindowPosChanged)
+  MESSAGE_HANDLER(WM_PAINT, OnPaint)
+  MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
+  MESSAGE_HANDLER(WM_DRAWITEM, OnDrawItem)
+  MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTest)
+  MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
+  MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
+  MESSAGE_HANDLER(WM_MOUSELEAVE, OnMouseLeave)
+  MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
+  MESSAGE_HANDLER(WM_LBUTTONDOWN, OnLButtonDown)
+  MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
+  MESSAGE_HANDLER(WM_CTLCOLOREDIT, OnCtlColorEdit)
+  MESSAGE_HANDLER(WM_CTLCOLORLISTBOX, OnCtlColorListBox)
+  MESSAGE_HANDLER(WM_DPICHANGED, OnDpiChanged)
+  MESSAGE_HANDLER(WM_TIMER, OnTimer)
+  MESSAGE_HANDLER(WM_CLOSE, OnClose)
+  COMMAND_ID_HANDLER(IDOK, OnOK)
+  COMMAND_ID_HANDLER(IDCANCEL, OnCancel)
+  COMMAND_HANDLER(IDC_COLOR_LIST, LBN_SELCHANGE, OnColorSettingSelChange)
+  COMMAND_HANDLER(IDC_SET_COLOR, BN_CLICKED, OnSetColor)
+  CHAIN_MSG_MAP(CDialogDpiAware<SettingsDialog>)
+  END_MSG_MAP()
+
+  LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnWindowPosChanged(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnPaint(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnDrawItem(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnNcHitTest(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnSetCursor(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnMouseMove(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnMouseLeave(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnMouseWheel(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnLButtonDown(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnLButtonUp(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnCtlColorEdit(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnCtlColorListBox(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnDpiChanged(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnTimer(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnClose(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnOK(WORD, WORD, HWND, BOOL&);
+  LRESULT OnCancel(WORD, WORD, HWND, BOOL&);
+  LRESULT OnColorSettingSelChange(WORD, WORD, HWND, BOOL&);
+  LRESULT OnSetColor(WORD, WORD, HWND, BOOL&);
+
+  // ---- 页面 -------------------------------------------------------------
+  void BuildPages();
+  void BuildLookPage(std::vector<Card>* cards);
+  void BuildInputPage(std::vector<Card>* cards);
+  void BuildCandidatePage(std::vector<Card>* cards);
+  void BuildAdvancedPage(std::vector<Card>* cards);
+  void BuildColorPage(std::vector<Card>* cards);
+  void BuildDictPage(std::vector<Card>* cards);
+  void BuildServicePage(std::vector<Card>* cards);
+
+  Row MakeStyleRow(const char* key);
+  Row MakeSegment(int id,
+                  const wchar_t* label,
+                  std::vector<std::wstring> options);
+  Row MakeSwitch(int id, const wchar_t* label, const wchar_t* hint);
+  Row MakeSlider(int id, const wchar_t* label, int min, int max, int value);
+  Row MakeLink(int action,
+               const wchar_t* label,
+               const wchar_t* ctl_text,
+               const wchar_t* hint);
+
+  void LoadRowValue(Row* row);
+  bool ApplyRow(Row* row);
+  void SyncRowValues();
+
+  // ---- 字典 / 同步 / 服务 -----------------------------------------------
+  void ReloadDicts();
+  void RunAction(int action);
+  bool PickOpenFile(std::wstring* path, const wchar_t* title) const;
+  bool PickSaveFile(std::wstring* path,
+                    const wchar_t* title,
+                    const wchar_t* default_name) const;
+  void FlashStatus(const std::wstring& text, bool error);
+  void SetSavedFeedback();
+
+  // ---- 配色页面 ---------------------------------------------------------
+  std::string ActiveSchemeId() const;
+  void PopulateColorSettings();
+  void UpdateColorValue();
+  void UpdatePreview();
+
+  // ---- 外观辅助 ---------------------------------------------------------
+  int Scale(int value) const;
+  void BuildPalette();
+  void BuildFonts();
+  void DeleteFonts();
+  void ApplyWindowChrome();
+  void PrepareControls();
+  void LoadLogo();
+  void Layout();
+  void UpdatePreviewAnchor();
+  void DrawChrome(HDC hdc);
+  void DrawNav(HDC hdc);
+  void DrawCard(HDC hdc, const Card& card);
+  void DrawRow(HDC hdc, const Row& row);
+  void DrawButton(const DRAWITEMSTRUCT& dis);
+  void DrawCloseGlyph(HDC hdc);
+  void DrawLogo(HDC hdc);
+  int HitTest(POINT pt) const;  // 返回 row_index_ 下标，-1 表示没有
+  Row* RowAt(POINT pt);
+  int RowIndexOf(const Row* row) const;
+  void InvalidateRow(int index);
+  Row* FindSpecial(int special);
+  void SetTab(int tab);
+  void ScrollTo(int offset);
+
+  UIStyleSettings* settings_;
+  bool loaded_ = false;
+  bool saved_ = false;
+  bool deployed_externally_ = false;
+
+  UIStyleSettings::ColorMode color_mode_ =
+      UIStyleSettings::ColorMode::kFollowSystem;
+  UIStyleSettings::SchemaMode schema_mode_ =
+      UIStyleSettings::SchemaMode::kMixed;
+  bool word_assoc_ = true;
+  int font_point_ = 12;
+
+  std::vector<Card> cards_;
+  std::vector<Row*> row_index_;
+  std::vector<std::wstring> tab_labels_;
+  RECT tab_rects_[8] = {};
+  int tab_ = 0;
+  int tab_count_ = 0;
+  int scroll_y_ = 0;
+  int scroll_max_ = 0;
+
+  std::vector<ColorSettingInfo> color_settings_;
+  int selected_color_ = 0;
+  std::set<std::string> modified_schemes_;
+  std::map<std::string, std::vector<ColorSettingInfo>> original_colors_;
+  std::string original_color_scheme_;
+
+  std::vector<std::wstring> dicts_;
+  int selected_dict_ = -1;
+  std::wstring status_text_;
+  bool status_error_ = false;
+  UINT_PTR status_timer_ = 0;
+  UINT_PTR saved_timer_ = 0;
+
+  CListBox color_list_;
+  CEdit color_value_;
+  CButton set_color_;
+  CButton cancel_button_;
+  std::unique_ptr<hrime::UI> preview_ui_;
+  hrime::Context preview_context_;
+  hrime::Status preview_status_;
+
+  UINT dpi_ = 96;
+  struct Palette {
+    COLORREF page, card, field, border, divider, text, text_muted, primary,
+        on_primary, chip_bg, chip_text, hover_fill, hover_border;
+  } palette_ = {};
+  HFONT font_title_ = nullptr;
+  HFONT font_section_ = nullptr;
+  HFONT font_body_ = nullptr;
+  HFONT font_small_ = nullptr;
+  HICON logo_ = nullptr;
+  HBRUSH page_brush_ = nullptr;
+  HBRUSH card_brush_ = nullptr;
+  HBRUSH field_brush_ = nullptr;
+
+  RECT logo_rect_ = {0, 0, 0, 0};
+  RECT close_rect_ = {0, 0, 0, 0};
+  RECT content_rect_ = {0, 0, 0, 0};
+  RECT preview_rect_ = {0, 0, 0, 0};
+  RECT well_color_rect_ = {0, 0, 0, 0};
+  LONG divider_y_ = 0;
+  LONG footer_line_y_ = 0;
+
+  int hot_ = -1;  // 当前悬停：RowId 或 kRowActionBase+n
+  int pressed_ = -1;
+  bool scrolling_ = false;
+  int drag_scroll_origin_ = 0;
+  POINT drag_origin_ = {0, 0};
+  bool tracking_leave_ = false;
+};

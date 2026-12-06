@@ -60,18 +60,9 @@ void HRimeServerApp::SetupMenuHandlers() {
   m_server.AddMenuHandler(ID_HRIMETRAY_DEPLOY,
                           std::bind(execute, dir / L"WeaselDeployer.exe",
                                     std::wstring(L"/deploy")));
+  // 词典管理、同步、算法服务、三个文件夹都搬进了设置窗口，托盘只留
+  // 打开设置、重新部署和退出三项，免得菜单一长串还要一项项找。
   m_server.AddMenuHandler(
       ID_HRIMETRAY_SETTINGS,
       std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring()));
-  m_server.AddMenuHandler(
-      ID_HRIMETRAY_DICT_MANAGEMENT,
-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/dict")));
-  m_server.AddMenuHandler(
-      ID_HRIMETRAY_SYNC,
-      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/sync")));
-  m_server.AddMenuHandler(ID_HRIMETRAY_INSTALLDIR, std::bind(explore, dir));
-  m_server.AddMenuHandler(ID_HRIMETRAY_USERCONFIG,
-                          std::bind(explore, HRimeUserDataPath()));
-  m_server.AddMenuHandler(ID_HRIMETRAY_LOGDIR,
-                          std::bind(explore, HRimeLogPath()));
 }

@@ -1,9 +1,8 @@
 ﻿#include "stdafx.h"
 #include "HRimeDeployer.h"
 #include "Configurator.h"
-#include "SwitcherSettingsDialog.h"
+#include "SettingsDialog.h"
 #include "UIStyleSettings.h"
-#include "UIStyleSettingsDialog.h"
 #include "DictManagementDialog.h"
 #include <HRimeConstants.h>
 #include <HRimeIPC.h>
@@ -166,29 +165,18 @@ void Configurator::Initialize() {
   rime_api->deployer_initialize(NULL);
 }
 
-static bool configure_switcher(RimeLeversApi* api,
-                               RimeSwitcherSettings* switchcer_settings,
-                               bool* reconfigured) {
-  RimeCustomSettings* settings = (RimeCustomSettings*)switchcer_settings;
-  if (!api->load_settings(settings))
-    return false;
-  SwitcherSettingsDialog dialog(switchcer_settings);
-  if (dialog.DoModal() == IDOK) {
-    if (api->save_settings(settings))
-      *reconfigured = true;
-    return true;
-  }
-  return false;
-}
-
 static bool configure_ui(RimeLeversApi* api,
                          UIStyleSettings* ui_style_settings,
-                         bool* reconfigured) {
+                         bool* reconfigured,
+                         bool* deployed_in_dialog) {
   RimeCustomSettings* settings = ui_style_settings->settings();
   if (!api->load_settings(settings))
     return false;
-  UIStyleSettingsDialog dialog(ui_style_settings);
-  if (dialog.DoModal() == IDOK) {
+  SettingsDialog dialog(ui_style_settings);
+  const INT_PTR result = dialog.DoModal();
+  // 用户在设置页里点过「重新部署」，收尾时不必再部署一遍。
+  *deployed_in_dialog = dialog.deployed_externally();
+  if (result == IDOK) {
     if (api->save_settings(settings))
       *reconfigured = true;
     return true;
@@ -205,22 +193,21 @@ int Configurator::Run(bool installing) {
     return 1;
 
   bool reconfigured = false;
+  bool deployed_in_dialog = false;
 
-  RimeSwitcherSettings* switcher_settings = api->switcher_settings_init();
   UIStyleSettings ui_style_settings;
-
-  bool skip_switcher_settings =
-      installing && !api->is_first_run((RimeCustomSettings*)switcher_settings);
-  bool skip_ui_style_settings =
+  const bool skip_ui_style_settings =
       installing && !api->is_first_run(ui_style_settings.settings());
 
-  (skip_switcher_settings ||
-   configure_switcher(api, switcher_settings, &reconfigured)) &&
-      (skip_ui_style_settings ||
-       configure_ui(api, &ui_style_settings, &reconfigured));
+  if (!skip_ui_style_settings) {
+    // 只开一个窗口。原来这里先弹「方案菜单设置」让用户勾一遍输入方案，
+    // 点确定之后才进设置页 —— 那个多出来的步骤就是用户抱怨的「每次都要
+    // 先点一次方案」。方案选择现在在设置页的「输入」里。
+    configure_ui(api, &ui_style_settings, &reconfigured, &deployed_in_dialog);
+  }
 
-  api->custom_settings_destroy((RimeCustomSettings*)switcher_settings);
-
+  if (deployed_in_dialog)
+    return 0;
   if (installing || reconfigured) {
     return UpdateWorkspace(reconfigured);
   }

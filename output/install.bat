@@ -13,7 +13,7 @@ echo stopping service from an older version.
 call stop_service.bat
 
 echo configuring preset input schemas...
-WeaselDeployer.exe /install
+HRimeDeployer.exe /install
 
 echo administrative permissions required. detecting permissions...
 net session >nul 2>&1
@@ -32,25 +32,25 @@ if errorlevel 2 goto win7_x64_install
 if errorlevel 1 goto xp_install
 
 :win7_install
-WeaselSetup.exe %install_option%
-rem regsvr32.exe /s "%CD%\weasel.dll"
+HRimeSetup.exe %install_option%
+rem regsvr32.exe /s "%CD%\hrime.dll"
 goto next
 
 :win7_x64_install
-WeaselSetupx64.exe %install_option%
-rem regsvr32.exe /s "%CD%\weasel.dll"
-rem regsvr32.exe /s "%CD%\weaselx64.dll"
+HRimeSetupx64.exe %install_option%
+rem regsvr32.exe /s "%CD%\hrime.dll"
+rem regsvr32.exe /s "%CD%\hrimex64.dll"
 goto next
 
 :xp_install
-WeaselSetup.exe %install_option%
+HRimeSetup.exe %install_option%
 goto next
 
 :next
-reg add "HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run" /v WeaselServer /t REG_SZ /d "%CD%\WeaselServer.exe" /f
+reg add "HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Run" /v HRimeServer /t REG_SZ /d "%CD%\HRimeServer.exe" /f
 
 :done
-start WeaselServer.exe
+start HRimeServer.exe
 
 if /i "%2" == "/register" pause
 echo installed.

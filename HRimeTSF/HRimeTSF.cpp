@@ -194,7 +194,7 @@ ExitError:
 
 STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   std::wstring _ToggleImeOnOpenClose{};
-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
   if (InServerBackoff())
@@ -272,7 +272,7 @@ static int CountServerProcess() {
   pe.dwSize = sizeof(pe);
   if (Process32First(snap, &pe)) {
     do {
-      if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
+      if (_wcsicmp(pe.szExeFile, L"HRimeServer.exe") == 0)
         count++;
     } while (Process32Next(snap, &pe));
   }

@@ -1,4 +1,4 @@
-﻿// HRimeServer.cpp : main source file for WeaselServer.exe
+﻿// HRimeServer.cpp : main source file for HRimeServer.exe
 //
 //	WTL MessageLoop 封装了消息循环. 实现了 getmessage/dispatchmessage....
 

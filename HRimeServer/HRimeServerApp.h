@@ -17,7 +17,7 @@ namespace fs = std::filesystem;
 class HRimeServerApp {
  public:
   static bool execute(const fs::path& cmd, const std::wstring& args) {
-    const int show = cmd.filename().wstring() == L"WeaselDeployer.exe"
+    const int show = cmd.filename().wstring() == L"HRimeDeployer.exe"
                          ? SW_HIDE
                          : SW_SHOWNORMAL;
     return (uintptr_t)ShellExecuteW(NULL, NULL, cmd.c_str(), args.c_str(), NULL,

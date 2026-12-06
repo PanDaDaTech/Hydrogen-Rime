@@ -35,7 +35,7 @@ RimeLeversApi* GetLeversApi() {
 }
 
 void PrintDictCliUsage() {
-  std::wcerr << L"Usage: WeaselDeployer.exe /dict <command> [arguments]\n"
+  std::wcerr << L"Usage: HRimeDeployer.exe /dict <command> [arguments]\n"
              << L"Commands:\n"
              << L"  list\n"
              << L"  backup <dict-name>\n"
@@ -44,11 +44,11 @@ void PrintDictCliUsage() {
              << L"  import <dict-name> <text-file>\n";
 }
 
-// Reads the installer's feature selection from HKCU\Software\Rime\Weasel.
+// Reads the installer's feature selection from HKCU\Software\Rime\HRime.
 static std::wstring GetInstallerSetting(const wchar_t* name,
                                         const wchar_t* fallback) {
   std::wstring value = fallback;
-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel", name, value);
+  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime", name, value);
   return value;
 }
 
@@ -164,10 +164,10 @@ static bool NormalizeCustomYaml(std::string* inout) {
   return true;
 }
 
-// 把自带 Win11 主题写进 weasel.custom.yaml，覆盖第三方皮肤。
+// 把自带 Win11 主题写进 hrime.custom.yaml，覆盖第三方皮肤。
 static void EnsureHRimeCustomSettings() {
   const std::filesystem::path file_path =
-      HRimeUserDataPath() / L"weasel.custom.yaml";
+      HRimeUserDataPath() / L"hrime.custom.yaml";
   std::string content;
   {
     std::ifstream in(file_path, std::ios::binary);
@@ -198,6 +198,9 @@ std::filesystem::path UserDataSyncDir(RimeApi* rime) {
 }  // namespace
 
 Configurator::Configurator() {
+  // 改名前的配置还在 weasel.custom.yaml 里，先搬成 hrime.custom.yaml，
+  // 否则下面几个函数读到的是一份空白配置。
+  MigrateLegacyUserConfig();
   CreateDefaultCustomSettings();
   CreateSchemaCustomSettings();
   EnsureHRimeCustomSettings();
@@ -214,7 +217,7 @@ void Configurator::Initialize() {
   hrime_traits.distribution_name = distribution_name.c_str();
   hrime_traits.distribution_code_name = HRIME_CODE_NAME;
   hrime_traits.distribution_version = HRIME_PRODUCT_VERSION;
-  hrime_traits.app_name = "rime.weasel";
+  hrime_traits.app_name = "rime.hrime";
   std::string log_dir = HRimeLogPath().u8string();
   hrime_traits.log_dir = log_dir.c_str();
   RimeApi* rime_api = rime_get_api();
@@ -300,7 +303,7 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     // 部署耗时记进日志：慢的时候要能一眼看出是编字典还是只合并配置。
     LOG(INFO) << "rime deploy finished in " << (GetTickCount64() - started)
               << " ms";
-    rime->deploy_config_file("weasel.yaml", "config_version");
+    rime->deploy_config_file("hrime.yaml", "config_version");
   }
 
   CloseHandle(hMutex);  // should be closed before resuming service.

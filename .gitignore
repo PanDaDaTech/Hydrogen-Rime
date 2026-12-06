@@ -20,7 +20,7 @@ compile_commands.json
 /output/Win32/*.lib
 /output/*.exe
 /output/rime.dll
-/output/weasel*.dll
+/output/hrime*.dll
 /output/*.ime
 /output/HRimeLanguageProfile.ps1
 /output/*.txt

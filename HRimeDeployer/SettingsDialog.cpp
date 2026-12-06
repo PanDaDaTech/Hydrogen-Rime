@@ -1906,7 +1906,7 @@ void SettingsDialog::SetSavedFeedback() {
 LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   if (!settings_)
     return 0;
-  // 先把磁盘上的 weasel.custom.yaml 重新读进来：用户可能在本窗口开着的时候
+  // 先把磁盘上的 hrime.custom.yaml 重新读进来：用户可能在本窗口开着的时候
   // 用记事本改了 app_schemas，不重读的话 save_settings 会用内存里那份旧树
   // 把改动整份覆盖掉。
   settings_->ReloadFromDisk();
@@ -2206,7 +2206,7 @@ void SettingsDialog::RunAction(int action) {
     case kActEditAppSchemas: {
       const bool ok = settings_actions::OpenAppSchemaConfig();
       FlashStatus(
-          ok ? L"改完保存，重新部署后生效" : L"打不开 weasel.custom.yaml", !ok);
+          ok ? L"改完保存，重新部署后生效" : L"打不开 hrime.custom.yaml", !ok);
       break;
     }
     case kActBackupExport: {

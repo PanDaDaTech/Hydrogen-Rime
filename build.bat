@@ -113,7 +113,7 @@ rem parse the command line options
   if "%1" == "rime" set build_rime=1
   if "%1" == "librime" set build_rime=1
   if "%1" == "hrime" set build_hrime=1
-  if "%1" == "weasel" set build_hrime=1
+  if "%1" == "hrime" set build_hrime=1
   if "%1" == "installer" set build_installer=1
   if "%1" == "arm64" set build_arm64=1
   if "%1" == "all" (
@@ -137,10 +137,10 @@ if %build_rime% == 0 (
   set build_hrime=1
 )))))
 
-rem quit WeaselServer.exe before building
+rem quit HRimeServer.exe before building
 cd /d %HRIME_ROOT%
-if exist output\WeaselServer.exe (
-  output\WeaselServer.exe /q
+if exist output\HRimeServer.exe (
+  output\HRimeServer.exe /q
 )
 
 rem build booost
@@ -229,15 +229,15 @@ if not defined HRIME_X64_ONLY (
   msbuild.exe hrime.sln %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /fl1 %build_sdk_option%
   if errorlevel 1 goto error
 )
-rem x64-only 仍然要出安装包，而安装器本身（WeaselSetup）在 sln 里只映射到
+rem x64-only 仍然要出安装包，而安装器本身（HRimeSetup）在 sln 里只映射到
 rem Win32，x64 配置下会被跳过。整台 Win32 编一遍要八九分钟，但这个小工程
 rem 只依赖 kernel32，单独编十几秒，够 installer 打包用了。
 if defined HRIME_X64_ONLY if %build_installer% == 1 (
   rem 单独编工程时没有 SolutionDir，而 vcxproj 用 $(SolutionDir)output\ 作
   rem 输出目录，不传就会落到 HRimeSetup\output\ 里去。
   rem TargetName 不传的话 MSBuild 认为产物叫 HRimeSetup.exe（工程名），
-  rem 与实际 Link.OutputFile 的 WeaselSetup.exe 不一致，会报 MSB8012。
-  msbuild.exe HRimeSetup\HRimeSetup.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ /p:TargetName=WeaselSetup /fl1 %build_sdk_option%
+  rem 与实际 Link.OutputFile 的 HRimeSetup.exe 不一致，会报 MSB8012。
+  msbuild.exe HRimeSetup\HRimeSetup.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ /p:TargetName=HRimeSetup /fl1 %build_sdk_option%
   if errorlevel 1 goto error
 )
 
@@ -247,7 +247,7 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
   popd
 
-  copy arm64x_wrapper\weaselARM64X.dll output
+  copy arm64x_wrapper\hrimeARM64X.dll output
   if errorlevel 1 goto error
 )
 
@@ -276,20 +276,20 @@ rem 失败不影响出包（拿不到缓存就是回到老样子）。
 
   rem 部署器从 HKCU 读用户目录，先指到临时目录，跑完再还原。
   set "OLD_USER_DIR="
-  reg query "HKCU\Software\Rime\Weasel" /v RimeUserDir >nul 2>nul
+  reg query "HKCU\Software\Rime\HRime" /v RimeUserDir >nul 2>nul
   if not errorlevel 1 (
-    for /f "tokens=3" %%i in ('reg query "HKCU\Software\Rime\Weasel" /v RimeUserDir ^| findstr /i RimeUserDir') do set "OLD_USER_DIR=%%i"
+    for /f "tokens=3" %%i in ('reg query "HKCU\Software\Rime\HRime" /v RimeUserDir ^| findstr /i RimeUserDir') do set "OLD_USER_DIR=%%i"
   )
-  reg add "HKCU\Software\Rime\Weasel" /v RimeUserDir /t REG_SZ /d "%PREBUILT_DIR%" /f >nul
+  reg add "HKCU\Software\Rime\HRime" /v RimeUserDir /t REG_SZ /d "%PREBUILT_DIR%" /f >nul
 
   pushd output
-  WeaselDeployer.exe /deploy
+  HRimeDeployer.exe /deploy
   popd
 
   if defined OLD_USER_DIR (
-    reg add "HKCU\Software\Rime\Weasel" /v RimeUserDir /t REG_SZ /d "%OLD_USER_DIR%" /f >nul
+    reg add "HKCU\Software\Rime\HRime" /v RimeUserDir /t REG_SZ /d "%OLD_USER_DIR%" /f >nul
   ) else (
-    reg delete "HKCU\Software\Rime\Weasel" /v RimeUserDir /f >nul 2>nul
+    reg delete "HKCU\Software\Rime\HRime" /v RimeUserDir /f >nul 2>nul
   )
 
   if exist "%PREBUILT_DIR%\build\" (
@@ -402,8 +402,10 @@ rem ---------------------------------------------------------------------------
       echo     - rime_mint
     )
   )
-  rem rime-ice ships its own weasel.yaml; keep ours (single Win11 theme)
-  copy /y "%HRIME_ROOT%\resource\weasel.yaml" output\data\weasel.yaml >nul
+  rem 上游 rime-ice 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
+  rem 只读 hrime.yaml，那份留着没人读、还容易被当成有效配置去改，直接删掉。
+  if exist output\data\weasel.yaml del /q output\data\weasel.yaml
+  copy /y "%HRIME_ROOT%\resource\hrime.yaml" output\data\hrime.yaml >nul
   rem strip rime_mint's reverse-lookup refs to the schemes we just removed,
   rem and narrow default.yaml's schema_list to what actually ships
   powershell -NoProfile -ExecutionPolicy Bypass -File "%HRIME_ROOT%\resource\trim_data.ps1" -DataDir "%HRIME_ROOT%\output\data"

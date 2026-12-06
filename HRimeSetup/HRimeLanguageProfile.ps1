@@ -76,9 +76,11 @@ if ($Library) {
 $legacyLayouts = @(Get-ChildItem `
     'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Keyboard Layouts' |
   Where-Object {
+    # 旧版把 IME 文件叫 weasel.ime；升级后 System32 里那份已经删了，
+    # 但语言列表里还挂着它，要一并识别出来清掉，否则会留一个死项。
     $imeFile = $_.GetValue('Ime File')
     $_.PSChildName -match '^[0-9a-f]{8}$' -and
-    $imeFile -is [string] -and $imeFile -ieq 'weasel.ime'
+    $imeFile -is [string] -and $imeFile -imatch '^(weasel|hrime)\.ime$'
   })
 $legacyIds = @($legacyLayouts | ForEach-Object { $_.PSChildName })
 $substitutesPath = 'Registry::HKEY_CURRENT_USER\Keyboard Layout\Substitutes'

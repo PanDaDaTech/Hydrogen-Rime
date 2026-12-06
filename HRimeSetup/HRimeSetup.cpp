@@ -1,4 +1,4 @@
-﻿// HRimeSetup.cpp : main source file for WeaselSetup.exe
+﻿// HRimeSetup.cpp : main source file for HRimeSetup.exe
 //
 
 #include "stdafx.h"
@@ -61,7 +61,7 @@ static int CustomInstall(bool installing) {
   std::wstring user_dir;
   (void)installing;
 
-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
+  const WCHAR KEY[] = L"Software\\Rime\\HRime";
   HKEY hKey;
   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
   if (ret == ERROR_SUCCESS) {
@@ -119,13 +119,13 @@ static int CustomInstall(bool installing) {
   if (_has_installed && !installing) {
     std::wstring dir(install_dir());
     std::thread th([dir]() {
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"/q",
+      ShellExecuteW(NULL, NULL, (dir + L"\\HRimeServer.exe").c_str(), L"/q",
                     NULL, SW_SHOWNORMAL);
       Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"",
-                    NULL, SW_SHOWNORMAL);
+      ShellExecuteW(NULL, NULL, (dir + L"\\HRimeServer.exe").c_str(), L"", NULL,
+                    SW_SHOWNORMAL);
       Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselDeployer.exe").c_str(),
+      ShellExecuteW(NULL, NULL, (dir + L"\\HRimeDeployer.exe").c_str(),
                     L"/deploy", NULL, SW_HIDE);
     });
     th.detach();
@@ -153,7 +153,7 @@ static int Run(LPTSTR lpCmdLine) {
     } else {
       MessageBox(
           NULL,
-          L"Usage: WeaselSetup.exe [options]\n"
+          L"Usage: HRimeSetup.exe [options]\n"
           L"/? or /help    - Show this help message\n"
           L"/u             - Uninstall HRime\n"
           L"/i             - Install HRime\n"
@@ -176,24 +176,24 @@ static int Run(LPTSTR lpCmdLine) {
   }
 
   if (auto res = GetParamByPrefix(lpCmdLine, L"/userdir:")) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                           L"RimeUserDir", res, REG_SZ);
   }
 
   if (!wcscmp(L"/ls", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                           L"Language", L"chs", REG_SZ);
   } else if (!wcscmp(L"/le", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                           L"Language", L"eng", REG_SZ);
   }
 
   if (!wcscmp(L"/toggleime", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                           L"ToggleImeOnOpenClose", L"yes", REG_SZ);
   }
   if (!wcscmp(L"/toggleascii", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                           L"ToggleImeOnOpenClose", L"no", REG_SZ);
   }
   if (!IsProcAdmin()) {

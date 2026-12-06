@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #define HRIME_CODE_NAME "HRime"
-#define HRIME_REG_KEY L"Software\\Rime\\Weasel"
+#define HRIME_REG_KEY L"Software\\Rime\\HRime"
 #define RIME_REG_KEY L"Software\\Rime"
 
 #define STRINGIZE(x) #x

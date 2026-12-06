@@ -1,4 +1,4 @@
-target("WeaselSetup")
+target("HRimeSetup")
   set_kind("binary")
   add_files("./*.cpp")
   add_rules("add_rcfiles", "use_hrimeconstants", "subwin")
@@ -30,7 +30,7 @@ target("WeaselSetup")
   after_build(function(target)
       os.cp("$(projectdir)/HRimeSetup/HRimeLanguageProfile.ps1", target:targetdir())
       os.cp("$(projectdir)/HRimeSetup/HRimeLanguageProfile.ps1", "$(projectdir)/output")
-      os.cp(path.join(target:targetdir(), "WeaselSetup.exe"), "$(projectdir)/output")
+      os.cp(path.join(target:targetdir(), "HRimeSetup.exe"), "$(projectdir)/output")
       -- The debug symbol file follows the name of the target, so pick it up by
       -- pattern instead of guessing the exact file name.
       for _, pdb in ipairs(os.files(path.join(target:targetdir(), "*.pdb"))) do

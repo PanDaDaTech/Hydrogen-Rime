@@ -164,7 +164,7 @@ jobs:
           HRIME_SKIP_RIME_CLEAN: ${{ steps.cache-librime.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
-          # "rime" builds librime so include/rime_api.h exists; "weasel" is
+          # "rime" builds librime so include/rime_api.h exists; "hrime" is
           # required because build.bat jumps to :end before the installer
           # step when it is not set
           $full = -not $env:HRIME_X64_ONLY

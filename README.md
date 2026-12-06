@@ -54,7 +54,7 @@
 - 候选窗只显示候选词本身，不再附带拼音音节与〔…〕注记。
 - 界面风格设置页改为「配色方案 / 候选样式」两个标签页：只想换配色时不必再翻样式项，标签页内即时预览。
 - 应用图标换成 HRime 的新图标（安装包、程序、托盘、语言栏同款）。
-- 源码、工程、目录与类名统一改为 HRime 命名（`hrime.sln`、`HRime*` 目录）；对外仍保留 `WeaselServer.exe`、`WeaselDeployer.exe`、`WeaselSetup.exe`、`weasel*.dll`、`Software\Rime\Weasel`、`weasel.yaml` 等兼容标识，旧版本可直接覆盖升级。
+- 源码、工程、目录、类名与对外标识全部统一为 HRime 命名：`hrime.sln`、`HRime*` 目录、`HRimeServer.exe`、`HRimeDeployer.exe`、`HRimeSetup.exe`、`hrime*.dll` / `hrime.ime`、`Software\Rime\HRime`、`hrime.yaml`。装过改名前的旧版本可以直接覆盖升级，安装包会先调用旧版卸载器清掉旧文件与语言栏登记，再把用户数据目录、界面语言、日志级别迁到新键。
 - 安装包文件名、卸载项、开始菜单、程序集信息统一为 轻韵 HRime。
 
 ## 安装
@@ -79,8 +79,8 @@ hrime-0.18.0.0-installer.exe /S /NOASS   :: 关闭词语联想
 安装器会自动处理服务启动，不会重启外壳进程。若要把输入法固化进 PE 镜像：
 
 1. 正常安装，或把程序目录整体复制到镜像。
-2. 将 `WeaselServer.exe`、`WeaselDeployer.exe`、`rime.dll`、`weasel*.dll` 与 `data\` 放到镜像内固定路径。
-3. 在 PE 启动脚本中执行一次 `WeaselDeployer.exe /deploy`，随后启动 `WeaselServer.exe`。
+2. 将 `HRimeServer.exe`、`HRimeDeployer.exe`、`rime.dll`、`hrime*.dll` 与 `data\` 放到镜像内固定路径。
+3. 在 PE 启动脚本中执行一次 `HRimeDeployer.exe /deploy`，随后启动 `HRimeServer.exe`。
 4. 用户目录默认写入 `%APPDATA%\Rime`，PE 下通常是 `X:\Users\Default\AppData\Roaming\Rime`；RAM 盘上的改动重启即失效，需要持久化时请写进镜像。
 
 ## 使用

@@ -250,7 +250,7 @@ SettingsDialog::Row SettingsDialog::MakeStyleRow(const char* key) {
       // 字符串类（label_format / mark_text）用只读行展示当前值：
       // 它们是格式串，塞进滑杆或分段都会写坏，还不如老实显示。
       row.kind = Row::Kind::kText;
-      row.hint = L"这项是格式串，需要时在 weasel.custom.yaml 里改";
+      row.hint = L"这项是格式串，需要时在 hrime.custom.yaml 里改";
       break;
   }
   LoadRowValue(&row);
@@ -729,7 +729,7 @@ void SettingsDialog::BuildAboutPage(std::vector<Card>* cards) {
   Row ui;
   ui.kind = Row::Kind::kText;
   ui.label = L"界面基础";
-  ui.value_text = L"weasel / WTL / Direct2D";
+  ui.value_text = L"HRime / WTL / Direct2D";
   credits.rows.push_back(ui);
   Row body;
   body.kind = Row::Kind::kText;

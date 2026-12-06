@@ -54,7 +54,7 @@ class UIStyleSettings {
       const std::string& original_color_scheme);
   bool ApplyStylePatches();
   // 保存前重新从磁盘读一次：用户可能在设置页开着的时候改了
-  // weasel.custom.yaml（比如 app_schemas），内存里没有这份改动，
+  // hrime.custom.yaml（比如 app_schemas），内存里没有这份改动，
   // 直接 save_settings 会把它们覆盖掉。
   bool ReloadFromDisk();
 
@@ -75,7 +75,7 @@ class UIStyleSettings {
   // 用户词频：两个码表的 enable_user_dict，关掉就不再学新词。
   bool GetUserDict();
   bool SetUserDict(bool enabled);
-  // 命令行窗口默认英文：weasel.custom.yaml 里 cmd.exe / conhost.exe 的
+  // 命令行窗口默认英文：hrime.custom.yaml 里 cmd.exe / conhost.exe 的
   // ascii_mode，跟 rime 自带 app_options 是同一套机制。
   bool GetCmdAscii();
   bool SetCmdAscii(bool enabled);

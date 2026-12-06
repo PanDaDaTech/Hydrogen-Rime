@@ -31,7 +31,7 @@ static int ShowHelp() {
                MB_ICONINFORMATION | MB_OK);
   } else {
     MessageBox(NULL,
-               L"Usage: WeaselDeployer.exe [options]\n"
+               L"Usage: HRimeDeployer.exe [options]\n"
                L"/? or /help\t\t- Show this help message\n"
                L"/deploy\t\t- Update Workspace\n"
                L"/dict\t\t- Manage dictionary\n"

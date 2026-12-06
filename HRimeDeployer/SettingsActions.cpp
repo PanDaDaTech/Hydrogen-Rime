@@ -121,7 +121,7 @@ std::wstring InstallDir() {
 }
 
 bool OpenAppSchemaConfig() {
-  const fs::path path = HRimeUserDataPath() / L"weasel.custom.yaml";
+  const fs::path path = HRimeUserDataPath() / L"hrime.custom.yaml";
   std::error_code ec;
   if (!fs::exists(path, ec)) {
     std::ofstream out(path, std::ios::trunc);
@@ -248,7 +248,7 @@ bool Redeploy() {
     return false;
   RimeApi* rime = rime_get_api();
   rime->deploy();
-  rime->deploy_config_file("weasel.yaml", "config_version");
+  rime->deploy_config_file("hrime.yaml", "config_version");
   return true;
 }
 

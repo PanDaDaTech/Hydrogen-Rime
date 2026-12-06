@@ -35,10 +35,15 @@ inline std::wstring getUsername() {
 // data directories
 std::filesystem::path HRimeSharedDataPath();
 std::filesystem::path HRimeUserDataPath();
+
+// 改名前的版本把用户配置写在 user data 下的 weasel.custom.yaml，新版读的是
+// hrime.custom.yaml。首次运行时把旧文件搬过来，用户的字号、配色、
+// app_options、app_schemas 不用重配一遍。幂等：新文件已存在就什么都不做。
+void MigrateLegacyUserConfig();
 inline fs::path HRimeLogPath() {
   WCHAR _path[MAX_PATH] = {0};
   // default location
-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
+  ExpandEnvironmentStringsW(L"%TEMP%\\rime.hrime", _path, _countof(_path));
   fs::path path = fs::path(_path);
   if (!fs::exists(path)) {
     fs::create_directories(path);
@@ -218,7 +223,7 @@ inline LONG RegGetStringValue(HKEY key,
 
 inline LANGID get_language_id() {
   std::wstring lang{};
-  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                         L"Language", lang) == ERROR_SUCCESS) {
     if (lang == L"eng")
       return MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
@@ -261,7 +266,7 @@ inline void SetHRimeLogLevel(int level) {
 }
 
 inline void LoadHRimeLogLevelFromRegistry() {
-  constexpr const LPCWSTR key = L"Software\\Rime\\Weasel";
+  constexpr const LPCWSTR key = L"Software\\Rime\\HRime";
   constexpr const LPCWSTR value = L"LogLevel";
   DWORD type = 0;
   DWORD data = 0;

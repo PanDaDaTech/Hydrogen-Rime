@@ -12,7 +12,7 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
 
 $tipHRime = '0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}'
 $tipPinyin = '0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}'
-$registryPath = 'HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel'
+$registryPath = 'HKLM:\SOFTWARE\WOW6432Node\Rime\HRime'
 
 function Invoke-Setup([string]$Path, [string]$Arguments) {
   Write-Output ('Running: ' + $Path + ' ' + $Arguments)
@@ -52,13 +52,13 @@ try {
       '; actual: ' + (Get-LanguageState))
   }
 
-  $installDirectory = (Get-ItemProperty $registryPath).WeaselRoot
-  $setup = Join-Path $installDirectory 'WeaselSetup.exe'
+  $installDirectory = (Get-ItemProperty $registryPath).HRimeRoot
+  $setup = Join-Path $installDirectory 'HRimeSetup.exe'
   # /i must replace system DLLs even though the previous TSF install remains.
-  Remove-ItemProperty $registryPath -Name WeaselRoot
+  Remove-ItemProperty $registryPath -Name HRimeRoot
   Invoke-Setup $setup '/i'
   Write-Output ('After reinstalling: ' + (Get-LanguageState))
-  if ((Get-ItemProperty $registryPath).WeaselRoot -ne $installDirectory) {
+  if ((Get-ItemProperty $registryPath).HRimeRoot -ne $installDirectory) {
     throw '/i skipped reinstalling the existing text service.'
   }
 
@@ -102,7 +102,7 @@ try {
   $otherLayoutPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0FD0804'
   $preloadPath = 'HKCU:\Keyboard Layout\Preload'
   $substitutesPath = 'HKCU:\Keyboard Layout\Substitutes'
-  $files = @("$env:WINDIR\System32\weasel.ime", "$env:WINDIR\SysWOW64\weasel.ime")
+  $files = @("$env:WINDIR\System32\hrime.ime", "$env:WINDIR\SysWOW64\hrime.ime")
   foreach ($action in @('upgrade', 'uninstall')) {
     $createdPaths = @()
     $createdValues = @()
@@ -114,7 +114,7 @@ try {
       }
       New-Item -Path $layoutPath -Force | Out-Null
       $createdPaths += $layoutPath
-      New-ItemProperty -LiteralPath $layoutPath -Name 'Ime File' -Value 'weasel.ime' | Out-Null
+      New-ItemProperty -LiteralPath $layoutPath -Name 'Ime File' -Value 'hrime.ime' | Out-Null
       New-Item -Path $otherLayoutPath -Force | Out-Null
       $createdPaths += $otherLayoutPath
       New-ItemProperty -LiteralPath $otherLayoutPath -Name 'Ime File' -Value 'other.ime' | Out-Null

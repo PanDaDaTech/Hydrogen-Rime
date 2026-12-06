@@ -1,9 +1,9 @@
-target("WeaselServer")
+target("HRimeServer")
   set_kind("binary")
   add_files("./*.cpp")
   add_rules("add_rcfiles", "subwin")
   add_links("imm32", "kernel32", "rime")
-  add_deps("WeaselUI", "WeaselIPC", "RimeWithWeasel", "WeaselIPCServer")
+  add_deps("HRimeUI", "HRimeIPC", "RimeWithHRime", "HRimeIPCServer")
 
   add_files("$(projectdir)/PerMonitorHighDPIAware.manifest")
   add_ldflags("/DEBUG /OPT:REF /OPT:ICF /LARGEADDRESSAWARE /ERRORREPORT:QUEUE")
@@ -25,10 +25,10 @@ target("WeaselServer")
       end
     end
     if is_arch("x86") then
-      os.cp(path.join(target_dir, "WeaselServer.exe"), "$(projectdir)/output/Win32")
+      os.cp(path.join(target_dir, "HRimeServer.exe"), "$(projectdir)/output/Win32")
       copy_debug("$(projectdir)/output/Win32")
     else
-      os.cp(path.join(target_dir, "WeaselServer.exe"), "$(projectdir)/output")
+      os.cp(path.join(target_dir, "HRimeServer.exe"), "$(projectdir)/output")
       copy_debug("$(projectdir)/output")
     end
   end)

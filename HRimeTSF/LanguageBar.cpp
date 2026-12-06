@@ -37,9 +37,9 @@ static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {
 static LPCWSTR GetHRimeRegName() {
   LPCWSTR HRIME_REG_NAME_;
   if (is_wow64())
-    HRIME_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\Weasel";
+    HRIME_REG_NAME_ = L"Software\\WOW6432Node\\Rime\\HRime";
   else
-    HRIME_REG_NAME_ = L"Software\\Rime\\Weasel";
+    HRIME_REG_NAME_ = L"Software\\Rime\\HRime";
 
   return HRIME_REG_NAME_;
 }
@@ -286,7 +286,7 @@ void CLangBarItemButton::SetLangbarStatus(DWORD dwStatus, BOOL fSet) {
 
 std::wstring HRimeTSF::_GetRootDir() {
   std::wstring dir{};
-  RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"WeaselRoot", dir);
+  RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"HRimeRoot", dir);
   return dir;
 }
 
@@ -295,8 +295,8 @@ void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
   switch (wID) {
     case ID_HRIMETRAY_RERUN_SERVICE:
     case ID_HRIMETRAY_INSTALLDIR:
-      if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(),
-                            L"WeaselRoot", dir) == ERROR_SUCCESS) {
+      if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"HRimeRoot",
+                            dir) == ERROR_SUCCESS) {
         if (wID == ID_HRIMETRAY_RERUN_SERVICE) {
           std::thread th([dir]() {
             ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
@@ -308,7 +308,7 @@ void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
       }
       break;
     case ID_HRIMETRAY_USERCONFIG:
-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                                    L"RimeUserDir", dir)) ||
           dir.empty()) {
         WCHAR _path[MAX_PATH] = {0};

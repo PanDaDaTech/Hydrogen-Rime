@@ -11,7 +11,7 @@
 
 UIStyleSettings::UIStyleSettings() {
   api_ = (RimeLeversApi*)rime_get_api()->find_module("levers")->get_api();
-  settings_ = api_->custom_settings_init("weasel", "Weasel::UIStyleSettings");
+  settings_ = api_->custom_settings_init("hrime", "HRime::UIStyleSettings");
   InitFontSettings();
 }
 
@@ -34,7 +34,7 @@ void UIStyleSettings::InitFontSettings() {
   if (font_face.empty()) {
     RimeConfig config = {0};
     RimeApi* rime = rime_get_api();
-    if (rime && rime->config_open("weasel", &config)) {
+    if (rime && rime->config_open("hrime", &config)) {
       const auto read_font = [&](const char* key, std::wstring* value) {
         char buffer[4096] = {0};
         if (rime->config_get_string(&config, key, buffer, _countof(buffer)))
@@ -997,9 +997,9 @@ bool UIStyleSettings::SetUserDict(bool enabled) {
 
 bool UIStyleSettings::GetCmdAscii() {
   const std::string value =
-      ReadPatchValue(HRimeUserDataPath() / L"weasel.custom.yaml",
+      ReadPatchValue(HRimeUserDataPath() / L"hrime.custom.yaml",
                      "app_options/cmd.exe/ascii_mode");
-  // 默认 false = 命令行里也用中文，跟安装出来的 weasel.yaml 一致。
+  // 默认 false = 命令行里也用中文，跟安装出来的 hrime.yaml 一致。
   return value == "true";
 }
 

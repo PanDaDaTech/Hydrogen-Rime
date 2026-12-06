@@ -1,4 +1,4 @@
-target("WeaselUI")
+target("HRimeUI")
   set_kind("static")
   add_links("user32", "Shlwapi", "dwmapi","shcore", "gdi32", "Shell32", "d2d1", "dwrite", 'dxgi', 'd3d11', 'dcomp')
   add_links('windowscodecs', 'ole32')

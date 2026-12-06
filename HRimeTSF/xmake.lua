@@ -1,19 +1,19 @@
-target("WeaselTSF")
+target("HRimeTSF")
   set_kind("shared")
   add_files("./*.cpp", "HRimeTSF.def")
   add_rules("add_rcfiles", "use_hrimeconstants")
-  add_deps("WeaselIPC", "WeaselUI")
+  add_deps("HRimeIPC", "HRimeUI")
   add_links("oleaut32")
   add_cxflags("/GL-", {force = true})
   local fname = ''
   if is_arch("x86") then
-    fname = "weasel.dll"
+    fname = "hrime.dll"
   elseif is_arch("x64") then
-    fname = "weaselx64.dll"
+    fname = "hrimex64.dll"
   elseif is_arch("arm") then
-    fname = "weaselARM.dll"
+    fname = "hrimeARM.dll"
   elseif is_arch("arm64") then
-    fname = "weaselARM64.dll"
+    fname = "hrimeARM64.dll"
   end
   set_filename(fname)
 

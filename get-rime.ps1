@@ -71,7 +71,7 @@ if ($os -eq "Windows") {
   if (!$build_variant -or ($build_variant -eq "msvc")) {
     $build_variant = "msvc"
     $pattern = ""
-    if ($use -eq "weasel") {
+    if ($use -eq "hrime") {
       $pattern = "rime-[0-9a-fA-F]+-" + $os + "-" + $build_variant + "-x(64|86)\.7z"
     } else {
       $pattern = "rime-(deps-)?[0-9a-fA-F]+-" + $os + "-" + $build_variant + "-x(64|86)\.7z"
@@ -87,7 +87,7 @@ if ($os -eq "Windows") {
   $pattern = "rime-(deps-)?[0-9a-fA-F]+-" + $os + "-" + $build_variant + "\.tar.bz2"
   $home_dir = $HOME
 }
-if ($PSBoundParameters.ContainsKey("use") -and ($use -eq "weasel" -or $use -eq "dev")) {
+if ($PSBoundParameters.ContainsKey("use") -and ($use -eq "hrime" -or $use -eq "dev")) {
   $extract = $true
 }
 # -Parallel require Powershell 7.0 or greater, default try to use it
@@ -194,7 +194,7 @@ function Is64Bit {
     }
   }
 }
-if ($os -eq "Windows" -and $use -eq "weasel") {
+if ($os -eq "Windows" -and $use -eq "hrime") {
   if (Is64Bit) {
     $pattern = "rime-[0-9a-fA-F]+-" + $os + "-" + $build_variant + "-x64\.7z"
   } else {
@@ -349,15 +349,15 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
         } else {
           Write-Host "❌ current directory is not a hrime source directory"
         }
-      } elseif ($use -eq "weasel") {
+      } elseif ($use -eq "hrime") {
         if ([Environment]::Is64BitOperatingSystem) {
-          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel"
+          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\HRime"
         } else {
-          $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
+          $registryPath = "HKLM:\SOFTWARE\Rime\HRime"
         }
         try {
-          $hrimeRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
-          $servercmd = Join-Path -Path $hrimeRoot -ChildPath "WeaselServer.exe"
+          $hrimeRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'HRimeRoot'
+          $servercmd = Join-Path -Path $hrimeRoot -ChildPath "HRimeServer.exe"
           KillHRimeServer
           $processName = "HRimeServer"
           $dllbit64 = Is64Bit

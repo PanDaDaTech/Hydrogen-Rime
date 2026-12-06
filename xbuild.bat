@@ -94,7 +94,7 @@ set build_commands=0
   if "%1" == "rime" set build_rime=1
   if "%1" == "librime" set build_rime=1
   if "%1" == "hrime" set build_hrime=1
-  if "%1" == "weasel" set build_hrime=1
+  if "%1" == "hrime" set build_hrime=1
   if "%1" == "installer" set build_installer=1
   if "%1" == "arm64" set build_arm64=1
   if "%1" == "clean" set build_clean=1
@@ -122,10 +122,10 @@ if %build_commands% == 0 (
   set build_hrime=1
 ))))))
 rem 
-rem quit WeaselServer.exe before building
+rem quit HRimeServer.exe before building
 cd /d %HRIME_ROOT%
-if exist output\WeaselServer.exe (
-  output\WeaselServer.exe /q
+if exist output\HRimeServer.exe (
+  output\HRimeServer.exe /q
 )
 
 rem build booost
@@ -181,7 +181,7 @@ if %build_rebuild% == 1 ( xmake clean )
 xmake
 if errorlevel 1 goto error
 rem x86 在 x64-only 的 CI 跑里跳过，和 build.bat 的行为对齐（省一半时间）。
-rem 但安装器本体 WeaselSetup 只在 x86 配置里定义（xmake.lua 里
+rem 但安装器本体 HRimeSetup 只在 x86 配置里定义（xmake.lua 里
 rem if is_arch("x86")），所以要出安装包就得单独补编这一个目标。
 if not defined HRIME_X64_ONLY (
   xmake f -a x86 -m %build_config% %build_sdk_option%
@@ -192,8 +192,8 @@ if not defined HRIME_X64_ONLY (
 if defined HRIME_X64_ONLY if %build_installer% == 1 (
   xmake f -a x86 -m %build_config% %build_sdk_option%
   rem xmake 的第一个位置参数是 task，直接写目标名会被当成 task 报
-  rem "invalid task: WeaselSetup"。
-  xmake build WeaselSetup
+  rem "invalid task: HRimeSetup"。
+  xmake build HRimeSetup
   if errorlevel 1 goto error
 )
 
@@ -203,7 +203,7 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
   popd
 
-  copy arm64x_wrapper\weaselARM64X.dll output
+  copy arm64x_wrapper\hrimeARM64X.dll output
   if errorlevel 1 goto error
 )
 if %build_installer% == 1 (

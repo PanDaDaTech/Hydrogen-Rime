@@ -1,4 +1,4 @@
-target("WeaselDeployer")
+target("HRimeDeployer")
   set_kind("binary")
   add_files("./*.cpp")
   add_rules("add_rcfiles", "use_hrimeconstants", "subcmd")
@@ -8,7 +8,7 @@ target("WeaselDeployer")
   -- 过，xmake 这边必须显式链，否则 LNK2001。
   add_links("imm32", "kernel32", "rime", "d2d1", "dwrite", "Shcore", "comdlg32",
             "shell32")
-  add_deps("WeaselIPC", "RimeWithWeasel", "WeaselUI")
+  add_deps("HRimeIPC", "RimeWithHRime", "HRimeUI")
   add_files("$(projectdir)/PerMonitorHighDPIAware.manifest")
   -- subcmd 规则给的是 /SUBSYSTEM:CONSOLE，那会让安装器 ExecWait、托盘
   -- 「重新部署」、开始菜单快捷方式都先弹一个 cmd 黑框。改成 GUI 子系统并
@@ -32,10 +32,10 @@ target("WeaselDeployer")
       end
     end
     if is_arch("x86") then
-      os.cp(path.join(target_dir, "WeaselDeployer.exe"), "$(projectdir)/output/Win32")
+      os.cp(path.join(target_dir, "HRimeDeployer.exe"), "$(projectdir)/output/Win32")
       copy_debug("$(projectdir)/output/Win32")
     else
-      os.cp(path.join(target_dir, "WeaselDeployer.exe"), "$(projectdir)/output")
+      os.cp(path.join(target_dir, "HRimeDeployer.exe"), "$(projectdir)/output")
       copy_debug("$(projectdir)/output")
     end
   end)

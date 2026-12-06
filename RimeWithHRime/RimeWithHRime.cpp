@@ -89,6 +89,9 @@ void _RefreshTrayIcon(const RimeSessionId session_id,
 }
 
 void RimeWithHRimeHandler::_Setup() {
+  // 用户手改的配置在改名前的 weasel.custom.yaml 里，搬到新名字之后再
+  // setup，后面 config_open("hrime") 才读得到。
+  MigrateLegacyUserConfig();
   RIME_STRUCT(RimeTraits, hrime_traits);
   std::string shared_dir = wtou8(HRimeSharedDataPath().wstring());
   std::string user_dir = wtou8(HRimeUserDataPath().wstring());
@@ -99,7 +102,7 @@ void RimeWithHRimeHandler::_Setup() {
   hrime_traits.distribution_name = distribution_name.c_str();
   hrime_traits.distribution_code_name = HRIME_CODE_NAME;
   hrime_traits.distribution_version = HRIME_PRODUCT_VERSION;
-  hrime_traits.app_name = "rime.weasel";
+  hrime_traits.app_name = "rime.hrime";
   std::string log_dir = HRimeLogPath().u8string();
   hrime_traits.log_dir = log_dir.c_str();
   rime_api->setup(&hrime_traits);
@@ -123,7 +126,7 @@ void RimeWithHRimeHandler::Initialize() {
   }
 
   RimeConfig config = {NULL};
-  if (rime_api->config_open("weasel", &config)) {
+  if (rime_api->config_open("hrime", &config)) {
     if (m_ui) {
       _UpdateUIStyle(&config, m_ui, true);
       _UpdateShowNotifications(&config, true);
@@ -238,7 +241,7 @@ DWORD RimeWithHRimeHandler::RemoveSession(HRimeSessionId ipc_id) {
 
 void RimeWithHRimeHandler::UpdateColorTheme(BOOL darkMode) {
   RimeConfig config = {NULL};
-  if (rime_api->config_open("weasel", &config)) {
+  if (rime_api->config_open("hrime", &config)) {
     if (m_ui) {
       _UpdateUIStyle(&config, m_ui, true);
       m_current_dark_mode = darkMode;
@@ -613,7 +616,7 @@ void RimeWithHRimeHandler::_LoadSchemaSpecificSettings(
       rime_api->config_end(&preset);
     } else {
       RimeConfig hrimeconfig;
-      if (rime_api->config_open("weasel", &hrimeconfig)) {
+      if (rime_api->config_open("hrime", &hrimeconfig)) {
         _UpdateUIStyleColor(&hrimeconfig, style, color_name);
         rime_api->config_close(&hrimeconfig);
       }
@@ -723,11 +726,11 @@ bool RimeWithHRimeHandler::_ShowMessage(Context& ctx, Status& status) {
     else if (m_message_value == "failure") {
       if (GetThreadUILanguage() ==
           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
-        tips = L"有错误，请查看日志 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
+        tips = L"有错误，请查看日志 %TEMP%\\rime.hrime\\rime.hrime.*.INFO";
       else
         tips =
             L"There is an error, please check the logs "
-            L"%TEMP%\\rime.weasel\\rime.weasel.*.INFO";
+            L"%TEMP%\\rime.hrime\\rime.hrime.*.INFO";
     }
   } else if (m_message_type == "schema") {
     tips = /*L"【" + */ status.schema_name /* + L"】"*/;

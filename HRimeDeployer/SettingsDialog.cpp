@@ -126,8 +126,6 @@ BOOL CALLBACK HideStaticProc(HWND hwnd, LPARAM) {
 }
 
 // 与旧设置页同一套字号/字体，避免两个窗口的字重看起来不一样。
-// 必须用 CLEARTYPE_QUALITY：ANTIALIASED 是灰度抗锯齿，小字号在 LCD 上会明显
-// 发虚（=「字体全是糊的」）。
 HFONT CreateUiFont(int pixel_height) {
   return CreateFontW(-pixel_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -145,6 +143,15 @@ SettingsDialog::SettingsDialog(UIStyleSettings* settings)
   // 九页：原来分散在托盘菜单与三个对话框里的东西，全在这里。
   tab_labels_ = {L"外观",     L"字体",     L"输入",     L"候选窗", L"更多选项",
                  L"配色微调", L"用户词典", L"算法服务", L"关于"};
+  tab_subtitles_ = {L"配色、候选窗与预览",
+                    L"正文、标签、注释三组字体与字号",
+                    L"方案与输入行为，设好一次就不用管",
+                    L"尺寸、边框与圆角",
+                    L"尺寸、边框与竖排等冷门项",
+                    L"逐项改颜色，不常用",
+                    L"备份、恢复、导入导出与同步",
+                    L"部署、重启、退出与文件夹",
+                    L"版本、主页与组件许可"};
 }
 
 SettingsDialog::~SettingsDialog() {
@@ -163,8 +170,6 @@ SettingsDialog::~SettingsDialog() {
     DeleteObject(field_brush_);
 }
 
-// ---------------------------------------------------------------------------
-// Chrome
 // ---------------------------------------------------------------------------
 
 int SettingsDialog::Scale(int value) const {
@@ -215,6 +220,10 @@ void SettingsDialog::DeleteFonts() {
     DeleteObject(font_title_);
     font_title_ = nullptr;
   }
+  if (font_page_) {
+    DeleteObject(font_page_);
+    font_page_ = nullptr;
+  }
   if (font_section_) {
     DeleteObject(font_section_);
     font_section_ = nullptr;
@@ -231,10 +240,11 @@ void SettingsDialog::DeleteFonts() {
 
 void SettingsDialog::BuildFonts() {
   DeleteFonts();
-  font_title_ = CreateUiFont(Scale(22));
-  font_section_ = CreateUiFont(Scale(15));
-  font_body_ = CreateUiFont(Scale(13));
-  font_small_ = CreateUiFont(Scale(12));
+  font_title_ = CreateUiFont(Scale(20));
+  font_page_ = CreateUiFont(Scale(22));
+  font_section_ = CreateUiFont(Scale(17));
+  font_body_ = CreateUiFont(Scale(14));
+  font_small_ = CreateUiFont(Scale(13));
 }
 
 void SettingsDialog::ClipWindowRegion() {
@@ -344,8 +354,6 @@ void SettingsDialog::LoadLogo() {
 }
 
 // ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
 
 void SettingsDialog::Layout() {
   if (!font_body_)
@@ -362,8 +370,10 @@ void SettingsDialog::Layout() {
   // 页脚跟着客户区走：窗口拉高时内容区变高、拉宽时右边跟着长，而不是写死
   // 690 这种常量（窗口一改大小，卡片就会盖到页脚和按钮上）。
   footer_line_y_ = client.bottom - Scale(56);
-  content_rect_ = {Scale(212), divider_y_ + Scale(16), client.right - Scale(26),
-                   footer_line_y_ - Scale(10)};
+  heading_rect_ = {Scale(240), divider_y_ + Scale(20), client.right - Scale(28),
+                   divider_y_ + Scale(20) + Scale(44)};
+  content_rect_ = {Scale(240), heading_rect_.bottom + Scale(14),
+                   client.right - Scale(28), footer_line_y_ - Scale(10)};
   if (content_rect_.bottom < content_rect_.top + Scale(80))
     content_rect_.bottom = content_rect_.top + Scale(80);
 
@@ -371,8 +381,9 @@ void SettingsDialog::Layout() {
   if (tab_count_ > kPageCount)
     tab_count_ = kPageCount;
   for (int i = 0; i < tab_count_; ++i) {
-    const int top = divider_y_ + Scale(18) + i * Scale(40);
-    SetRect(&tab_rects_[i], Scale(16), top, Scale(196), top + Scale(34));
+    const int top = divider_y_ + Scale(20) + i * Scale(46);
+    SetRect(&tab_rects_[i], Scale(20), top, Scale(20) + Scale(200),
+            top + Scale(38));
   }
 
   BuildPages();
@@ -541,8 +552,6 @@ void SettingsDialog::UpdatePreviewAnchor() {
   if (!preview_ui_)
     return;
   // 预览只属于「外观」页，其它页要收起来，否则会飘在桌面上。
-  // 滚出内容区时同样要收起 —— 它是独立的顶层弹窗，不受设置页裁剪，
-  // 留着一个算偏的锚点就会停在窗口外面。
   const bool out_of_view = preview_rect_.top < content_rect_.top ||
                            preview_rect_.bottom > content_rect_.bottom;
   if (search_mode_ || tab_ != kPageLook ||
@@ -556,8 +565,6 @@ void SettingsDialog::UpdatePreviewAnchor() {
   preview_ui_->Show();
 }
 
-// ---------------------------------------------------------------------------
-// Painting
 // ---------------------------------------------------------------------------
 
 void SettingsDialog::DrawLogo(HDC hdc) {
@@ -605,6 +612,124 @@ void SettingsDialog::DrawCloseGlyph(HDC hdc) {
   DeleteObject(pen);
 }
 
+// 每个导航项的图标：都是 24×24 内的线性图形，跟设计稿里那套 SVG 一一对应。
+void SettingsDialog::DrawNavGlyph(HDC hdc,
+                                  RECT box,
+                                  int index,
+                                  COLORREF color) {
+  const int cx = (box.left + box.right) / 2;
+  const int cy = (box.top + box.bottom) / 2;
+  const int arm = Scale(7);
+  HPEN pen = CreatePen(PS_SOLID, std::max<int>(1, Scale(1)), color);
+  HGDIOBJ old_pen = SelectObject(hdc, pen);
+  HGDIOBJ old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+  switch (index) {
+    case 0:  // 外观：太阳
+      Ellipse(hdc, cx - Scale(3), cy - Scale(3), cx + Scale(3), cy + Scale(3));
+      for (int i = 0; i < 4; ++i) {
+        const int dx = i == 0 ? -arm : (i == 1 ? arm : 0);
+        const int dy = i == 2 ? -arm : (i == 3 ? arm : 0);
+        MoveToEx(hdc, cx + dx, cy + dy, nullptr);
+        LineTo(hdc, cx + dx * 6 / 10, cy + dy * 6 / 10);
+      }
+      break;
+    case 1:  // 字体：A
+      MoveToEx(hdc, cx - Scale(4), cy + Scale(6), nullptr);
+      LineTo(hdc, cx, cy - Scale(6));
+      LineTo(hdc, cx + Scale(4), cy + Scale(6));
+      MoveToEx(hdc, cx - Scale(2), cy + Scale(2), nullptr);
+      LineTo(hdc, cx + Scale(2), cy + Scale(2));
+      break;
+    case 2:  // 输入：键盘
+      RoundRect(hdc, cx - Scale(8), cy - Scale(5), cx + Scale(8), cy + Scale(5),
+                Scale(4), Scale(4));
+      for (int i = -1; i <= 1; ++i) {
+        MoveToEx(hdc, cx + i * Scale(4), cy + Scale(2), nullptr);
+        LineTo(hdc, cx + i * Scale(4) + Scale(1), cy + Scale(2));
+      }
+      break;
+    case 3:  // 候选窗：窗口 + 候选条
+      RoundRect(hdc, cx - Scale(8), cy - Scale(6), cx + Scale(8), cy + Scale(6),
+                Scale(3), Scale(3));
+      MoveToEx(hdc, cx - Scale(8), cy, nullptr);
+      LineTo(hdc, cx + Scale(8), cy);
+      break;
+    case 4:  // 更多选项：三点
+      for (int i = -1; i <= 1; ++i)
+        Ellipse(hdc, cx + i * Scale(5) - Scale(1), cy - Scale(1),
+                cx + i * Scale(5) + Scale(1), cy + Scale(1));
+      break;
+    case 5:  // 配色微调：调色盘
+      Ellipse(hdc, cx - Scale(7), cy - Scale(7), cx + Scale(7), cy + Scale(6));
+      Ellipse(hdc, cx - Scale(3), cy - Scale(1), cx + Scale(1), cy + Scale(3));
+      break;
+    case 6:  // 用户词典：书
+      RoundRect(hdc, cx - Scale(6), cy - Scale(7), cx + Scale(6), cy + Scale(7),
+                Scale(2), Scale(2));
+      MoveToEx(hdc, cx - Scale(3), cy - Scale(4), nullptr);
+      LineTo(hdc, cx - Scale(3), cy + Scale(4));
+      break;
+    case 7:  // 算法服务：齿轮
+      Ellipse(hdc, cx - Scale(5), cy - Scale(5), cx + Scale(5), cy + Scale(5));
+      for (int i = 0; i < 4; ++i) {
+        const int dx = (i % 2 == 0) ? (i == 0 ? -arm : arm) : 0;
+        const int dy = (i % 2 == 1) ? (i == 1 ? -arm : arm) : 0;
+        MoveToEx(hdc, cx + dx, cy + dy, nullptr);
+        LineTo(hdc, cx + dx * 7 / 10, cy + dy * 7 / 10);
+      }
+      break;
+    default:  // 关于：i
+      Ellipse(hdc, cx - Scale(7), cy - Scale(7), cx + Scale(7), cy + Scale(7));
+      MoveToEx(hdc, cx, cy - Scale(2), nullptr);
+      LineTo(hdc, cx, cy - Scale(2) + 1);
+      MoveToEx(hdc, cx, cy + Scale(1), nullptr);
+      LineTo(hdc, cx, cy + Scale(4));
+      break;
+  }
+  SelectObject(hdc, old_brush);
+  SelectObject(hdc, old_pen);
+  DeleteObject(pen);
+}
+
+void SettingsDialog::DrawNavGlyphWrapper(HDC hdc,
+                                         RECT box,
+                                         int index,
+                                         COLORREF color) {
+  DrawNavGlyph(hdc, box, index, color);
+}
+
+// 页标题 + 副标题，位置与设计稿 .ptitle / .psub 一致。
+void SettingsDialog::DrawHeading(HDC hdc) {
+  if (search_mode_)
+    return;
+  const std::wstring title =
+      tab_ >= 0 && tab_ < static_cast<int>(tab_labels_.size())
+          ? tab_labels_[tab_]
+          : std::wstring();
+  const std::wstring subtitle =
+      tab_ >= 0 && tab_ < static_cast<int>(tab_subtitles_.size())
+          ? tab_subtitles_[tab_]
+          : std::wstring();
+  // 左侧 4×24 主色条
+  RECT bar = {heading_rect_.left, heading_rect_.top + Scale(8),
+              heading_rect_.left + Scale(4), heading_rect_.top + Scale(32)};
+  HBRUSH brush = CreateSolidBrush(palette_.primary);
+  FillRect(hdc, &bar, brush);
+  DeleteObject(brush);
+  RECT title_rc = {heading_rect_.left + Scale(16), heading_rect_.top,
+                   heading_rect_.right, heading_rect_.top + Scale(34)};
+  DrawTextWith(hdc, title, title_rc, font_page_, palette_.text,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  if (!subtitle.empty()) {
+    RECT sub_rc = {heading_rect_.left + Scale(16),
+                   heading_rect_.top + Scale(32), heading_rect_.right,
+                   heading_rect_.bottom};
+    DrawTextWith(
+        hdc, subtitle, sub_rc, font_small_, palette_.text_muted,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+  }
+}
+
 void SettingsDialog::DrawNav(HDC hdc) {
   for (int i = 0; i < tab_count_; ++i) {
     const RECT& rc = tab_rects_[i];
@@ -621,7 +746,11 @@ void SettingsDialog::DrawNav(HDC hdc) {
       FillRoundRect(hdc, rc, Scale(10), palette_.hover_fill,
                     palette_.hover_fill, 0);
     }
-    RECT text = {rc.left + Scale(16), rc.top, rc.right - Scale(10), rc.bottom};
+    RECT glyph = {rc.left + Scale(11), (rc.top + rc.bottom) / 2 - Scale(15),
+                  rc.left + Scale(41), (rc.top + rc.bottom) / 2 + Scale(15)};
+    DrawNavGlyph(hdc, glyph, i,
+                 selected ? palette_.chip_text : palette_.text_muted);
+    RECT text = {rc.left + Scale(45), rc.top, rc.right - Scale(8), rc.bottom};
     DrawTextWith(hdc, tab_labels_[i], text, font_body_,
                  selected ? palette_.chip_text : palette_.text,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -903,6 +1032,7 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
   FillRect(hdc, &client, page_brush_);
   DrawChrome(hdc);
   DrawNav(hdc);
+  DrawHeading(hdc);
 
   // 内容区裁剪：滚动时卡片不能画到导航和页脚上。
   int saved = SaveDC(hdc);
@@ -965,8 +1095,6 @@ LRESULT SettingsDialog::OnDrawItem(UINT, WPARAM wParam, LPARAM lParam, BOOL&) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------
-// Input
 // ---------------------------------------------------------------------------
 
 int SettingsDialog::RowIndexOf(const Row* row) const {
@@ -1321,8 +1449,6 @@ LRESULT SettingsDialog::OnCtlColorListBox(UINT,
 }
 
 // ---------------------------------------------------------------------------
-// Life cycle
-// ---------------------------------------------------------------------------
 
 LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   color_list_.Attach(GetDlgItem(IDC_COLOR_LIST));
@@ -1567,8 +1693,6 @@ void SettingsDialog::FlashStatus(const std::wstring& text, bool error) {
 }
 
 // ---------------------------------------------------------------------------
-// 配色
-// ---------------------------------------------------------------------------
 
 std::string SettingsDialog::ActiveSchemeId() const {
   return color_mode_ == UIStyleSettings::ColorMode::kDark ? "win11dark"
@@ -1639,11 +1763,8 @@ void SettingsDialog::UpdatePreview() {
   preview_ui_->Refresh();
   // 改布局键会改变候选窗自身尺寸，重新贴回预览框里。
   UpdatePreviewAnchor();
-  preview_ui_->Show();
 }
 
-// ---------------------------------------------------------------------------
-// 方案 / 动作
 // ---------------------------------------------------------------------------
 
 bool SettingsDialog::PickOpenFile(std::wstring* path,

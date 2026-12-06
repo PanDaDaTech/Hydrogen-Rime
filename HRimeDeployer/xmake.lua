@@ -8,7 +8,11 @@ target("WeaselDeployer")
   add_links("imm32", "kernel32", "rime", "d2d1", "dwrite", "Shcore", "comdlg32")
   add_deps("WeaselIPC", "RimeWithWeasel", "WeaselUI")
   add_files("$(projectdir)/PerMonitorHighDPIAware.manifest")
-  add_ldflags("/DEBUG /OPT:ICF /LARGEADDRESSAWARE /ERRORREPORT:QUEUE")
+  -- subcmd 规则给的是 /SUBSYSTEM:CONSOLE，那会让安装器 ExecWait、托盘
+  -- 「重新部署」、开始菜单快捷方式都先弹一个 cmd 黑框。改成 GUI 子系统并
+  -- 保留 mainCRTStartup 入口：代码里的 wmain 照旧，只是不再创建控制台。
+  add_ldflags("/DEBUG /OPT:ICF /LARGEADDRESSAWARE /ERRORREPORT:QUEUE",
+              "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
   before_build(function(target)
     local target_dir = path.join(target:targetdir(), target:name())
     if not os.exists(target_dir) then

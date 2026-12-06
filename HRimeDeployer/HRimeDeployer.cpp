@@ -51,6 +51,16 @@ static bool IsDictionaryCli(int argc, wchar_t* argv[]) {
   return argc > 2 && IsOption(argv[1], L"/dict");
 }
 
+// GUI 子系统没有控制台，命令行模式要自己附上。
+static void AttachCliConsole() {
+  if (!AttachConsole(ATTACH_PARENT_PROCESS) && !AllocConsole())
+    return;
+  FILE* stream = nullptr;
+  freopen_s(&stream, "CONOUT$", "w", stdout);
+  freopen_s(&stream, "CONOUT$", "w", stderr);
+  freopen_s(&stream, "CONIN$", "r", stdin);
+}
+
 static void DetachGuiConsole() {
   HWND console = GetConsoleWindow();
   if (console) {
@@ -64,9 +74,11 @@ static void DetachGuiConsole() {
 }
 
 int wmain(int argc, wchar_t* argv[]) {
-  if (!IsDictionaryCli(argc, argv)) {
-    // The GUI entry points are launched from the tray or Explorer. Detach
-    // from the inherited or newly created console so those paths stay silent.
+  if (IsDictionaryCli(argc, argv)) {
+    AttachCliConsole();
+  } else {
+    // GUI 路径（托盘、安装器、快捷方式）不需要任何控制台；以前是控制台子系统，
+    // 系统会先把黑框画出来再被这里隐藏，于是「安装时闪一下 cmd 窗口」。
     DetachGuiConsole();
   }
 
@@ -79,13 +91,8 @@ int wmain(int argc, wchar_t* argv[]) {
 
   HRESULT hRes = ::CoInitialize(NULL);
   // If you are running on NT 4.0 or higher you can use the following call
-  // instead to make the EXE free threaded. This means that calls come in on a
-  // random RPC thread.
-  // HRESULT hRes = ::CoInitializeEx(NULL, COINIT_MULTITHREADED);
   ATLASSERT(SUCCEEDED(hRes));
 
-  // this resolves ATL window thunking problem when Microsoft Layer for Unicode
-  // (MSLU) is used
   ::DefWindowProc(NULL, 0, 0, 0L);
 
   AtlInitCommonControls(

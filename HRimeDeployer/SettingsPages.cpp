@@ -123,8 +123,6 @@ void RangeForKey(const char* key, int* min_value, int* max_value) {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Row 构造
-// ---------------------------------------------------------------------------
 
 SettingsDialog::Row SettingsDialog::MakeSegment(
     int special,
@@ -343,8 +341,6 @@ void SettingsDialog::SyncRowValues() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 页面
 // ---------------------------------------------------------------------------
 
 void SettingsDialog::BuildPage(int page, std::vector<Card>* cards) {
@@ -706,13 +702,6 @@ void SettingsDialog::BuildSearchPage(std::vector<Card>* cards) {
   cards->push_back(result);
 }
 
-// ---------------------------------------------------------------------------
-// 字体页
-//
-// 原来这一整页是一个独立的 MFC 对话框（FontSettingDialog）：三个下拉框选
-// 字体、三个下拉框选字号，再加一个 D2D 预览。它跟设置页长得完全是两套东西，
-// 所以收进来：上面选「改哪一组」，下面是一张字体族列表，每行用该字体自己
-// 渲染，看名字就等于看效果。
 // ---------------------------------------------------------------------------
 
 std::wstring SettingsDialog::CurrentFontFace(int target) const {

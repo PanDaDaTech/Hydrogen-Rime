@@ -11,15 +11,6 @@
 #include <vector>
 
 // 统一设置窗口。
-//
-// 原来的「输入法设置」要连着弹两个对话框：先 SwitcherSettingsDialog 让用户勾
-// 一遍输入方案，点确定之后才进 UIStyleSettingsDialog。现在一个窗口装下全部：
-// 输入方案、候选窗样式、配色、用户词典、同步、算法服务都在左边导航里，一次
-// 点开就能看到，不用先点一遍方案。
-//
-// 页面是数据驱动的：每个 Card 由若干 Row 组成，Row 只有五种形态（分段、开关、
-// 滑杆、链接、只读），所以新增一项设置只需要往页面里塞一行，不用再写一套
-// 绘制与命中测试。样式键直接从 hrime::GetStyleKeys() 生成，值类型决定控件。
 class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
  public:
   enum { IDD = IDD_STYLE_SETTING };
@@ -227,6 +218,9 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void ClipWindowRegion();
   void DrawChrome(HDC hdc);
   void DrawNav(HDC hdc);
+  void DrawNavGlyph(HDC hdc, RECT box, int index, COLORREF color);
+  void DrawNavGlyphWrapper(HDC hdc, RECT box, int index, COLORREF color);
+  void DrawHeading(HDC hdc);
   void DrawCard(HDC hdc, const Card& card);
   void DrawRow(HDC hdc, const Row& row);
   void DrawButton(const DRAWITEMSTRUCT& dis);
@@ -255,6 +249,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   std::vector<Card> cards_;
   std::vector<Row*> row_index_;
   std::vector<std::wstring> tab_labels_;
+  std::vector<std::wstring> tab_subtitles_;
   RECT tab_rects_[kPageCount] = {};
   int tab_ = 0;
   int tab_count_ = 0;
@@ -297,6 +292,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
         on_primary, chip_bg, chip_text, hover_fill, hover_border;
   } palette_ = {};
   HFONT font_title_ = nullptr;
+  HFONT font_page_ = nullptr;
   HFONT font_section_ = nullptr;
   HFONT font_body_ = nullptr;
   HFONT font_small_ = nullptr;
@@ -308,6 +304,7 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   RECT logo_rect_ = {0, 0, 0, 0};
   RECT close_rect_ = {0, 0, 0, 0};
   RECT content_rect_ = {0, 0, 0, 0};
+  RECT heading_rect_ = {0, 0, 0, 0};
   RECT preview_rect_ = {0, 0, 0, 0};
   RECT well_color_rect_ = {0, 0, 0, 0};
   LONG divider_y_ = 0;

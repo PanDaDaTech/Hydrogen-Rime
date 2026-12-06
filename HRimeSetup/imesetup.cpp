@@ -232,9 +232,6 @@ int install_ime_file(std::wstring& srcPath,
 
   int retval = 0;
   // 复制 .dll/.ime 到系统目录。
-  // 32 位那一份（weasel.dll）在 x64-only 安装包里没有，这时不能直接 return：
-  // 一 return 就连 64 位那份也不拷、语言配置也不建，结果就是「输入法连影子
-  // 都看不到」。缺一份就跳过它，能装的照装。
   const bool have_x86 = file_exists(srcPath);
   if (have_x86) {
     if (!copy_file(srcPath, destPath)) {
@@ -247,11 +244,6 @@ int install_ime_file(std::wstring& srcPath,
   if (is_wow64()) {
     PVOID OldValue = NULL;
     // PW64DW64FR fnWow64DisableWow64FsRedirection =
-    // (PW64DW64FR)GetProcAddress(GetModuleHandle(_T("kernel32.dll")),
-    // "Wow64DisableWow64FsRedirection"); PW64RW64FR
-    // fnWow64RevertWow64FsRedirection =
-    // (PW64RW64FR)GetProcAddress(GetModuleHandle(_T("kernel32.dll")),
-    // "Wow64RevertWow64FsRedirection");
     if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
                             IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
@@ -278,10 +270,6 @@ int install_ime_file(std::wstring& srcPath,
       }
 
       // Then install the ARM64 (and x64) version.
-      // On ARM64 weasel.dll(ime) is an ARM64X redirection DLL (weaselARM64X).
-      // When loaded, it will be redirected to weaselARM64.dll(ime) on ARM64
-      // processes, and weaselx64.dll(ime) on x64 processes. So we need a total
-      // of three files.
 
       std::wstring srcPathX64 = srcPath;
       std::wstring destPathX64 = destPath;
@@ -595,8 +583,6 @@ int uninstall(bool silent) {
   RegDeleteKey(HKEY_LOCAL_MACHINE, RIME_REG_KEY);
 
   // delete WER register,
-  // "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\Windows Error
-  // Reporting\\LocalDumps\\WeaselServer.exe" no WOW64 redirect
 
   auto flag_wow64 = is_wow64() ? KEY_WOW64_64KEY : 0;
   RegDeleteKeyEx(HKEY_LOCAL_MACHINE, HRIME_WER_KEY, flag_wow64, 0);

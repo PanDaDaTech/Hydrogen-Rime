@@ -52,11 +52,7 @@ static std::wstring GetInstallerSetting(const wchar_t* name,
   return value;
 }
 
-// Seed default.custom.yaml with the bundled input schemes so that a fresh
-// deployment (e.g. a Windows PE image) enables only Simplified pinyin and
-// Wubi without an extra manual step. The mixed mode enables exactly the
-// "五笔 + 拼音" pair shown on the installer page: every extra schema adds
-// a full prism + table build to the (already slow) deployment.
+// 首次部署按安装器选择的方案写 default.custom.yaml。
 static void CreateDefaultCustomSettings() {
   const std::filesystem::path file_path =
       HRimeUserDataPath() / L"default.custom.yaml";
@@ -83,12 +79,7 @@ static void CreateDefaultCustomSettings() {
   }
 }
 
-// Word association: Rime's word/encoding completion (enable_word_completion /
-// enable_completion), as used by the upstream schemes. Written per schema.
-//
-// 只在内容真的变了才落盘。rime 的增量部署是拿 yaml 的 mtime 和 build/*.bin
-// 比的：每跑一次部署都重写一遍（内容一样）会让 mtime 变新，于是每个码表都被
-// 判定为「过期」，重新编译 prism——这就是「/deploy 每次都要等几十秒」的根因。
+// 词语联想：内容没变就不落盘，否则 mtime 会让 rime 重编 prism。
 static void CreateSchemaCustomSettings() {
   const bool assoc = GetInstallerSetting(L"WordAssoc", L"1") != L"0";
   const std::wstring input_mode = GetInstallerSetting(L"InputMode", L"hs");
@@ -123,9 +114,7 @@ static void CreateSchemaCustomSettings() {
   }
 }
 
-// Force the bundled Win11 theme, replacing any pre-existing user skin (e.g. a
-// third-party weasel.custom.yaml) that would otherwise override it. Once the
-// user profile already targets the Win11 scheme it is left untouched.
+// 把自带 Win11 主题写进 weasel.custom.yaml，覆盖第三方皮肤。
 static void EnsureHRimeCustomSettings() {
   const std::filesystem::path file_path =
       HRimeUserDataPath() / L"weasel.custom.yaml";
@@ -216,9 +205,7 @@ int Configurator::Run(bool installing) {
       installing && !api->is_first_run(ui_style_settings.settings());
 
   if (!skip_ui_style_settings) {
-    // 只开一个窗口。原来这里先弹「方案菜单设置」让用户勾一遍输入方案，
-    // 点确定之后才进设置页 —— 那个多出来的步骤就是用户抱怨的「每次都要
-    // 先点一次方案」。方案选择现在在设置页的「输入」里。
+    // 只开一个窗口，不再先弹方案选择。
     configure_ui(api, &ui_style_settings, &reconfigured, &deployed_in_dialog);
   }
 
@@ -240,9 +227,6 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     LOG(WARNING) << "another deployer process is running; aborting operation.";
     CloseHandle(hMutex);
     if (report_errors) {
-      // MessageBox(NULL,
-      // L"正在執行另一項部署任務，方纔所做的修改將在輸入法再次啓動後生效。",
-      // L"【轻韵】", MB_OK | MB_ICONINFORMATION);
       MSG_BY_IDS(IDS_STR_DEPLOYING_RESTARTREQ, IDS_STR_HRIME,
                  MB_OK | MB_ICONINFORMATION);
     }
@@ -257,13 +241,11 @@ int Configurator::UpdateWorkspace(bool report_errors) {
 
   {
     RimeApi* rime = rime_get_api();
-    // initialize default config, preset schemas
     const ULONGLONG started = GetTickCount64();
     rime->deploy();
     // 部署耗时记进日志：慢的时候要能一眼看出是编字典还是只合并配置。
     LOG(INFO) << "rime deploy finished in " << (GetTickCount64() - started)
               << " ms";
-    // initialize hrime config
     rime->deploy_config_file("weasel.yaml", "config_version");
   }
 
@@ -285,8 +267,6 @@ int Configurator::DictManagement() {
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     LOG(WARNING) << "another deployer process is running; aborting operation.";
     CloseHandle(hMutex);
-    // MessageBox(NULL, L"正在执行另一项部署任务，请稍后再试。", L"【轻韵】",
-    // MB_OK | MB_ICONINFORMATION);
     MSG_BY_IDS(IDS_STR_DEPLOYING_WAIT, IDS_STR_HRIME,
                MB_OK | MB_ICONINFORMATION);
     return 1;
@@ -437,8 +417,6 @@ int Configurator::SyncUserData() {
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     LOG(WARNING) << "another deployer process is running; aborting operation.";
     CloseHandle(hMutex);
-    // MessageBox(NULL, L"正在执行另一项部署任务，请稍后再试。", L"【轻韵】",
-    // MB_OK | MB_ICONINFORMATION);
     MSG_BY_IDS(IDS_STR_DEPLOYING_WAIT, IDS_STR_HRIME,
                MB_OK | MB_ICONINFORMATION);
     return 1;

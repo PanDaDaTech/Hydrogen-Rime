@@ -829,8 +829,14 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
   preview_rect_ = {0, 0, 0, 0};
   for (const auto& card : cards_) {
     DrawCard(hdc, card);
-    for (const auto& row : card.rows)
+    for (const auto& row : card.rows) {
+      // 卡片本身在裁剪区内，但字体页有几十行、每行都要建一个字体，
+      // 不可见的行没必要画。
+      if (row.rc.bottom < content_rect_.top ||
+          row.rc.top > content_rect_.bottom)
+        continue;
       DrawRow(hdc, row);
+    }
     if (card.has_host) {
       if (card.title == L"候选窗预览") {
         preview_rect_ = card.host;
@@ -1118,6 +1124,14 @@ LRESULT SettingsDialog::OnLButtonUp(UINT,
     return 0;
   }
 
+  if (row->kind == Row::Kind::kLink && row->special != kRowNone) {
+    if (ApplyRow(row)) {
+      Layout();
+      InvalidateRect(nullptr, FALSE);
+      UpdatePreview();
+    }
+    return 0;
+  }
   if (row->kind == Row::Kind::kLink) {
     RunAction(row->action);
     return 0;

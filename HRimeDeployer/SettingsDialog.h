@@ -67,7 +67,6 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
     kRowFontPoint = 5,
     kRowDictTitle = 6,
     kRowFontTarget = 7,
-    kRowFontPoint = 8,
     kRowFontReset = 9,
     kRowDictBase = 100,    // + 下标
     kRowColorItem = 200,   // + 下标

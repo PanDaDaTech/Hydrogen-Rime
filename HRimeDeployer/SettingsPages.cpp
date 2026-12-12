@@ -80,20 +80,10 @@ int CALLBACK CollectFontFamily(const LOGFONTW* lf,
 void RangeForKey(const char* key, int* min_value, int* max_value) {
   *min_value = 0;
   *max_value = 40;
-  if (!strcmp(key, "style/layout/corner_radius") ||
-      !strcmp(key, "style/layout/hilited_corner_radius"))
+  if (!strcmp(key, "style/layout/corner_radius"))
     *max_value = 24;
   else if (!strcmp(key, "style/layout/shadow_radius"))
     *max_value = 40;
-  else if (!strcmp(key, "style/layout/shadow_offset_x") ||
-           !strcmp(key, "style/layout/shadow_offset_y")) {
-    *min_value = -20;
-    *max_value = 20;
-  } else if (!strcmp(key, "style/layout/baseline")) {
-    *min_value = -20;
-    *max_value = 40;
-  } else if (!strcmp(key, "style/layout/border"))
-    *max_value = 24;
   else if (!strcmp(key, "style/candidate_abbreviate_length"))
     *max_value = 20;
   else if (!strncmp(key, "style/layout/min_", 17) ||
@@ -408,7 +398,7 @@ void SettingsDialog::BuildLookPage(std::vector<Card>* cards) {
   look.rows.push_back(MakeStyleRow("style/layout/corner_radius"));
   look.rows.push_back(MakeStyleRow("style/layout/shadow_radius"));
   look.rows.push_back(MakeLink(kActChangeFont, L"字体与字号", L"去设置",
-                               L"正文 / 标签 / 注释三组都在「字体」页里改"));
+                               L"候选窗里所有文字统一一套字体和一个字号"));
   cards->push_back(look);
 
   Card preview;
@@ -487,7 +477,7 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
   std::vector<Row> rest;
   for (const auto& info : hrime::GetStyleKeys()) {
     if (info.type == hrime::StyleValueType::Theme)
-      continue;  // 配色由「明暗模式」+「配色微调」接管
+      continue;  // 配色由「明暗模式」统一管，不单独列出来
     if (PageForKey(info.key) != 3)
       continue;
     rest.push_back(MakeStyleRow(info.key));
@@ -495,8 +485,6 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
 
   Card size;
   size.title = L"尺寸";
-  Card border;
-  border.title = L"边框与底板";
   Card misc;
   misc.title = L"其它";
 
@@ -505,19 +493,12 @@ void SettingsDialog::BuildAdvancedPage(std::vector<Card>* cards) {
     if (key.find("min_") != std::string::npos ||
         key.find("max_") != std::string::npos) {
       size.rows.push_back(row);
-    } else if (key == "style/layout/border" ||
-               key.find("hilited_corner_radius") != std::string::npos ||
-               key.find("shadow_offset") != std::string::npos ||
-               key == "style/layout/baseline") {
-      border.rows.push_back(row);
     } else {
       misc.rows.push_back(row);
     }
   }
   if (!size.rows.empty())
     cards->push_back(size);
-  if (!border.rows.empty())
-    cards->push_back(border);
   if (!misc.rows.empty())
     cards->push_back(misc);
 

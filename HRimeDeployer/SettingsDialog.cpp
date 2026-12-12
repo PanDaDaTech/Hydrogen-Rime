@@ -146,8 +146,8 @@ SettingsDialog::SettingsDialog(UIStyleSettings* settings)
   tab_subtitles_ = {L"配色、候选窗与预览",
                     L"字体与字号，一套管全部",
                     L"方案与输入行为，设好一次就不用管",
-                    L"尺寸、边框与圆角",
-                    L"尺寸、边框与竖排等冷门项",
+                    L"排列方向与候选注释",
+                    L"宽高上限、序号格式等冷门项",
                     L"备份、恢复、导入导出与同步",
                     L"部署、重启、退出与文件夹",
                     L"版本、主页与组件许可"};
@@ -373,10 +373,15 @@ void SettingsDialog::Layout(bool rebuild_pages) {
   tab_count_ = static_cast<int>(tab_labels_.size());
   if (tab_count_ > kPageCount)
     tab_count_ = kPageCount;
+  // 设计稿 .nav a 是 height:46 + margin-bottom:8，步进 54。原来是 38 高、
+  // 步进 46，项挨着项挤成一片，看着就是「Tab 上下间隙不对」。
+  const int nav_top = divider_y_ + Scale(20);
+  const int nav_height = Scale(46);
+  const int nav_step = nav_height + Scale(8);
   for (int i = 0; i < tab_count_; ++i) {
-    const int top = divider_y_ + Scale(20) + i * Scale(46);
+    const int top = nav_top + i * nav_step;
     SetRect(&tab_rects_[i], Scale(20), top, Scale(20) + Scale(200),
-            top + Scale(38));
+            top + nav_height);
   }
 
   if (rebuild_pages)
@@ -723,17 +728,13 @@ void SettingsDialog::DrawNavGlyph(HDC hdc,
         Ellipse(hdc, cx + i * Scale(5) - Scale(1), cy - Scale(1),
                 cx + i * Scale(5) + Scale(1), cy + Scale(1));
       break;
-    case 5:  // 配色微调：调色盘
-      Ellipse(hdc, cx - Scale(7), cy - Scale(7), cx + Scale(7), cy + Scale(6));
-      Ellipse(hdc, cx - Scale(3), cy - Scale(1), cx + Scale(1), cy + Scale(3));
-      break;
-    case 6:  // 用户词典：书
+    case 5:  // 用户词典：书
       RoundRect(hdc, cx - Scale(6), cy - Scale(7), cx + Scale(6), cy + Scale(7),
                 Scale(2), Scale(2));
       MoveToEx(hdc, cx - Scale(3), cy - Scale(4), nullptr);
       LineTo(hdc, cx - Scale(3), cy + Scale(4));
       break;
-    case 7:  // 算法服务：齿轮
+    case 6:  // 算法服务：齿轮
       Ellipse(hdc, cx - Scale(5), cy - Scale(5), cx + Scale(5), cy + Scale(5));
       for (int i = 0; i < 4; ++i) {
         const int dx = (i % 2 == 0) ? (i == 0 ? -arm : arm) : 0;
@@ -742,7 +743,7 @@ void SettingsDialog::DrawNavGlyph(HDC hdc,
         LineTo(hdc, cx + dx * 7 / 10, cy + dy * 7 / 10);
       }
       break;
-    default:  // 关于：i
+    default:  // 7 关于：i
       Ellipse(hdc, cx - Scale(7), cy - Scale(7), cx + Scale(7), cy + Scale(7));
       MoveToEx(hdc, cx, cy - Scale(2), nullptr);
       LineTo(hdc, cx, cy - Scale(2) + 1);
@@ -803,21 +804,26 @@ void SettingsDialog::DrawNav(HDC hdc) {
     // 搜索态下内容不是任何一页，导航就不该继续高亮某一项。
     const bool selected = !search_mode_ && i == tab_;
     if (selected) {
-      FillRoundRect(hdc, rc, Scale(10), palette_.chip_bg, palette_.chip_bg, 0);
-      RECT dot = {rc.left + Scale(4), rc.top + Scale(13), rc.left + Scale(7),
-                  rc.top + Scale(21)};
+      FillRoundRect(hdc, rc, Scale(12), palette_.chip_bg, palette_.chip_bg, 0);
+      // 竖条跟着 46 高的项居中：原来按 38 高写死 13~21，项变高后会偏上。
+      const int mid = (rc.top + rc.bottom) / 2;
+      RECT dot = {rc.left + Scale(4), mid - Scale(4), rc.left + Scale(7),
+                  mid + Scale(4)};
       HBRUSH brush = CreateSolidBrush(palette_.primary);
       FillRect(hdc, &dot, brush);
       DeleteObject(brush);
     } else if (!search_mode_ && hot_ == -3 - i) {
-      FillRoundRect(hdc, rc, Scale(10), palette_.hover_fill,
+      FillRoundRect(hdc, rc, Scale(12), palette_.hover_fill,
                     palette_.hover_fill, 0);
     }
+    // 设计稿 .nav .ic 是 30×30 + margin-right:13，项内 padding 0 11，
+    // 所以图标从 11 起、文字从 11+30+13=54 起。原来文字从 45 起，图标
+    // 贴着字，看着比设计稿挤。
     RECT glyph = {rc.left + Scale(11), (rc.top + rc.bottom) / 2 - Scale(15),
                   rc.left + Scale(41), (rc.top + rc.bottom) / 2 + Scale(15)};
     DrawNavGlyph(hdc, glyph, i,
                  selected ? palette_.chip_text : palette_.text_muted);
-    RECT text = {rc.left + Scale(45), rc.top, rc.right - Scale(8), rc.bottom};
+    RECT text = {rc.left + Scale(54), rc.top, rc.right - Scale(8), rc.bottom};
     DrawTextWith(hdc, tab_labels_[i], text, font_body_,
                  selected ? palette_.chip_text : palette_.text,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

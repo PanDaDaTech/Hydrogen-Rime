@@ -300,14 +300,6 @@ bool GetStyleFieldText(const hrime::UIStyle& style,
     *out = style.click_to_capture ? "true" : "false";
   else if (key == "style/enhanced_position")
     *out = style.enhanced_position ? "true" : "false";
-  else if (key == "style/vertical_auto_reverse")
-    *out = style.vertical_auto_reverse ? "true" : "false";
-  else if (key == "style/vertical_text_left_to_right")
-    *out = style.vertical_text_left_to_right ? "true" : "false";
-  else if (key == "style/vertical_text_with_wrap")
-    *out = style.vertical_text_with_wrap ? "true" : "false";
-  else if (key == "style/vertical_right_to_left")
-    *out = style.vertical_right_to_left ? "true" : "false";
   else if (key == "style/label_format")
     *out = wtou8(style.label_text_format);
   else if (key == "style/mark_text")
@@ -323,25 +315,6 @@ bool GetStyleFieldText(const hrime::UIStyle& style,
       case hrime::UIStyle::COMPOSITION:
       default:
         *out = "composition";
-        break;
-    }
-  } else if (key == "style/antialias_mode") {
-    switch (style.antialias_mode) {
-      case hrime::UIStyle::CLEARTYPE:
-        *out = "cleartype";
-        break;
-      case hrime::UIStyle::GRAYSCALE:
-        *out = "grayscale";
-        break;
-      case hrime::UIStyle::ALIASED:
-        *out = "aliased";
-        break;
-      case hrime::UIStyle::FORCE_DWORD:
-        *out = "force_dword";
-        break;
-      case hrime::UIStyle::DEFAULT:
-      default:
-        *out = "default";
         break;
     }
   } else if (key == "style/hover_type") {
@@ -372,32 +345,10 @@ bool GetStyleFieldText(const hrime::UIStyle& style,
         *out = "bottom";
         break;
     }
-  } else if (key == "style/layout/border") {
-    *out = std::to_string(style.border);
-  } else if (key == "style/layout/margin_x") {
-    *out = std::to_string(style.margin_x);
-  } else if (key == "style/layout/margin_y") {
-    *out = std::to_string(style.margin_y);
-  } else if (key == "style/layout/spacing") {
-    *out = std::to_string(style.spacing);
-  } else if (key == "style/layout/candidate_spacing") {
-    *out = std::to_string(style.candidate_spacing);
-  } else if (key == "style/layout/hilite_spacing") {
-    *out = std::to_string(style.hilite_spacing);
-  } else if (key == "style/layout/hilite_padding_x") {
-    *out = std::to_string(style.hilite_padding_x);
-  } else if (key == "style/layout/hilite_padding_y") {
-    *out = std::to_string(style.hilite_padding_y);
-  } else if (key == "style/layout/hilited_corner_radius") {
-    *out = std::to_string(style.round_corner);
   } else if (key == "style/layout/corner_radius") {
     *out = std::to_string(style.round_corner_ex);
   } else if (key == "style/layout/shadow_radius") {
     *out = std::to_string(style.shadow_radius);
-  } else if (key == "style/layout/shadow_offset_x") {
-    *out = std::to_string(style.shadow_offset_x);
-  } else if (key == "style/layout/shadow_offset_y") {
-    *out = std::to_string(style.shadow_offset_y);
   } else if (key == "style/layout/min_width") {
     *out = std::to_string(style.min_width);
   } else if (key == "style/layout/max_width") {
@@ -406,10 +357,6 @@ bool GetStyleFieldText(const hrime::UIStyle& style,
     *out = std::to_string(style.min_height);
   } else if (key == "style/layout/max_height") {
     *out = std::to_string(style.max_height);
-  } else if (key == "style/layout/baseline") {
-    *out = std::to_string(style.baseline);
-  } else if (key == "style/layout/linespacing") {
-    *out = std::to_string(style.linespacing);
   } else {
     return false;
   }
@@ -450,14 +397,6 @@ bool SetStyleFieldText(hrime::UIStyle& style,
     style.click_to_capture = truthy;
   else if (key == "style/enhanced_position")
     style.enhanced_position = truthy;
-  else if (key == "style/vertical_auto_reverse")
-    style.vertical_auto_reverse = truthy;
-  else if (key == "style/vertical_text_left_to_right")
-    style.vertical_text_left_to_right = truthy;
-  else if (key == "style/vertical_text_with_wrap")
-    style.vertical_text_with_wrap = truthy;
-  else if (key == "style/vertical_right_to_left")
-    style.vertical_right_to_left = truthy;
   else if (key == "style/label_format")
     style.label_text_format = u8tow(value);
   else if (key == "style/mark_text")
@@ -469,17 +408,6 @@ bool SetStyleFieldText(hrime::UIStyle& style,
       style.preedit_type = hrime::UIStyle::PREVIEW_ALL;
     else
       style.preedit_type = hrime::UIStyle::COMPOSITION;
-  } else if (key == "style/antialias_mode") {
-    if (value == "cleartype")
-      style.antialias_mode = hrime::UIStyle::CLEARTYPE;
-    else if (value == "grayscale")
-      style.antialias_mode = hrime::UIStyle::GRAYSCALE;
-    else if (value == "aliased")
-      style.antialias_mode = hrime::UIStyle::ALIASED;
-    else if (value == "force_dword")
-      style.antialias_mode = hrime::UIStyle::FORCE_DWORD;
-    else
-      style.antialias_mode = hrime::UIStyle::DEFAULT;
   } else if (key == "style/hover_type") {
     if (value == "semi_hilite")
       style.hover_type = hrime::UIStyle::SEMI_HILITE;
@@ -507,32 +435,10 @@ bool SetStyleFieldText(hrime::UIStyle& style,
       style.align_type = hrime::UIStyle::ALIGN_CENTER;
     else
       style.align_type = hrime::UIStyle::ALIGN_BOTTOM;
-  } else if (key == "style/layout/border")
-    return to_int(&style.border);
-  else if (key == "style/layout/margin_x")
-    return to_int(&style.margin_x);
-  else if (key == "style/layout/margin_y")
-    return to_int(&style.margin_y);
-  else if (key == "style/layout/spacing")
-    return to_int(&style.spacing);
-  else if (key == "style/layout/candidate_spacing")
-    return to_int(&style.candidate_spacing);
-  else if (key == "style/layout/hilite_spacing")
-    return to_int(&style.hilite_spacing);
-  else if (key == "style/layout/hilite_padding_x")
-    return to_int(&style.hilite_padding_x);
-  else if (key == "style/layout/hilite_padding_y")
-    return to_int(&style.hilite_padding_y);
-  else if (key == "style/layout/hilited_corner_radius")
-    return to_int(&style.round_corner);
-  else if (key == "style/layout/corner_radius")
+  } else if (key == "style/layout/corner_radius")
     return to_int(&style.round_corner_ex);
   else if (key == "style/layout/shadow_radius")
     return to_int(&style.shadow_radius);
-  else if (key == "style/layout/shadow_offset_x")
-    return to_int(&style.shadow_offset_x);
-  else if (key == "style/layout/shadow_offset_y")
-    return to_int(&style.shadow_offset_y);
   else if (key == "style/layout/min_width")
     return to_int(&style.min_width);
   else if (key == "style/layout/max_width")
@@ -541,10 +447,6 @@ bool SetStyleFieldText(hrime::UIStyle& style,
     return to_int(&style.min_height);
   else if (key == "style/layout/max_height")
     return to_int(&style.max_height);
-  else if (key == "style/layout/baseline")
-    return to_int(&style.baseline);
-  else if (key == "style/layout/linespacing")
-    return to_int(&style.linespacing);
   else
     return false;
   return true;

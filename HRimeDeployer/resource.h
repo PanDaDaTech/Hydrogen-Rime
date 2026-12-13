@@ -7,7 +7,6 @@
 #define IDI_HRIMEDEPLOYER              107
 #define IDI_SMALL                       108
 #define IDR_MAINFRAME                   128
-#define IDD_SWITCHER_SETTING            129
 #define IDD_STYLE_SETTING               130
 #define IDI_DEPLOY                      131
 #define IDD_DICT_MANAGEMENT             132
@@ -38,34 +37,12 @@
 #define IDS_STR_DICT_SNAPSHOT           156
 #define IDS_STR_KCSS_DICT_SNAPSHOT      157
 #define IDS_STR_HELP                    158
-#define IDC_SCHEMA_LIST                 1000
-#define IDC_SCHEMA_DESCRIPTION          1001
-#define IDC_HOTKEYS                     1003
-#define IDC_SELECT_FONT                 1005
-#define IDC_PREVIEW                     1006
 #define IDC_USER_DICT_LIST              1007
 #define IDC_BACKUP                      1008
 #define IDC_RESTORE                     1009
 #define IDC_EXPORT                      1010
 #define IDC_IMPORT                      1011
-#define IDC_STYLE_LIST                  1015
-#define IDC_STYLE_VALUE_COMBO           1016
-#define IDC_STYLE_VALUE_EDIT            1017
-#define IDC_SET_STYLE                   1018
 
-#define IDD_DIALOG_FONT          1999
-#define IDC_CBB_FONTPICKER       2000
-#define IDC_CKB_RANGEEN          2001
-#define IDC_EDIT_RANGESTART      2002
-#define IDC_EDIT_RANGEEND        2003
-#define IDC_BTN_ADDFONT          2004
-#define IDC_CBB_FONTFACE_NAME    2005
-#define IDC_EDIT_FONTFACE        2006
-#define IDC_CBB_FONTSTYLE        2007
-#define IDC_CBB_FONTWEIGHT       2008
-#define IDC_EDIT_PREVIEW_TEXT    2009
-#define IDC_CBB_FONTPOINT        2010
-#define IDC_STATIC_PREVIEW       2011
 #define IDC_STATIC1                     -1
 
 // Next default values for new objects

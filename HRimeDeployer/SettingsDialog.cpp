@@ -291,13 +291,16 @@ void SettingsDialog::ApplyWindowChrome() {
 void SettingsDialog::PrepareControls() {
   EnumChildWindows(m_hWnd, HideStaticProc, 0);
 
-  const int ids[] = {IDOK};
-  for (int id : ids) {
-    HWND hwnd = GetDlgItem(id);
-    if (!hwnd)
-      continue;
-    const LONG style = ::GetWindowLongW(hwnd, GWL_STYLE);
-    ::SetWindowLongW(hwnd, GWL_STYLE, (style & ~BS_TYPEMASK) | BS_OWNERDRAW);
+  // 保存按钮也由代码建：模板现在是空的，只提供一个对话框外壳，
+  // 界面上的每个像素都来自 Draw* 系列函数。
+  if (!ok_button_.IsWindow()) {
+    HWND hwnd = CreateWindowExW(
+        0, L"BUTTON", L"保存",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 10, 10, m_hWnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)),
+        GetModuleHandleW(nullptr), nullptr);
+    if (hwnd)
+      ok_button_.Attach(hwnd);
   }
 
   if (!cancel_button_.IsWindow()) {

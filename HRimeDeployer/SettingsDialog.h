@@ -296,6 +296,9 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   UINT_PTR saved_timer_ = 0;
 
   CEdit search_;
+  // 保存 / 关闭都由代码创建：对话框模板里一个控件都不留，免得哪天模板里的
+  // 旧资源又被当成"没用"漏删，直接画到界面上。
+  CButton ok_button_;
   CButton cancel_button_;
   std::unique_ptr<hrime::UI> preview_ui_;
   hrime::Context preview_context_;

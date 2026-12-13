@@ -312,6 +312,11 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   HFONT font_title_ = nullptr;
   HFONT font_page_ = nullptr;
   HFONT font_section_ = nullptr;
+  // 字体页要按字族名各建一个 HFONT 才能把名字画成它自己的样子。
+  // 一个系统几百个字体，滚动时每帧重建几百个字体对象会直接卡住，
+  // 所以按字族缓存；DPI 变化时连同正常字体一起清掉重建。
+  std::map<std::wstring, HFONT> preview_fonts_;
+  HFONT PreviewFont(const std::wstring& family);
   HFONT font_body_ = nullptr;
   HFONT font_small_ = nullptr;
   HICON logo_ = nullptr;
@@ -325,6 +330,10 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   RECT content_rect_ = {0, 0, 0, 0};
   RECT heading_rect_ = {0, 0, 0, 0};
   RECT preview_rect_ = {0, 0, 0, 0};
+  // 预览窗口的 layered 位图每次 SetWindowPos 都要重画一遍。滚动时
+  // 它是钉在内容区底部的、位置根本没变，所以记住上次的锚点，没变就不动。
+  RECT preview_anchor_ = {0, 0, 0, 0};
+  bool preview_visible_ = false;
   LONG divider_y_ = 0;
   LONG footer_line_y_ = 0;
 

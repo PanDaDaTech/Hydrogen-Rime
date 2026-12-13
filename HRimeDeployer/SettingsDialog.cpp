@@ -249,6 +249,25 @@ void SettingsDialog::DeleteFonts() {
     DeleteObject(font_small_);
     font_small_ = nullptr;
   }
+  for (auto& entry : preview_fonts_) {
+    if (entry.second)
+      DeleteObject(entry.second);
+  }
+  preview_fonts_.clear();
+}
+
+HFONT SettingsDialog::PreviewFont(const std::wstring& family) {
+  auto it = preview_fonts_.find(family);
+  if (it != preview_fonts_.end())
+    return it->second;
+  LOGFONTW lf = {0};
+  lf.lfHeight = -Scale(13);
+  lf.lfWeight = FW_NORMAL;
+  lf.lfCharSet = DEFAULT_CHARSET;
+  wcsncpy_s(lf.lfFaceName, LF_FACESIZE, family.c_str(), _TRUNCATE);
+  HFONT font = CreateFontIndirectW(&lf);
+  preview_fonts_[family] = font;
+  return font;
 }
 
 void SettingsDialog::BuildFonts() {
@@ -651,11 +670,20 @@ void SettingsDialog::UpdatePreviewAnchor() {
                            preview_rect_.bottom > content_rect_.bottom;
   if (search_mode_ || tab_ != kPageLook ||
       preview_rect_.right <= preview_rect_.left || out_of_view) {
-    preview_ui_->Hide();
+    if (preview_visible_) {
+      preview_visible_ = false;
+      preview_ui_->Hide();
+    }
     return;
   }
   RECT rc = preview_rect_;
   ::MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
+  // 位置和可见性都没变就别再动它：layered 窗口每次 SetWindowPos 都要重画
+  // 位图，滚动时这一下会直接吃掉帧。
+  if (preview_visible_ && ::EqualRect(&rc, &preview_anchor_))
+    return;
+  preview_visible_ = true;
+  preview_anchor_ = rc;
   preview_ui_->SetPreviewAnchor(rc);
   preview_ui_->Show();
 }
@@ -970,19 +998,12 @@ void SettingsDialog::DrawRow(HDC hdc, const Row& row) {
                     palette_.hover_fill, 0);
     RECT text = {row.rc.left + Scale(10), row.rc.top, row.rc.right - Scale(10),
                  row.rc.bottom};
-    // 只做一行预览字体，画完即删：字族名用自己渲染才有意义。
-    LOGFONTW lf = {0};
-    lf.lfHeight = -Scale(13);
-    lf.lfWeight = FW_NORMAL;
-    lf.lfCharSet = DEFAULT_CHARSET;
-    wcsncpy_s(lf.lfFaceName, LF_FACESIZE, row.label.c_str(), _TRUNCATE);
-    HFONT preview = CreateFontIndirectW(&lf);
+    // 字族名用它自己渲染才有意义；字体按字族缓存，别每帧重建。
+    HFONT preview = PreviewFont(row.label);
     DrawTextWith(
         hdc, row.label, text, preview ? preview : font_body_,
         selected ? palette_.chip_text : palette_.text,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    if (preview)
-      DeleteObject(preview);
     return;
   }
 
@@ -1137,8 +1158,23 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
   DrawHeading(hdc);
 
   // 内容区裁剪：滚动时卡片不能画到导航和页脚上。
+  // 预览区的位置先算出来，不能跟着"画没画这张卡"走：滚动时 pinned 卡多半
+  // 不在脏区里，靠绘制时赋值会让预览窗口被误判成"没位置"而收起。
   preview_rect_ = {0, 0, 0, 0};
+  for (const auto& card : cards_) {
+    if (card.has_host && card.pinned)
+      preview_rect_ = card.host;
+  }
+  // 只画和脏区相交的卡片。滚动一行时旧代码会把整页几十张卡、几百行重新
+  // 画一遍（每行还要建字体），真正需要的只有进出视野的那一两张。
+  const auto touches = [&](const RECT& rc) {
+    const RECT& d = ps.rcPaint;
+    return rc.left < d.right && rc.right > d.left && rc.top < d.bottom &&
+           rc.bottom > d.top;
+  };
   auto paint_card = [&](const Card& card) {
+    if (!touches(card.rc))
+      return;
     DrawCard(hdc, card);
     for (const auto& row : card.rows) {
       // 卡片本身在裁剪区内，但字体页有几十行、每行都要建一个字体，
@@ -1148,13 +1184,9 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
         continue;
       DrawRow(hdc, row);
     }
-    if (card.has_host) {
-      if (card.pinned)
-        preview_rect_ = card.host;
-      else
-        FillRoundRect(hdc, card.host, Scale(8), palette_.field, palette_.border,
-                      1);
-    }
+    if (card.has_host && !card.pinned)
+      FillRoundRect(hdc, card.host, Scale(8), palette_.field, palette_.border,
+                    1);
   };
 
   int saved = SaveDC(hdc);
@@ -1442,7 +1474,12 @@ void SettingsDialog::ScrollTo(int offset) {
   scroll_y_ = offset;
   // 滚动只挪位置：页面内容没变，重建一遍等于把 rime 配置全读一次。
   Layout(false);
-  InvalidateRect(nullptr, FALSE);
+  // 只让内容区失效：标题、导航、底栏不随滚动变化，整窗重绘纯属白画
+  // （双缓冲下这些区域每帧都要重新合成一遍）。
+  RECT dirty = content_rect_;
+  UnionRect(&dirty, &dirty, &scroll_track_);
+  dirty.left -= Scale(4);
+  InvalidateRect(&dirty, FALSE);
 }
 
 LRESULT SettingsDialog::OnLButtonDown(UINT,

@@ -1225,6 +1225,8 @@ LRESULT SettingsDialog::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
 
+  DrawBusy(hdc);
+
   EndPaint(&ps);
 
   if (tab_ == kPageLook)
@@ -1486,6 +1488,11 @@ LRESULT SettingsDialog::OnLButtonDown(UINT,
                                       WPARAM,
                                       LPARAM lParam,
                                       BOOL& handled) {
+  if (busy_) {
+    // 部署 / 还原还没结束，这时的点击都是抖动手，丢掉比排队安全。
+    handled = TRUE;
+    return 0;
+  }
   POINT pt = {static_cast<short>(LOWORD(lParam)),
               static_cast<short>(HIWORD(lParam))};
   const int hot = HitTest(pt);
@@ -1928,6 +1935,47 @@ LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   return 0;
 }
 
+void SettingsDialog::BeginBusy(const std::wstring& text) {
+  busy_ = true;
+  busy_text_ = text;
+  ::SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+  // 先把面板画出来：接下来的调用会阻塞几百毫秒到几十秒，不先 UpdateWindow
+  // 的话这块区域要等调用返回才重绘，等于没有任何提示。
+  InvalidateRect(nullptr, FALSE);
+  UpdateWindow();
+}
+
+void SettingsDialog::EndBusy() {
+  if (!busy_)
+    return;
+  busy_ = false;
+  busy_text_.clear();
+  ::SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+  InvalidateRect(nullptr, FALSE);
+  UpdateWindow();
+}
+
+void SettingsDialog::DrawBusy(HDC hdc) {
+  if (!busy_)
+    return;
+  RECT client = {0, 0, 0, 0};
+  GetClientRect(&client);
+  const int width = Scale(360);
+  const int height = Scale(104);
+  RECT panel = {(client.right - width) / 2, (client.bottom - height) / 2,
+                (client.right + width) / 2, (client.bottom + height) / 2};
+  FillRoundRect(hdc, panel, Scale(14), palette_.card, palette_.border, 1);
+  RECT title = {panel.left + Scale(20), panel.top + Scale(18),
+                panel.right - Scale(20), panel.top + Scale(52)};
+  DrawTextWith(hdc, busy_text_, title, font_body_, palette_.text,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  RECT hint = {panel.left + Scale(20), panel.top + Scale(56),
+               panel.right - Scale(20), panel.bottom - Scale(16)};
+  DrawTextWith(hdc, L"完成后会自动刷新，期间请勿重复点击", hint, font_small_,
+               palette_.text_muted,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
 void SettingsDialog::FlashStatus(const std::wstring& text, bool error) {
   status_text_ = text;
   status_error_ = error;
@@ -2086,33 +2134,33 @@ void SettingsDialog::RunAction(int action) {
       break;
     }
     case kActSyncNow: {
-      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      BeginBusy(L"正在同步用户数据…");
       const bool ok = settings_actions::SyncUserData();
-      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      EndBusy();
       FlashStatus(ok ? L"同步完成" : L"同步失败", !ok);
       break;
     }
     case kActRedeploy: {
-      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      BeginBusy(L"正在重新部署配置与词典…");
       const bool ok = settings_actions::Redeploy();
-      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      EndBusy();
       deployed_externally_ = ok;
       FlashStatus(
           ok ? L"部署完成，输入法已按新配置工作" : L"部署失败，详见日志", !ok);
       break;
     }
     case kActRestartService: {
-      // 重启要等服务真接手（IPC 连得上）才算成功，最长几秒，先转个圈。
-      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      // 重启要等服务真接手（IPC 连得上）才算成功，最长几秒。
+      BeginBusy(L"正在重启算法服务…");
       const bool ok = settings_actions::RestartService();
-      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      EndBusy();
       FlashStatus(ok ? L"算法服务已重启" : L"无法启动算法服务", !ok);
       break;
     }
     case kActQuitService: {
-      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      BeginBusy(L"正在退出算法服务…");
       const bool ok = settings_actions::QuitService();
-      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      EndBusy();
       FlashStatus(
           ok ? L"算法服务已退出，重启后在输入时自动拉起" : L"无法退出算法服务",
           !ok);
@@ -2137,10 +2185,10 @@ void SettingsDialog::RunAction(int action) {
       std::wstring parent;
       if (!PickFolder(&parent, L"选择备份放在哪个文件夹"))
         break;
-      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      BeginBusy(L"正在复制用户数据…");
       std::wstring target;
       const bool ok = settings_actions::ExportBackup(parent, &target);
-      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+      EndBusy();
       if (ok) {
         FlashStatus(L"已备份到 " + target, false);
         ShellExecuteW(nullptr, L"explore", target.c_str(), nullptr, nullptr,
@@ -2161,17 +2209,21 @@ void SettingsDialog::RunAction(int action) {
           L"还原备份", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
       if (answer != IDYES)
         break;
-      SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+      BeginBusy(L"正在还原用户数据…");
       std::wstring safety;
       const bool ok = settings_actions::RestoreBackup(dir, &safety);
-      SetCursor(LoadCursorW(nullptr, IDC_ARROW));
       if (!ok) {
+        EndBusy();
         FlashStatus(L"还原失败，详见日志", true);
         break;
       }
       // 用户词典和词频都换了，必须重新部署才会被引擎读进去。
+      busy_text_ = L"正在按还原的数据重新部署…";
+      InvalidateRect(nullptr, FALSE);
+      UpdateWindow();
       settings_actions::Redeploy();
       deployed_externally_ = true;
+      EndBusy();
       FlashStatus(L"已还原并重新部署", false);
       break;
     }

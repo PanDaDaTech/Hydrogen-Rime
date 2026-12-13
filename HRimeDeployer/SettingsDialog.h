@@ -199,6 +199,14 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
                     const wchar_t* title,
                     const wchar_t* default_name) const;
   void FlashStatus(const std::wstring& text, bool error);
+  // 部署、重启服务、备份还原要几秒到几十秒。原先只是把光标改成沙漏
+  // 然后同步跑，界面一帧不动，看着就是卡死。现在先画一块进度面板
+  // 再执行，期间也不响应点击。
+  bool busy_ = false;
+  std::wstring busy_text_;
+  void BeginBusy(const std::wstring& text);
+  void EndBusy();
+  void DrawBusy(HDC hdc);
   void SetSavedFeedback();
 
   // ---- 配色页面 ---------------------------------------------------------

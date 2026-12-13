@@ -279,24 +279,57 @@ void SettingsDialog::BuildFonts() {
   font_small_ = CreateUiFont(Scale(13));
 }
 
-void SettingsDialog::ClipWindowRegion() {
-  RECT client = {0, 0, 0, 0};
-  GetClientRect(&client);
-  if (client.right <= 0 || client.bottom <= 0)
+void SettingsDialog::ApplyNativeCorner() {
+  // Win11 22000+ 才有这个属性。不静态链接 dwmapi.lib：PE 里不一定有这个
+  // dll，静态导入会让整个进程起不来。
+  using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+  static HMODULE dwm = []() -> HMODULE {
+    HMODULE module = ::GetModuleHandleW(L"dwmapi.dll");
+    return module ? module : ::LoadLibraryW(L"dwmapi.dll");
+  }();
+  if (!dwm)
     return;
-  // 客户区左上角相对窗口的位置：有非客户区时不能按 0,0 贴，否则整块画面会
-  // 偏出去一圈（右边和下边少画、顶上多一条白边）。
-  POINT origin = {0, 0};
-  ClientToScreen(&origin);
-  RECT window = {0, 0, 0, 0};
-  GetWindowRect(&window);
-  const int dx = origin.x - window.left;
-  const int dy = origin.y - window.top;
-  // SetWindowRgn 接管 region 的所有权，不能自己再删。
-  HRGN region =
-      CreateRoundRectRgn(dx, dy, dx + client.right + 1, dy + client.bottom + 1,
-                         Scale(12), Scale(12));
-  ::SetWindowRgn(m_hWnd, region, TRUE);
+  auto set_attribute = reinterpret_cast<DwmSetWindowAttributeFn>(
+      ::GetProcAddress(dwm, "DwmSetWindowAttribute"));
+  if (!set_attribute)
+    return;
+  // DWMWA_WINDOW_CORNER_PREFERENCE = 33，DWMWCP_ROUND = 2
+  constexpr DWORD kWindowCornerPreference = 33;
+  constexpr int kRound = 2;
+  int preference = kRound;
+  // Win10 及以下不认识这个属性，返回 E_INVALIDARG，窗口保持直角：圆角还是
+  // 直角由系统版本决定，不再自己画。
+  set_attribute(m_hWnd, kWindowCornerPreference, &preference,
+                sizeof(preference));
+}
+
+bool SettingsDialog::AnimationsAllowed() {
+  // Win8+ 的「辅助功能 → 显示动画」开关。Win7 不认识这个参数，退到经典的
+  // 最小化/最大化动画开关。
+  BOOL enabled = TRUE;
+  if (::SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0,
+                              &enabled, 0))
+    return enabled != FALSE;
+  ANIMATIONINFO info = {sizeof(ANIMATIONINFO)};
+  if (::SystemParametersInfoW(SPI_GETANIMATION, sizeof(info), &info, 0))
+    return info.iMinAnimate != 0;
+  return true;
+}
+
+void SettingsDialog::AnimateShow() {
+  // DialogBoxParam 会在 WM_INITDIALOG 返回后自己 ShowWindow。这里先用
+  // AnimateWindow 把窗口显示出来（AW_ACTIVATE 带显示），它之后再
+  // ShowWindow 时窗口已经可见，系统就不会重放一次，动画才不会被截断。
+  if (AnimationsAllowed() &&
+      ::AnimateWindow(m_hWnd, 160, AW_BLEND | AW_ACTIVATE))
+    return;
+  ::ShowWindow(m_hWnd, SW_SHOW);
+}
+
+void SettingsDialog::CloseWithAnimation(INT_PTR result) {
+  if (AnimationsAllowed() && ::IsWindowVisible(m_hWnd))
+    ::AnimateWindow(m_hWnd, 120, AW_BLEND | AW_HIDE);
+  EndDialog(result);
 }
 
 void SettingsDialog::ApplyWindowChrome() {
@@ -316,9 +349,11 @@ void SettingsDialog::ApplyWindowChrome() {
       std::min<int>(work.bottom - work.top - Scale(60), Scale(780));
   const int x = work.left + (work.right - work.left - width) / 2;
   const int y = work.top + (work.bottom - work.top - height) / 2;
+  // 圆角先问 DWM 要，再让系统重算框架：属性设完不 FRAMECHANGED 的话，
+  // 已经创建的窗口不会换掉旧的矩形装饰。
+  ApplyNativeCorner();
   ::SetWindowPos(m_hWnd, nullptr, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  ClipWindowRegion();
 }
 
 void SettingsDialog::PrepareControls() {
@@ -1739,6 +1774,7 @@ LRESULT SettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   UpdatePreview();
   BringWindowToTop();
   loaded_ = true;
+  AnimateShow();
   return TRUE;
 }
 
@@ -1753,9 +1789,9 @@ LRESULT SettingsDialog::OnWindowPosChanged(UINT,
 }
 
 // WS_THICKFRAME 给窗口留了一圈非客户区：顶上那条 11px 白边就是它（被对话框
-// 类的背景刷成白色），而 SetWindowRgn 是拿客户区尺寸按窗口坐标贴的，于是右边
-// 和下边又各少画一圈，露出桌面。这里把客户区强行撑满整个窗口，圆角仍由
-// SetWindowRgn 负责，缩放仍走 WM_NCHITTEST 的 HTLEFT / HTBOTTOM 命中码。
+// 类的背景刷成白色）。这里把客户区强行撑满整个窗口，窗口的圆角、边框、
+// 阴影全部交给 DWM 处理（见 ApplyNativeCorner），缩放走 WM_NCHITTEST 的
+// HTLEFT / HTBOTTOM 命中码。
 LRESULT SettingsDialog::OnNcCalcSize(UINT,
                                      WPARAM wParam,
                                      LPARAM,
@@ -1771,7 +1807,6 @@ LRESULT SettingsDialog::OnNcCalcSize(UINT,
 LRESULT SettingsDialog::OnSize(UINT, WPARAM wParam, LPARAM, BOOL&) {
   if (wParam == SIZE_MINIMIZED)
     return 0;
-  ClipWindowRegion();
   // 拖动窗口时 WM_SIZE 是连续来的，每次重建页面就等于连续把 rime 配置
   // 全读一遍，引擎正在部署时会直接卡住。尺寸变了只需要重算几何。
   if (font_body_)
@@ -1871,12 +1906,12 @@ LRESULT SettingsDialog::OnTimer(UINT, WPARAM wParam, LPARAM, BOOL&) {
 }
 
 LRESULT SettingsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
-  EndDialog(saved_ ? IDOK : IDCANCEL);
+  CloseWithAnimation(saved_ ? IDOK : IDCANCEL);
   return 0;
 }
 
 LRESULT SettingsDialog::OnCancel(WORD, WORD, HWND, BOOL&) {
-  EndDialog(saved_ ? IDOK : IDCANCEL);
+  CloseWithAnimation(saved_ ? IDOK : IDCANCEL);
   return 0;
 }
 

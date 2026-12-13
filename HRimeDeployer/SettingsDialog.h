@@ -226,7 +226,15 @@ class SettingsDialog : public CDialogDpiAware<SettingsDialog> {
   void Layout(bool rebuild_pages = true);
   void UpdatePreviewAnchor();
   void UpdateHeaderTitle();
-  void ClipWindowRegion();
+  // 圆角交给 DWM：Win11 由系统裁（DWMWA_WINDOW_CORNER_PREFERENCE），
+  // Win10 及以下保持直角。以前这里用 SetWindowRgn 自己切圆角，等于把
+  // 窗口的 region 抢走，DWM 就不再管这个窗口的圆角/边框/阴影了。
+  void ApplyNativeCorner();
+  // 系统动画：AnimateWindow 是 user32 的实现，打开/关闭都由系统播，
+  // 不自己插值。系统关了显示动画就直接显隐。
+  void AnimateShow();
+  void CloseWithAnimation(INT_PTR result);
+  static bool AnimationsAllowed();
   void DrawChrome(HDC hdc);
   void DrawNav(HDC hdc);
   void DrawNavGlyph(HDC hdc, RECT box, int index, COLORREF color);

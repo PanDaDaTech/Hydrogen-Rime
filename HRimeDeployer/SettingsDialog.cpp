@@ -1930,8 +1930,20 @@ LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
     return 0;
   }
   SetSavedFeedback();
-  FlashStatus(redeploy ? L"已保存。关闭本窗口后会自动重新部署" : L"已保存",
-              false);
+  if (!redeploy) {
+    FlashStatus(L"已保存", false);
+    return 0;
+  }
+
+  // 部署放在窗口还开着的时候做。原来是把活留给关窗之后的 Configurator，
+  // 那时桌面上一块界面都没有，用户只看到"程序没退"，分不清是在编词典
+  // 还是已经卡死，往往会再点一次图标，撞上另一份部署器在跑的提示。
+  BeginBusy(L"正在应用改动，重新部署词典与配置…");
+  const bool deployed = settings_actions::Redeploy();
+  EndBusy();
+  deployed_externally_ = deployed;
+  FlashStatus(deployed ? L"已保存并部署完成" : L"已保存，但部署失败，详见日志",
+              !deployed);
   return 0;
 }
 

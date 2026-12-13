@@ -16,6 +16,20 @@
 
 namespace {
 
+// 设计稿的间距口径，只在这里写一次。之前卡片高度、行起点、预览留白三处
+// 各写一遍 18 / 26 / 44，只要改一处不一致，同一页里就会出现「有的卡片
+// 标题贴着内容、有的空一截」。数值全部指设计稿 px，用时再 Scale()。
+namespace metrics {
+constexpr int kCardPadding = 18;    // .card{padding:18}
+constexpr int kCardTitle = 26;      // .card h2{line-height:26}
+constexpr int kCardTitleGap = 8;    // 标题与第一行之间的呼吸
+constexpr int kRowHeight = 44;      // .row{min-height:44}
+constexpr int kCardGap = 16;        // .card{margin-bottom:16}
+constexpr int kNavItemHeight = 46;  // .nav a{height:46}
+constexpr int kNavItemGap = 8;      // .nav a{margin-bottom:8}
+constexpr int kHeadingHeight = 66;  // .ptitle 48 + .psub 18
+}  // namespace metrics
+
 COLORREF Mix(COLORREF base, COLORREF tint, int percent) {
   const int r =
       (GetRValue(base) * (100 - percent) + GetRValue(tint) * percent) / 100;
@@ -367,7 +381,7 @@ void SettingsDialog::Layout(bool rebuild_pages) {
   // 设计稿 .ptitle 是 48 高（h1 行高 36）加 .psub 20 高（margin-top -2），
   // 原来整块只给 44，副标题被压到 12px，字直接压在标题下沿。
   heading_rect_ = {Scale(240), divider_y_ + Scale(20), client.right - Scale(28),
-                   divider_y_ + Scale(20) + Scale(66)};
+                   divider_y_ + Scale(20) + Scale(metrics::kHeadingHeight)};
   content_rect_ = {Scale(240), heading_rect_.bottom + Scale(16),
                    client.right - Scale(28), footer_line_y_ - Scale(10)};
   if (content_rect_.bottom < content_rect_.top + Scale(80))
@@ -379,8 +393,8 @@ void SettingsDialog::Layout(bool rebuild_pages) {
   // 设计稿 .nav a 是 height:46 + margin-bottom:8，步进 54。原来是 38 高、
   // 步进 46，项挨着项挤成一片，看着就是「Tab 上下间隙不对」。
   const int nav_top = divider_y_ + Scale(20);
-  const int nav_height = Scale(46);
-  const int nav_step = nav_height + Scale(8);
+  const int nav_height = Scale(metrics::kNavItemHeight);
+  const int nav_step = nav_height + Scale(metrics::kNavItemGap);
   for (int i = 0; i < tab_count_; ++i) {
     const int top = nav_top + i * nav_step;
     SetRect(&tab_rects_[i], Scale(20), top, Scale(20) + Scale(200),
@@ -392,7 +406,7 @@ void SettingsDialog::Layout(bool rebuild_pages) {
 
   HDC hdc = GetDC();
 
-  const int gap = Scale(16);
+  const int gap = Scale(metrics::kCardGap);
   // 设计稿 .card 是 padding:18 + h2 line-height:26，行统一 44 高（两行文字
   // 自然撑成 42，和只有一行的行一样高）。之前带说明的行给 58，每行白多出
   // 14px，一张四行的卡片就凭空长 56px，看着就是「上下间距不对劲」。
@@ -400,14 +414,15 @@ void SettingsDialog::Layout(bool rebuild_pages) {
   // 标题底下再留 8：两行文字会把 44 的行填满（42/44），不留这道缝的话
   // 标题下沿直接贴住第一行，而只有一行的行是居中的、看着松——同一页里
   // 「有的卡贴着、有的卡空一截」，就是这里来的。
-  const int title_gap = Scale(8);
+  const int title_gap = Scale(metrics::kCardTitleGap);
   auto card_height = [&](const Card& card) {
-    LONG height = Scale(18) + Scale(26) + title_gap;
+    LONG height =
+        Scale(metrics::kCardPadding) + Scale(metrics::kCardTitle) + title_gap;
     for (const auto& row : card.rows)
-      height += Scale(44);
+      height += Scale(metrics::kRowHeight);
     if (card.has_host)
       height += (card.host.bottom - card.host.top) + Scale(12);
-    height += Scale(18);
+    height += Scale(metrics::kCardPadding);
     return height;
   };
 
@@ -427,8 +442,9 @@ void SettingsDialog::Layout(bool rebuild_pages) {
     Card& card = cards_[pinned];
     // 上边距 + 标题 + 标题下间距 + host 下间距 + 底部留白，跟 card_height
     // 里的口径一致
-    const LONG chrome =
-        Scale(18) + Scale(26) + title_gap + Scale(12) + Scale(18);
+    const LONG chrome = Scale(metrics::kCardPadding) +
+                        Scale(metrics::kCardTitle) + title_gap + Scale(12) +
+                        Scale(metrics::kCardPadding);
     LONG others = 0;
     for (size_t i = 0; i < cards_.size(); ++i) {
       if (static_cast<int>(i) != pinned)
@@ -477,11 +493,13 @@ void SettingsDialog::Layout(bool rebuild_pages) {
 
   for (auto& card : cards_) {
     // 行内控件的位置
-    LONG row_top = card.rc.top + Scale(18) + Scale(26) + title_gap;
+    LONG row_top = card.rc.top + Scale(metrics::kCardPadding) +
+                   Scale(metrics::kCardTitle) + title_gap;
     for (auto& row : card.rows) {
-      const int row_height = Scale(44);
-      SetRect(&row.rc, card.rc.left + Scale(18), row_top,
-              card.rc.right - Scale(18), row_top + row_height);
+      const int row_height = Scale(metrics::kRowHeight);
+      SetRect(&row.rc, card.rc.left + Scale(metrics::kCardPadding), row_top,
+              card.rc.right - Scale(metrics::kCardPadding),
+              row_top + row_height);
       row.cells.clear();
 
       const int center_y = (row.rc.top + row.rc.bottom) / 2;
@@ -529,8 +547,8 @@ void SettingsDialog::Layout(bool rebuild_pages) {
       row_top += row_height;
     }
     if (card.has_host) {
-      SetRect(&card.host, card.rc.left + Scale(18), row_top,
-              card.rc.right - Scale(18),
+      SetRect(&card.host, card.rc.left + Scale(metrics::kCardPadding), row_top,
+              card.rc.right - Scale(metrics::kCardPadding),
               row_top + (card.host.bottom - card.host.top));
     }
   }
@@ -876,13 +894,20 @@ void SettingsDialog::UpdateHeaderTitle() {
 
 void SettingsDialog::DrawCard(HDC hdc, const Card& card) {
   FillRoundRect(hdc, card.rc, Scale(14), palette_.card, palette_.border, 1);
-  RECT bar = {card.rc.left + Scale(18), card.rc.top + Scale(18),
-              card.rc.left + Scale(21), card.rc.top + Scale(34)};
+  RECT bar = {card.rc.left + Scale(metrics::kCardPadding),
+              card.rc.top + Scale(metrics::kCardPadding),
+              card.rc.left + Scale(metrics::kCardPadding + 3),
+              card.rc.top + Scale(metrics::kCardPadding + 16)};
   HBRUSH brush = CreateSolidBrush(palette_.primary);
   FillRect(hdc, &bar, brush);
   DeleteObject(brush);
-  RECT title = {card.rc.left + Scale(28), card.rc.top + Scale(18),
-                card.rc.right - Scale(16), card.rc.top + Scale(44)};
+  // 标题从「内距 + 竖条宽 + 7」起，下沿到「内距 + 标题行高」为止，
+  // 和 card_height 用的是同一组常量。
+  RECT title = {
+      card.rc.left + Scale(metrics::kCardPadding + 10),
+      card.rc.top + Scale(metrics::kCardPadding),
+      card.rc.right - Scale(metrics::kCardPadding),
+      card.rc.top + Scale(metrics::kCardPadding + metrics::kCardTitle)};
   DrawTextWith(hdc, card.title, title, font_section_, palette_.text,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }

@@ -138,6 +138,7 @@ bool UIStyleSettings::SetColorMode(ColorMode mode) {
   // 否则「深色」档下改颜色改的其实是浅色那套。
   preview_color_scheme_ =
       (mode == ColorMode::kDark) ? "win11dark" : "win11light";
+  style_cache_valid_ = false;
   return true;
 }
 
@@ -166,6 +167,7 @@ bool SetStyleFieldText(hrime::UIStyle& style,
 
 bool UIStyleSettings::SelectColorScheme(const std::string& color_scheme_id) {
   preview_color_scheme_ = color_scheme_id;
+  style_cache_valid_ = false;
   return true;
 }
 
@@ -476,14 +478,19 @@ bool UIStyleSettings::GetStyleValue(const hrime::StyleKeyInfo& info,
                                              : preview_color_scheme_;
     return true;
   }
-  hrime::UIStyle style;
-  if (!LoadPreviewStyle(&style))
-    return false;
-  return GetStyleFieldText(style, info.key, value);
+  // 一次重建里所有行共用同一份解析结果。之前每行都调一次 LoadPreviewStyle，
+  // 一页十几行就是十几遍全量解析，引擎部署时抢锁会让窗口卡住几秒。
+  if (!style_cache_valid_) {
+    style_cache_valid_ = LoadPreviewStyle(&style_cache_);
+    if (!style_cache_valid_)
+      return false;
+  }
+  return GetStyleFieldText(style_cache_, info.key, value);
 }
 
 bool UIStyleSettings::SetStyleValue(const hrime::StyleKeyInfo& info,
                                     const std::string& value) {
+  style_cache_valid_ = false;
   if (info.type == hrime::StyleValueType::Theme) {
     if (std::string(info.key) == "style/color_scheme_dark") {
       preview_style_overrides_[info.key] = value;
@@ -520,12 +527,14 @@ bool UIStyleSettings::SetStyleValue(const hrime::StyleKeyInfo& info,
 }
 
 bool UIStyleSettings::UnsetStyleValue(const std::string& key) {
+  style_cache_valid_ = false;
   preview_style_overrides_.erase(key);
   // Keep persisted settings untouched until the dialog is confirmed.
   return true;
 }
 
 bool UIStyleSettings::ReloadFromDisk() {
+  style_cache_valid_ = false;
   return api_->load_settings(settings_);
 }
 

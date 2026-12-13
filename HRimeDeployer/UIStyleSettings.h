@@ -92,4 +92,10 @@ class UIStyleSettings {
   // In-memory overrides for style/... keys edited this session. They drive
   // readback and live preview until the dialog commits them.
   std::map<std::string, std::string> preview_style_overrides_;
+
+  // 整份样式的解析快照。设置页一次重建会逐行取值，一行一次 LoadPreviewStyle
+  // 等于把同一份配置解析十几遍；引擎在部署时这让「打开设置页」直接卡住。
+  // 任何影响样式的写操作都置脏，下次取值重新解析一次。
+  mutable hrime::UIStyle style_cache_;
+  mutable bool style_cache_valid_ = false;
 };

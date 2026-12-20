@@ -1,0 +1,10 @@
+[package]
+name = "hrime-core"
+description = "HRime 迁移到 Rust 时不依赖界面的公共逻辑"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

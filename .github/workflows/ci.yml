@@ -44,6 +44,44 @@ jobs:
         shell: bash
         run: ./clang-format.sh -i
 
+  # Rust + CPUI 迁移（rust/ 工作区）。不进安装包，先只验证编译与单元测试。
+  rust:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Checkout last commit
+        uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build deployer
+        run: cargo build --release -p hrime-deployer
+
+      - name: Upload deployer
+        uses: actions/upload-artifact@v6
+        with:
+          name: hrime-deployer-rust
+          path: rust/target/release/hrime-deployer.exe
+          if-no-files-found: error
+
   build:
     needs: lint
     runs-on: windows-2022

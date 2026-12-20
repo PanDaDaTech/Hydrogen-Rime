@@ -4,4 +4,5 @@
 
 pub mod config;
 pub mod custom_yaml;
+pub mod fonts;
 pub mod paths;

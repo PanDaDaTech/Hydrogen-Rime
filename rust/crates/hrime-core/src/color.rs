@@ -1,0 +1,220 @@
+//! rime 配色值的解析与配色回退，行为对齐 `include/HRimeStyleColor.h` 与
+//! `RimeWithHRime.cpp` 的 `ParseColorValue` / `blend_colors` / 配色读取顺序。
+//!
+//! 内部统一用 ABGR 打包（与 C++ 的 `COLORREF` 一致）：高字节 A，然后是 B、G、R。
+
+/// 把配置里的颜色文本解析成 ABGR。`format` 是方案里的 `color_format`：
+/// `"abgr"`（默认）/ `"argb"` / `"rgba"`。
+pub fn parse_color(text: &str, format: &str) -> Option<u32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (digits, hexadecimal) = if let Some(rest) = text.strip_prefix('#') {
+        (rest, true)
+    } else if let Some(rest) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        (rest, true)
+    } else {
+        (text, false)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+
+    let mut value: u32;
+    if hexadecimal {
+        if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let expanded: String = match digits.len() {
+            3 | 4 => digits.chars().flat_map(|c| [c, c]).collect(),
+            6 | 8 => digits.to_string(),
+            _ => return None,
+        };
+        value = u32::from_str_radix(&expanded, 16).ok()?;
+        if expanded.len() == 6 {
+            // 短写不带 alpha：abgr/argb 补成不透明，rgba 把 alpha 放最低字节。
+            if format == "rgba" {
+                value = (value << 8) | 0xff;
+            } else {
+                value |= 0xff00_0000;
+            }
+        }
+    } else {
+        if !digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        value = digits.parse::<u32>().ok()?;
+    }
+
+    let abgr = match format {
+        "argb" => {
+            (value & 0xff00_0000)
+                | ((value & 0xff) << 16)
+                | (value & 0xff00)
+                | ((value >> 16) & 0xff)
+        }
+        "rgba" => {
+            ((value & 0xff) << 24)
+                | ((value & 0xff00_0000) >> 24)
+                | ((value & 0x00ff_0000) >> 8)
+                | ((value & 0x0000_ff00) << 8)
+        }
+        _ => value,
+    };
+    Some(abgr)
+}
+
+/// 前景色叠在背景色上，返回 ABGR。与 C++ `blend_colors` 同算法。
+pub fn blend_colors(fg: u32, bg: u32) -> u32 {
+    let fa = ((fg >> 24) & 0xff) as f32 / 255.0;
+    let ba = ((bg >> 24) & 0xff) as f32 / 255.0;
+    let ra = fa + (1.0 - fa) * ba;
+    if ra <= 1e-6 {
+        return bg;
+    }
+    let mix = |fc: u32, bc: u32| -> u32 {
+        let value = ((fc as f32) * fa + (bc as f32) * ba * (1.0 - fa)) / ra;
+        value.round().clamp(0.0, 255.0) as u32
+    };
+    let r = mix(fg & 0xff, bg & 0xff);
+    let g = mix((fg >> 8) & 0xff, (bg >> 8) & 0xff);
+    let b = mix((fg >> 16) & 0xff, (bg >> 16) & 0xff);
+    let a = (ra * 255.0).round().clamp(0.0, 255.0) as u32;
+    (a << 24) | (b << 16) | (g << 8) | r
+}
+
+/// 候选窗预览用到的一组颜色（全部 ABGR）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemeColors {
+    pub back: u32,
+    pub shadow: u32,
+    pub text: u32,
+    pub candidate_text: u32,
+    pub candidate_back: u32,
+    pub border: u32,
+    pub hilited_text: u32,
+    pub hilited_back: u32,
+    pub hilited_candidate_text: u32,
+    pub hilited_candidate_back: u32,
+    pub label: u32,
+    pub hilited_label: u32,
+    pub comment: u32,
+    pub hilited_mark: u32,
+}
+
+impl Default for SchemeColors {
+    fn default() -> Self {
+        Self {
+            back: 0xffff_ffff,
+            shadow: 0,
+            text: 0xff00_0000,
+            candidate_text: 0xff00_0000,
+            candidate_back: 0,
+            border: 0xff00_0000,
+            hilited_text: 0xff00_0000,
+            hilited_back: 0xffff_ffff,
+            hilited_candidate_text: 0xff00_0000,
+            hilited_candidate_back: 0xffff_ffff,
+            label: 0xff00_0000,
+            hilited_label: 0xff00_0000,
+            comment: 0xff00_0000,
+            hilited_mark: 0,
+        }
+    }
+}
+
+/// 按 `RimeWithHRime.cpp` 里的顺序读一个配色方案，缺的键走回退链。
+pub fn load_scheme_colors(cfg: &crate::config::StyleConfig, scheme: &str) -> SchemeColors {
+    let prefix = format!("preset_color_schemes/{scheme}");
+    let format = cfg
+        .get_string(&format!("{prefix}/color_format"))
+        .unwrap_or_else(|| "abgr".to_string());
+    let raw = |key: &str| -> Option<u32> {
+        let text = cfg.get_string(&format!("{prefix}/{key}"))?;
+        parse_color(&text, &format)
+    };
+
+    let back = raw("back_color").unwrap_or(0xffff_ffff);
+    let shadow = raw("shadow_color").unwrap_or(0);
+    let text = raw("text_color").unwrap_or(0xff00_0000);
+    let candidate_text = raw("candidate_text_color").unwrap_or(text);
+    let candidate_back = raw("candidate_back_color").unwrap_or(0);
+    let border = raw("border_color").unwrap_or(text);
+    let hilited_text = raw("hilited_text_color").unwrap_or(text);
+    let hilited_back = raw("hilited_back_color").unwrap_or(back);
+    let hilited_candidate_text =
+        raw("hilited_candidate_text_color").unwrap_or(hilited_text);
+    let hilited_candidate_back =
+        raw("hilited_candidate_back_color").unwrap_or(hilited_back);
+    let label = raw("label_color")
+        .unwrap_or_else(|| blend_colors(candidate_text, candidate_back));
+    let hilited_label = raw("hilited_label_color")
+        .unwrap_or_else(|| blend_colors(hilited_candidate_text, hilited_candidate_back));
+    let comment = raw("comment_text_color").unwrap_or(label);
+    let hilited_mark = raw("hilited_mark_color").unwrap_or(0);
+
+    SchemeColors {
+        back,
+        shadow,
+        text,
+        candidate_text,
+        candidate_back,
+        border,
+        hilited_text,
+        hilited_back,
+        hilited_candidate_text,
+        hilited_candidate_back,
+        label,
+        hilited_label,
+        comment,
+        hilited_mark,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{blend_colors, parse_color};
+
+    #[test]
+    fn parses_abgr_hex_forms() {
+        // ABGR：0x00ff0000 = B=ff -> 蓝
+        assert_eq!(parse_color("0xff0000", "abgr"), Some(0xffff_0000));
+        assert_eq!(parse_color("#ff0000", "abgr"), Some(0xffff_0000));
+        assert_eq!(parse_color("0x191919", "abgr"), Some(0xff19_1919));
+        assert_eq!(parse_color("0x009e5a00", "abgr"), Some(0x009e_5a00));
+        // 3 位 / 4 位缩写
+        assert_eq!(parse_color("#abc", "abgr"), Some(0xffaa_bbcc));
+        assert_eq!(parse_color("#8abc", "abgr"), Some(0x88aa_bbcc));
+    }
+
+    #[test]
+    fn converts_argb_and_rgba_to_abgr() {
+        // ARGB #ff0000 (补 FF alpha) = ARGB 0xffff0000 -> ABGR 0xff0000ff
+        assert_eq!(parse_color("#ff0000", "argb"), Some(0xff00_00ff));
+        // RGBA #ff0000 = RGBA ff0000ff -> ABGR 0xff0000ff
+        assert_eq!(parse_color("#ff0000", "rgba"), Some(0xff00_00ff));
+    }
+
+    #[test]
+    fn decimal_and_invalid_inputs() {
+        assert_eq!(parse_color("16777215", "abgr"), Some(0x00ff_ffff));
+        assert_eq!(parse_color("", "abgr"), None);
+        assert_eq!(parse_color("xyz", "abgr"), None);
+        assert_eq!(parse_color("#12", "abgr"), None);
+        assert_eq!(parse_color("0xzzzzzz", "abgr"), None);
+    }
+
+    #[test]
+    fn blends_alpha_like_cpp() {
+        // 全透明前景等于背景
+        assert_eq!(blend_colors(0x00ff_0000, 0x8011_2233), 0x8011_2233);
+        // 不透明前景就是前景
+        assert_eq!(blend_colors(0xffaa_bbcc, 0x8011_2233), 0xffaa_bbcc);
+        // 半透明黑色叠白色 -> 中灰、不透明
+        let mixed = blend_colors(0x8000_0000, 0xffff_ffff);
+        assert_eq!(mixed >> 24, 0xff);
+        let r = mixed & 0xff;
+        assert!((0x7f..=0x81).contains(&r));
+    }
+}

@@ -50,7 +50,7 @@ impl StyleConfig {
         }
     }
 
-    fn get(&self, path: &str) -> Option<&Yaml> {
+    pub(crate) fn get(&self, path: &str) -> Option<&Yaml> {
         let mut node = &self.root;
         for part in path.split('/') {
             let map = node.as_hash()?;
@@ -103,6 +103,27 @@ impl StyleConfig {
     pub fn dark_color_scheme(&self) -> String {
         self.get_string("style/color_scheme_dark")
             .unwrap_or_default()
+    }
+
+    /// `app_schemas`：按程序固定输入方案（exe 名小写 -> 方案 id），按 exe 排序。
+    pub fn app_schemas(&self) -> Vec<(String, String)> {
+        let Some(map) = self.get("app_schemas").and_then(Yaml::as_hash) else {
+            return Vec::new();
+        };
+        let mut list: Vec<(String, String)> = map
+            .iter()
+            .filter_map(|(key, value)| {
+                let exe = key.as_str()?;
+                let schema = match value {
+                    Yaml::String(text) => text.clone(),
+                    Yaml::Integer(number) => number.to_string(),
+                    _ => return None,
+                };
+                Some((exe.to_string(), schema))
+            })
+            .collect();
+        list.sort();
+        list
     }
 
     /// 与 `UIStyleSettings::GetColorMode` 一致：有 `color_scheme_dark` 就是
@@ -234,5 +255,20 @@ preset_color_schemes:
         assert_eq!(cfg.color_mode(), ColorMode::Light);
         assert!(cfg.color_schemes().is_empty());
         assert_eq!(cfg.get_int("style/layout/corner_radius"), None);
+    }
+
+    #[test]
+    fn reads_app_schemas_from_patch() {
+        let custom = "patch://n  app_schemas/code.exe: rime_mint\n  app_schemas/DEVENV.exe: wubi86_jidian\n";
+        let cfg = load("app-schemas", BASE, Some(custom));
+        assert_eq!(
+            cfg.app_schemas(),
+            vec![
+                ("DEVENV.exe".to_string(), "wubi86_jidian".to_string()),
+                ("code.exe".to_string(), "rime_mint".to_string()),
+            ]
+        );
+        let empty = StyleConfig::empty();
+        assert!(empty.app_schemas().is_empty());
     }
 }

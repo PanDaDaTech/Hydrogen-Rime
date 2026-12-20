@@ -1,11 +1,16 @@
 //! 轻韵 HRime 设置窗口（Rust + CPUI 迁移版）。
 //!
-//! 页面顺序沿用旧窗口；「外观」「字体」「输入」「候选窗」「更多选项」五页已接上
-//! 真实配置读写，其余页仍是占位。保存时只写本次改动过的键。
+//! 页面顺序沿用旧窗口；八页都已接上真实配置或动作。保存时只写本次改动过的键。
+//! 部署与用户词典读写依赖 librime，暂时转交旧版 `HRimeDeployer.exe` 的命令行；
+//! 算法服务的重启/退出、文件夹、整机备份还原与候选窗预览都是原生实现。
+
+mod system;
 
 use std::path::{Path, PathBuf};
 
-use cpui::{App, Options, Ui};
+use cpui::{App, Color, Options, Ui};
+use hrime_core::backup;
+use hrime_core::color::{self, SchemeColors};
 use hrime_core::config::{ColorMode, ColorScheme, StyleConfig};
 use hrime_core::schemas::{self, SchemaMode};
 use hrime_core::style::{self, StyleKey, ValueKind};
@@ -63,7 +68,7 @@ const PAGES: [(Page, &str, &str); 8] = [
     (Page::Font, "字体", "字体与字号，一套管全部"),
     (Page::Input, "输入", "方案与输入行为，设好一次就不用管"),
     (Page::Candidate, "候选窗", "排列方向与候选注释"),
-    (Page::Advanced, "更多选项", "宽高上限、序号格式等冷门项"),
+    (Page::Advanced, "更多选项", "宽高上限、序号格式、按程序与备份"),
     (Page::UserDict, "用户词典", "备份、恢复、导入导出与同步"),
     (Page::Service, "算法服务", "部署、重启、退出与文件夹"),
     (Page::About, "关于", "版本、主页与组件许可"),
@@ -86,6 +91,7 @@ struct Deployer {
     scheme: String,
     initial_scheme: String,
     schemes: Vec<ColorScheme>,
+    scheme_colors: Vec<(String, SchemeColors)>,
     corner_radius: i64,
     initial_corner_radius: i64,
     shadow_radius: i64,
@@ -111,6 +117,16 @@ struct Deployer {
     initial_spelling_hints: i64,
     cmd_ascii: bool,
     initial_cmd_ascii: bool,
+    /// 按程序固定方案（app_schemas/<exe> -> 方案 id）。
+    app_schemas: Vec<(String, String)>,
+    initial_app_schemas: Vec<(String, String)>,
+    new_app_exe: String,
+    new_app_schema: String,
+    /// 等待确认的还原操作（选中备份文件夹后先在页面上确认）。
+    pending_restore: Option<PathBuf>,
+    /// 用户词典（`*.userdb` 目录名），切到词典页时重新扫描。
+    dicts: Vec<String>,
+    selected_dict: Option<usize>,
     status: String,
 }
 
@@ -139,6 +155,10 @@ impl Deployer {
                 },
             ];
         }
+        let scheme_colors: Vec<(String, SchemeColors)> = schemes
+            .iter()
+            .map(|item| (item.id.clone(), color::load_scheme_colors(&cfg, &item.id)))
+            .collect();
 
         let faces = load_font_faces(&cfg);
         let font_family = fonts::primary_family(&faces[0]);
@@ -170,29 +190,28 @@ impl Deployer {
             .unwrap_or_default();
         let schema_mode = SchemaMode::from_ids(&schemas::read_schema_list(&default_custom));
 
-        let word_assoc = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEYS[0])
-            .or_else(|| {
-                read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEYS[0])
-            })
-            .map(|value| value != "false")
-            .unwrap_or(true);
+        let word_assoc =
+            read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEYS[0])
+                .or_else(|| {
+                    read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEYS[0])
+                })
+                .map(|value| value != "false")
+                .unwrap_or(true);
         let user_dict = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, USER_DICT_KEY)
             .map(|value| value != "false")
             .unwrap_or(true);
-        let spelling_hints = read_schema_option(
-            &user_dir,
-            schemas::PINYIN_SCHEMA,
-            SPELLING_HINTS_KEY,
-        )
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .unwrap_or(8)
-        .clamp(0, 8);
+        let spelling_hints =
+            read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, SPELLING_HINTS_KEY)
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(8)
+                .clamp(0, 8);
         let cmd_ascii = cfg
             .get_string(CMD_ASCII_KEYS[0])
             .is_some_and(|value| value == "true");
 
         let corner_radius = cfg.get_int(KEY_CORNER_RADIUS).unwrap_or(10);
         let shadow_radius = cfg.get_int(KEY_SHADOW_RADIUS).unwrap_or(8);
+        let app_schemas = cfg.app_schemas();
 
         Self {
             page: Page::Appearance,
@@ -203,6 +222,7 @@ impl Deployer {
             scheme: scheme.clone(),
             initial_scheme: scheme,
             schemes,
+            scheme_colors,
             corner_radius,
             initial_corner_radius: corner_radius,
             shadow_radius,
@@ -224,6 +244,13 @@ impl Deployer {
             initial_spelling_hints: spelling_hints,
             cmd_ascii,
             initial_cmd_ascii: cmd_ascii,
+            app_schemas: app_schemas.clone(),
+            initial_app_schemas: app_schemas,
+            new_app_exe: String::new(),
+            new_app_schema: schemas::PINYIN_SCHEMA.to_string(),
+            pending_restore: None,
+            dicts: Vec::new(),
+            selected_dict: None,
             status: String::new(),
         }
     }
@@ -234,8 +261,7 @@ impl Deployer {
     }
 
     fn save(&mut self) {
-        let result = self.save_all();
-        match result {
+        match self.save_all() {
             Ok(()) => self.status = "已保存".to_string(),
             Err(err) => self.status = format!("保存失败：{err}"),
         }
@@ -316,6 +342,26 @@ impl Deployer {
             }
             dirty = true;
         }
+        // 按程序固定方案：删掉的键移除，新增或改过的键写入。
+        for (exe, _) in &self.initial_app_schemas {
+            if !self.app_schemas.iter().any(|(current, _)| current == exe) {
+                let key = format!("app_schemas/{exe}");
+                text = custom_yaml::remove_patch_key(&text, &key);
+                dirty = true;
+            }
+        }
+        for (exe, schema) in &self.app_schemas {
+            let initial = self
+                .initial_app_schemas
+                .iter()
+                .find(|(current, _)| current == exe)
+                .map(|(_, value)| value.as_str());
+            if initial != Some(schema.as_str()) {
+                let key = format!("app_schemas/{exe}");
+                text = custom_yaml::set_patch_value(&text, &key, schema);
+                dirty = true;
+            }
+        }
 
         if dirty {
             write_file(&self.custom_file, &text).map_err(|err| err.to_string())?;
@@ -375,6 +421,27 @@ impl Deployer {
         }
     }
 
+    fn style_value(&self, key: &str) -> String {
+        self.style_rows
+            .iter()
+            .find(|row| row.key.key == key)
+            .map(|row| row.value.clone())
+            .unwrap_or_default()
+    }
+
+    fn preview_colors(&self) -> SchemeColors {
+        let target = if self.color_mode == ColorMode::Dark {
+            DARK_SCHEME
+        } else {
+            self.scheme.as_str()
+        };
+        self.scheme_colors
+            .iter()
+            .find(|(id, _)| id == target)
+            .map(|(_, colors)| *colors)
+            .unwrap_or_default()
+    }
+
     fn save_bar<'a>(&mut self, ui: &mut Ui<'a>) {
         ui.row().gap(8).items_center().children(|ui| {
             if ui.button("保存").primary().clicked() {
@@ -384,6 +451,12 @@ impl Deployer {
                 ui.text(self.status.clone()).muted();
             }
         });
+    }
+
+    fn status_line<'a>(&self, ui: &mut Ui<'a>) {
+        if !self.status.is_empty() {
+            ui.text(self.status.clone()).muted();
+        }
     }
 
     fn appearance_page<'a>(&mut self, ui: &mut Ui<'a>) {
@@ -483,8 +556,101 @@ impl Deployer {
                     ui.text("改完点保存，再重新部署一次才会作用到候选窗").muted();
                 });
 
+            self.preview_card(ui);
             self.save_bar(ui);
         });
+    }
+
+    fn preview_card<'a>(&self, ui: &mut Ui<'a>) {
+        let colors = self.preview_colors();
+        let layout = self.style_value("style/layout/type");
+        let vertical = matches!(layout.as_str(), "vertical" | "vertical_text");
+        let show_comment = self.style_value("style/show_comment") == "true";
+        let label_format = self.style_value("style/label_format");
+        let point = (self.font_point as f32 * 4.0 / 3.0).max(8.0);
+        let radius = self.corner_radius.max(0) as f32;
+        let shadow = self.shadow_radius.max(0) as f32;
+        let sample: [(&str, &str); 5] = [
+            ("主题", "zhǔ tí"),
+            ("主", "zhǔ"),
+            ("提", "tí"),
+            ("体", "tǐ"),
+            ("题", "tí"),
+        ];
+
+        ui.column()
+            .w_fill()
+            .p(16)
+            .gap(10)
+            .bordered()
+            .rounded_md()
+            .children(|ui| {
+                ui.heading("候选窗预览");
+                ui.text("按当前配色、圆角、阴影、字号和排列方向实时预览；保存并重新部署后作用到候选窗")
+                    .muted()
+                    .text_sm();
+
+                let mut window = ui
+                    .column()
+                    .self_start()
+                    .p(10)
+                    .gap(6)
+                    .bg(to_color(colors.back))
+                    .rounded(radius);
+                if shadow > 0.0 {
+                    window = window.shadow(
+                        shadow,
+                        (shadow * 0.5).max(1.0),
+                        to_color(colors.shadow),
+                    );
+                }
+                if (colors.border >> 24) != 0 {
+                    window = window.border(1, to_color(colors.border));
+                }
+                window.children(|ui| {
+                    ui.row().gap(2).items_center().children(|ui| {
+                        ui.text("轻韵")
+                            .text_color(to_color(colors.text))
+                            .text_size(point);
+                        ui.text("zhu ti")
+                            .text_color(to_color(colors.hilited_text))
+                            .text_size(point);
+                    });
+                    if vertical {
+                        ui.column().gap(4).children(|ui| {
+                            for (index, (candidate, comment)) in sample.iter().enumerate() {
+                                let label = label_format.replace("%s", &(index + 1).to_string());
+                                let comment = if show_comment { *comment } else { "" };
+                                preview_item(
+                                    ui,
+                                    index == 0,
+                                    &label,
+                                    candidate,
+                                    comment,
+                                    point,
+                                    colors,
+                                );
+                            }
+                        });
+                    } else {
+                        ui.row().gap(12).items_center().children(|ui| {
+                            for (index, (candidate, comment)) in sample.iter().enumerate() {
+                                let label = label_format.replace("%s", &(index + 1).to_string());
+                                let comment = if show_comment { *comment } else { "" };
+                                preview_item(
+                                    ui,
+                                    index == 0,
+                                    &label,
+                                    candidate,
+                                    comment,
+                                    point,
+                                    colors,
+                                );
+                            }
+                        });
+                    }
+                });
+            });
     }
 
     fn font_page<'a>(&mut self, ui: &mut Ui<'a>) {
@@ -761,12 +927,558 @@ impl Deployer {
                         &mut self.cmd_ascii,
                         "cmd、PowerShell、Windows Terminal 里默认进英文，免得敲命令时被输入法吃掉",
                     );
-                    ui.text("按程序固定方案（app_schemas）的编辑界面仍在迁移中").muted();
+                });
+
+            // 按程序固定方案
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("按程序固定方案");
+                    ui.text("让某个程序总是用某个方案（exe 名写小写），只影响它自己，不改全局方案")
+                        .muted()
+                        .text_sm();
+                    let count = self.app_schemas.len();
+                    let mut remove_idx: Option<usize> = None;
+                    for i in 0..count {
+                        let exe = self.app_schemas[i].0.clone();
+                        let current = self.app_schemas[i].1.clone();
+                        let options = app_schema_options(&current);
+                        ui.row().gap(8).items_center().children(|ui| {
+                            ui.text(exe.clone());
+                            let mut schema = self.app_schemas[i].1.clone();
+                            let changed = ui.combobox(&mut schema, &options).w(260).changed();
+                            if changed {
+                                self.app_schemas[i].1 = schema;
+                            }
+                            if ui.button("删除").clicked() {
+                                remove_idx = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove_idx {
+                        if i < self.app_schemas.len() {
+                            self.app_schemas.remove(i);
+                            self.status = "已删除，点「保存」写入".to_string();
+                        }
+                    }
+                    let add_options = app_schema_options(&self.new_app_schema);
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.text_input(&mut self.new_app_exe)
+                            .w(200)
+                            .placeholder("程序名，如 code.exe");
+                        let mut schema = self.new_app_schema.clone();
+                        let changed = ui.combobox(&mut schema, &add_options).w(260).changed();
+                        if changed {
+                            self.new_app_schema = schema;
+                        }
+                        if ui.button("添加").clicked() {
+                            self.add_app_schema();
+                        }
+                    });
+                });
+
+            // 备份与还原
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("备份与还原");
+                    ui.text("把用户词典、词频、各方案设置整体复制到指定文件夹，换机器时搬过去；build 缓存不抄")
+                        .muted()
+                        .text_sm();
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("导出备份…").clicked() {
+                            if let Some(parent) = system::pick_folder("选择备份放在哪个文件夹") {
+                                self.export_backup_to(&parent);
+                            }
+                        }
+                        if ui.button("从备份还原…").clicked() {
+                            if let Some(dir) = system::pick_folder("选择要还原的备份文件夹") {
+                                self.pending_restore = Some(dir);
+                            }
+                        }
+                    });
+                    let pending = self.pending_restore.clone();
+                    if let Some(dir) = pending {
+                        ui.text(format!(
+                            "还原会用 {} 里的内容覆盖当前用户词典、词频和各方案设置；覆盖前会在用户目录留一份 _before_restore_ 备份。",
+                            dir.display()
+                        ))
+                        .muted()
+                        .text_sm();
+                        ui.row().gap(8).items_center().children(|ui| {
+                            if ui.button("确认还原").danger().clicked() {
+                                self.confirm_restore(&dir);
+                            }
+                            if ui.button("取消").clicked() {
+                                self.pending_restore = None;
+                            }
+                        });
+                    }
                 });
 
             self.save_bar(ui);
         });
     }
+
+    fn add_app_schema(&mut self) {
+        let exe = self.new_app_exe.trim().to_lowercase();
+        if exe.is_empty() {
+            self.status = "先填程序名（exe 文件名）".to_string();
+            return;
+        }
+        if self.new_app_schema.trim().is_empty() {
+            self.status = "先选一个方案".to_string();
+            return;
+        }
+        if exe.contains('/') || exe.contains(',') {
+            self.status = "程序名里不能有 / 或 ,".to_string();
+            return;
+        }
+        if let Some(entry) = self.app_schemas.iter_mut().find(|(item, _)| item == &exe) {
+            entry.1 = self.new_app_schema.clone();
+        } else {
+            self.app_schemas
+                .push((exe.clone(), self.new_app_schema.clone()));
+        }
+        self.new_app_exe.clear();
+        self.status = format!("已添加 {exe}，点「保存」写入");
+    }
+
+    fn export_backup_to(&mut self, parent: &Path) {
+        let stamp = system::timestamp();
+        match backup::export_backup(&self.user_dir, parent, &stamp) {
+            Ok(target) => {
+                system::explore_folder(&target);
+                self.status = format!("已备份到 {}", target.display());
+            }
+            Err(err) => self.status = format!("备份失败：{err}"),
+        }
+    }
+
+    fn confirm_restore(&mut self, dir: &Path) {
+        let stamp = system::timestamp();
+        match backup::restore_backup(dir, &self.user_dir, &stamp) {
+            Ok((safety, _count)) => {
+                let page = self.page;
+                *self = Deployer::load();
+                self.page = page;
+                self.reload_dicts();
+                match system::run_legacy(&["/deploy"]) {
+                    Ok(()) => {
+                        self.status = format!(
+                            "已还原并重新部署（还原前数据留在 {}）",
+                            safety.display()
+                        )
+                    }
+                    Err(err) => self.status = format!("已还原，但重新部署失败：{err}"),
+                }
+            }
+            Err(err) => self.status = format!("还原失败：{err}"),
+        }
+    }
+
+    fn reload_dicts(&mut self) {
+        let mut dicts = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.user_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(stem) = name.strip_suffix(".userdb") {
+                    if !stem.is_empty() && entry.path().is_dir() {
+                        dicts.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        dicts.sort();
+        self.dicts = dicts;
+        match self.selected_dict {
+            Some(index) if index < self.dicts.len() => {}
+            _ => {
+                self.selected_dict = if self.dicts.is_empty() { None } else { Some(0) };
+            }
+        }
+    }
+
+    fn selected_dict_name(&self) -> Option<String> {
+        self.selected_dict
+            .and_then(|index| self.dicts.get(index).cloned())
+    }
+
+    fn backup_selected_dict(&mut self) {
+        let Some(dict) = self.selected_dict_name() else {
+            self.status = "先在上面选一部用户词典".to_string();
+            return;
+        };
+        let snapshot = paths::sync_dir(&self.user_dir).join(format!("{dict}.userdb.txt"));
+        match system::run_legacy(&["/dict", "backup", dict.as_str()]) {
+            Ok(()) => self.status = format!("已备份到 {}", snapshot.display()),
+            Err(err) => self.status = format!("备份失败：{err}"),
+        }
+    }
+
+    fn restore_dict_snapshot(&mut self, path: &Path) {
+        let path_text = path.to_string_lossy().to_string();
+        match system::run_legacy(&["/dict", "restore", path_text.as_str()]) {
+            Ok(()) => self.status = format!("已恢复：{}", path.display()),
+            Err(err) => self.status = format!("恢复失败：{err}"),
+        }
+    }
+
+    fn export_selected_dict(&mut self, path: &Path) {
+        let Some(dict) = self.selected_dict_name() else {
+            self.status = "先在上面选一部用户词典".to_string();
+            return;
+        };
+        let path_text = path.to_string_lossy().to_string();
+        match system::run_legacy(&["/dict", "export", dict.as_str(), path_text.as_str()]) {
+            Ok(()) => self.status = format!("已导出到 {}", path.display()),
+            Err(err) => self.status = format!("导出失败：{err}"),
+        }
+    }
+
+    fn import_selected_dict(&mut self, path: &Path) {
+        let Some(dict) = self.selected_dict_name() else {
+            self.status = "先在上面选一部用户词典".to_string();
+            return;
+        };
+        let path_text = path.to_string_lossy().to_string();
+        match system::run_legacy(&["/dict", "import", dict.as_str(), path_text.as_str()]) {
+            Ok(()) => self.status = format!("已从 {} 导入", path.display()),
+            Err(err) => self.status = format!("导入失败：{err}"),
+        }
+    }
+
+    fn sync_user_data(&mut self) {
+        match system::run_legacy(&["/sync"]) {
+            Ok(()) => self.status = "同步完成".to_string(),
+            Err(err) => self.status = format!("同步失败：{err}"),
+        }
+    }
+
+    fn user_dict_page<'a>(&mut self, ui: &mut Ui<'a>) {
+        let dicts = self.dicts.clone();
+        let selected = self.selected_dict;
+        ui.column().w_fill().gap(12).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("用户词典");
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("刷新").clicked() {
+                            self.reload_dicts();
+                        }
+                        if dicts.is_empty() {
+                            ui.text("还没有用户词典").muted();
+                        } else {
+                            ui.text("选一部词典再操作").muted().text_sm();
+                        }
+                    });
+                    if dicts.is_empty() {
+                        ui.text("打过几个字并上屏之后，这里就会出现对应的词典")
+                            .muted()
+                            .text_sm();
+                    }
+                    for (index, name) in dicts.iter().enumerate() {
+                        let clicked = if selected == Some(index) {
+                            ui.button(name).primary().clicked()
+                        } else {
+                            ui.button(name).clicked()
+                        };
+                        if clicked {
+                            self.selected_dict = Some(index);
+                        }
+                    }
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("备份与恢复");
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("备份当前词典").clicked() {
+                            self.backup_selected_dict();
+                        }
+                        if ui.button("从快照恢复…").clicked() {
+                            if let Some(path) = system::pick_open_file(
+                                "选择要恢复的用户词典快照",
+                                "文本文件",
+                                "txt",
+                            ) {
+                                self.restore_dict_snapshot(&path);
+                            }
+                        }
+                    });
+                    ui.text("备份会在同步目录生成一份 <词典名>.userdb.txt 快照").muted().text_sm();
+
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("导出为文本…").clicked() {
+                            if let Some(dict) = self.selected_dict_name() {
+                                if let Some(path) = system::pick_save_file(
+                                    "导出用户词典",
+                                    &format!("{dict}.txt"),
+                                    "文本文件",
+                                    "txt",
+                                ) {
+                                    self.export_selected_dict(&path);
+                                }
+                            } else {
+                                self.status = "先在上面选一部用户词典".to_string();
+                            }
+                        }
+                        if ui.button("从文本导入…").clicked() {
+                            if self.selected_dict_name().is_none() {
+                                self.status = "先在上面选一部用户词典".to_string();
+                            } else if let Some(path) = system::pick_open_file(
+                                "选择要导入的词典文本",
+                                "文本文件",
+                                "txt",
+                            ) {
+                                self.import_selected_dict(&path);
+                            }
+                        }
+                    });
+                    ui.text("一行一条，方便编辑或把外部词表并进当前词典").muted().text_sm();
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("用户数据同步");
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("立即同步").clicked() {
+                            self.sync_user_data();
+                        }
+                        ui.text("与同步目录双向合并词条与配置").muted().text_sm();
+                    });
+                });
+
+            self.status_line(ui);
+        });
+    }
+
+    fn service_page<'a>(&mut self, ui: &mut Ui<'a>) {
+        let install_dir = system::install_dir();
+        ui.column().w_fill().gap(12).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("部署与算法服务");
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("重新部署").primary().clicked() {
+                            match system::run_legacy(&["/deploy"]) {
+                                Ok(()) => {
+                                    self.status = "部署完成，输入法已按新配置工作".to_string()
+                                }
+                                Err(err) => self.status = format!("部署失败：{err}"),
+                            }
+                        }
+                        if ui.button("重启算法服务").clicked() {
+                            match system::launch_server(None) {
+                                Ok(()) => self.status = "已请求重启算法服务".to_string(),
+                                Err(err) => self.status = format!("无法启动算法服务：{err}"),
+                            }
+                        }
+                        if ui.button("退出算法服务").clicked() {
+                            match system::launch_server(Some("/q")) {
+                                Ok(()) => {
+                                    self.status =
+                                        "已请求退出算法服务，下次输入时自动拉起".to_string()
+                                }
+                                Err(err) => self.status = format!("无法退出算法服务：{err}"),
+                            }
+                        }
+                    });
+                    ui.text("改过方案或码表之后重新部署一次；输入没反应、候选窗不出来时重启算法服务")
+                        .muted()
+                        .text_sm();
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("文件夹");
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("用户文件夹").clicked() {
+                            system::explore_folder(&self.user_dir);
+                        }
+                        ui.text("词典、方案与自定义配置都在这里").muted().text_sm();
+                    });
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("程序文件夹").clicked() {
+                            system::explore_folder(&install_dir);
+                        }
+                        ui.text("安装目录").muted().text_sm();
+                    });
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("日志文件夹").clicked() {
+                            system::explore_folder(&paths::log_dir());
+                        }
+                        ui.text("出问题时看这里").muted().text_sm();
+                    });
+                });
+
+            self.status_line(ui);
+        });
+    }
+
+    fn about_page<'a>(&self, ui: &mut Ui<'a>) {
+        let version = env!("CARGO_PKG_VERSION");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "ARM64"
+        } else if cfg!(target_arch = "x86_64") {
+            "x64"
+        } else {
+            "x86"
+        };
+        ui.column().w_fill().gap(12).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("轻韵 HRime");
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("版本");
+                        ui.text(version).muted();
+                    });
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("运行架构");
+                        ui.text(arch).muted();
+                    });
+                    ui.row().gap(8).items_center().children(|ui| {
+                        if ui.button("项目主页").clicked() {
+                            system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime");
+                        }
+                        if ui.button("版本发布").clicked() {
+                            system::open_target(
+                                "https://github.com/PanDaDaTech/Hydrogen-Rime/releases",
+                            );
+                        }
+                    });
+                    ui.text("项目主页：github.com/PanDaDaTech/Hydrogen-Rime；版本发布页可下载历史版本与更新说明")
+                        .muted()
+                        .text_sm();
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("组件与许可");
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("输入引擎");
+                        ui.text("librime（BSD-3-Clause）").muted();
+                    });
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("界面基础");
+                        ui.text("Rust / CPUI（Apache-2.0）").muted();
+                    });
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("本项目");
+                        ui.text("GPL-3.0").muted();
+                    });
+                });
+        });
+    }
+}
+
+fn app_schema_options(current: &str) -> Vec<(String, String)> {
+    let mut options = vec![
+        (
+            schemas::PINYIN_SCHEMA.to_string(),
+            "拼音 (rime_mint)".to_string(),
+        ),
+        (
+            schemas::WUBI_SCHEMA.to_string(),
+            "五笔 86 (wubi86_jidian)".to_string(),
+        ),
+    ];
+    if !current.is_empty() && !options.iter().any(|(value, _)| value == current) {
+        options.push((current.to_string(), current.to_string()));
+    }
+    options
+}
+
+fn to_color(abgr: u32) -> Color {
+    Color {
+        r: ((abgr & 0xff) as f32) / 255.0,
+        g: (((abgr >> 8) & 0xff) as f32) / 255.0,
+        b: (((abgr >> 16) & 0xff) as f32) / 255.0,
+        a: (((abgr >> 24) & 0xff) as f32) / 255.0,
+    }
+}
+
+fn preview_item<'a>(
+    ui: &mut Ui<'a>,
+    highlighted: bool,
+    label: &str,
+    candidate: &str,
+    comment: &str,
+    point: f32,
+    colors: SchemeColors,
+) {
+    let label_color = if highlighted {
+        colors.hilited_label
+    } else {
+        colors.label
+    };
+    let text_color = if highlighted {
+        colors.hilited_candidate_text
+    } else {
+        colors.candidate_text
+    };
+    let mut item = ui.row().gap(6).items_center().px(6).py(2).rounded(4);
+    if highlighted {
+        item = item.bg(to_color(colors.hilited_candidate_back));
+    }
+    item.children(|ui| {
+        if !label.is_empty() {
+            ui.text(label)
+                .text_color(to_color(label_color))
+                .text_size(point);
+        }
+        ui.text(candidate)
+            .text_color(to_color(text_color))
+            .text_size(point);
+        if !comment.is_empty() {
+            ui.text(comment)
+                .text_color(to_color(colors.comment))
+                .text_size(point * 0.85);
+        }
+    });
 }
 
 /// 一行开关加说明。做成自由函数，调用处才能同时借用 `ui` 和 `self` 里的字段。
@@ -825,7 +1537,12 @@ fn read_schema_option(user_dir: &Path, schema_id: &str, key: &str) -> Option<Str
 }
 
 /// 行级写某个方案 `*.custom.yaml` 里 patch 的一个键。
-fn set_schema_option(user_dir: &Path, schema_id: &str, key: &str, value: &str) -> Result<(), String> {
+fn set_schema_option(
+    user_dir: &Path,
+    schema_id: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
     let path = schema_file(user_dir, schema_id);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let text = custom_yaml::set_patch_value(&text, key, value);
@@ -842,12 +1559,6 @@ fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
 impl App for Deployer {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let mut page = self.page;
-        let (title, subtitle): (&str, &str) = PAGES
-            .iter()
-            .find(|(p, _, _)| *p == page)
-            .map(|(_, title, subtitle)| (*title, *subtitle))
-            .unwrap_or(("外观", ""));
-
         ui.row().h_fill().children(|ui| {
             ui.column()
                 .w(208)
@@ -869,18 +1580,29 @@ impl App for Deployer {
                 .p(24)
                 .gap(10)
                 .children(|ui| {
+                    let (title, subtitle): (&str, &str) = PAGES
+                        .iter()
+                        .find(|(p, _, _)| *p == page)
+                        .map(|(_, title, subtitle)| (*title, *subtitle))
+                        .unwrap_or(("外观", ""));
                     ui.heading(title);
                     ui.text(subtitle).muted();
                     ui.separator();
+                    if page != self.page {
+                        self.page = page;
+                        if page == Page::UserDict {
+                            self.reload_dicts();
+                        }
+                    }
                     match page {
                         Page::Appearance => self.appearance_page(ui),
                         Page::Font => self.font_page(ui),
                         Page::Input => self.input_page(ui),
                         Page::Candidate => self.candidate_page(ui),
                         Page::Advanced => self.advanced_page(ui),
-                        _ => {
-                            ui.text("这一页还在迁移中，先看前五页。").muted();
-                        }
+                        Page::UserDict => self.user_dict_page(ui),
+                        Page::Service => self.service_page(ui),
+                        Page::About => self.about_page(ui),
                     }
                 });
         });

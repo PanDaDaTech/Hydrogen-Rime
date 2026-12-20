@@ -69,3 +69,17 @@ pub fn find_base_config() -> Option<PathBuf> {
 pub fn custom_config_file(user_dir: &Path) -> PathBuf {
     user_dir.join("hrime.custom.yaml")
 }
+
+/// 用户数据的同步目录：rime 的 `get_user_data_sync_dir` 默认就是
+/// `用户目录/sync`，词典快照（`<dict>.userdb.txt`）也放在这里。
+pub fn sync_dir(user_dir: &Path) -> PathBuf {
+    user_dir.join("sync")
+}
+
+/// 日志目录：`%TEMP%\rime.hrime`，与 C++ `HRimeLogPath` 一致。
+pub fn log_dir() -> PathBuf {
+    std::env::var_os("TEMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rime.hrime")
+}

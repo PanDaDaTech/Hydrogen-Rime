@@ -8,8 +8,8 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 | crate | 对应 C++ | 状态 |
 | :--- | :--- | :--- |
-| `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写 |
-| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 窗口骨架 + 导航；「外观」「字体」「输入」「候选窗」「更多选项」五页接上真实配置读写 |
+| `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` / `SettingsActions.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
+| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作（部署/词典经旧版命令行桥接 librime） |
 
 计划中的 crate：`hrime-ui`（候选窗）、`hrime-server`（算法服务 + 托盘）、
 `hrime-ipc`（管道协议，TSF 侧按现有协议对接）。
@@ -46,7 +46,25 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - 更多选项页：宽高上下限、增强定位、候选缩写长度、序号格式、标记文本；按程序
   「命令行默认英文」写 `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe}/ascii_mode`。
 - 保存只写本次动过的键；没改过的键、注释、缩进、顺序一个字节都不碰。
-- 尚未迁移：按程序固定方案（app_schemas）编辑界面、整机备份/还原、按程序链接。
+- 按程序固定方案（`app_schemas/<exe>`）用界面增删改（exe 名自动转小写 +
+  方案下拉），保存按与加载时的差异写 patch 或删键。
+- 整机备份/还原：导出整个用户目录（跳过 `build`、`_before_restore_*`、
+  `HRime-Backup-*`）到所选文件夹的 `HRime-Backup-年月日-时分`；还原只覆盖不删，
+  覆盖前先留 `_before_restore_*`，还原后自动重新部署。还原确认在页面内完成。
+- 外观页候选窗预览：按当前配色（解析 `preset_color_schemes`，含 ARGB/RGBA/ABGR
+  与 C++ 同款回退链）、圆角、阴影、字号、布局方向（横排/竖排）、序号格式、
+  是否显示注释实时画出模拟候选窗。
+
+## 用户词典与算法服务
+
+- 用户词典：直接扫用户目录的 `*.userdb` 目录；备份/恢复/导出/导入/同步沿用
+  旧窗口行为（`sync/<词典名>.userdb.txt` 快照、文本导出导入）。
+- 算法服务：重新部署、重启/退出 `HRimeServer.exe`、打开用户/程序/日志文件夹。
+- 关于：版本（Cargo 包版本）、运行架构、主页/发布页链接、组件许可。
+- **librime 桥接**：部署与用户词典读写仍依赖 librime；Rust 侧接入 librime FFI
+  之前，这几项调用同目录（或仓库 `output/`）的旧版 `HRimeDeployer.exe` 命令行
+  （`/deploy`、`/dict ...`、`/sync`）。它和本程序 `hrime-deployer.exe` 文件名
+  不同，可以并存；找不到时界面会直接报错说明。
 
 ## 构建
 

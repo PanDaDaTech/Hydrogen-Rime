@@ -1,4 +1,4 @@
-//! `hrime.custom.yaml` 的行级修补。
+//! `hrime.custom.yaml` 的行级读写。
 //!
 //! 用户的 `hrime.custom.yaml` 是他自己用记事本 / 旧版本改出来的：可能有 BOM、
 //! CRLF、注释、缩进习惯。整份 YAML 解析再重写会把这些全冲掉，所以这里跟 C++ 侧
@@ -64,17 +64,126 @@ pub fn normalize_custom_yaml(text: &str) -> Option<String> {
         return None;
     }
 
+    Some(join_crlf(out_lines))
+}
+
+/// 在 `patch:` 段里写一个标量键（`style/layout/corner_radius: 16`）：
+/// 已有就改那一行，没有就插到 patch 段末尾；文件里没有 `patch:` 段就补一个。
+///
+/// 只有被改的那一行会变，其它行（注释、缩进、顺序）原样保留，换行统一成 CRLF。
+pub fn set_patch_value(text: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = split_lines(text)
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect();
+    let new_line = format!("  {key}: {value}");
+    match patch_section(&lines) {
+        Some((start, end)) => match find_key_line(&lines, start, end, key) {
+            Some(idx) => lines[idx] = new_line,
+            None => lines.insert(end, new_line),
+        },
+        None => {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("patch:".to_string());
+            lines.push(new_line);
+        }
+    }
+    join_crlf(lines)
+}
+
+/// 删掉 `patch:` 段里的某个键；本来就没有就原样返回。
+pub fn remove_patch_key(text: &str, key: &str) -> String {
+    let mut lines: Vec<String> = split_lines(text)
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect();
+    let Some((start, end)) = patch_section(&lines) else {
+        return text.to_string();
+    };
+    let Some(idx) = find_key_line(&lines, start, end, key) else {
+        return text.to_string();
+    };
+    lines.remove(idx);
+    join_crlf(lines)
+}
+
+/// `Some(value)` 写键，`None` 删键。供「跟随系统要补 dark，浅 / 深要删 dark」用。
+pub fn set_or_remove_patch_value(text: &str, key: &str, value: Option<&str>) -> String {
+    match value {
+        Some(value) => set_patch_value(text, key, value),
+        None => remove_patch_key(text, key),
+    }
+}
+
+fn split_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'\r' && bytes[i] != b'\n' {
+            i += 1;
+        }
+        lines.push(&text[start..i]);
+        if i < bytes.len() {
+            if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    lines
+}
+
+fn is_top_level(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t')
+}
+
+/// `patch:` 段的起止下标：`start` 是 `patch:` 那一行，`end` 是下一个顶格行
+/// （或文件末尾）。
+fn patch_section(lines: &[String]) -> Option<(usize, usize)> {
+    let start = lines
+        .iter()
+        .position(|line| is_top_level(line) && line.trim_end() == "patch:")?;
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| is_top_level(line))
+        .map(|(idx, _)| idx)
+        .unwrap_or(lines.len());
+    Some((start, end))
+}
+
+fn find_key_line(lines: &[String], start: usize, end: usize, key: &str) -> Option<usize> {
+    for (idx, line) in lines.iter().enumerate().take(end).skip(start + 1) {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            if rest.starts_with(':') {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+fn join_crlf(lines: Vec<String>) -> String {
     let mut out = String::new();
-    for line in out_lines {
+    for line in lines {
         out.push_str(&line);
         out.push_str("\r\n");
     }
-    Some(out)
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_custom_yaml;
+    use super::{
+        normalize_custom_yaml, remove_patch_key, set_or_remove_patch_value, set_patch_value,
+    };
 
     #[test]
     fn indents_bare_path_keys_after_patch() {
@@ -97,7 +206,6 @@ mod tests {
         let input = "# comment\r\nother/key: 1\r\npatch:\r\nstyle/font_point: 14\r\n";
         let fixed = normalize_custom_yaml(input).expect("should change");
         assert!(fixed.starts_with("# comment\r\nother/key: 1\r\npatch:\r\n  style/font_point: 14"));
-        // 顶格但不是路径键的行不能被缩进。
         assert!(!fixed.contains("  other/key"));
     }
 
@@ -109,5 +217,68 @@ mod tests {
             fixed,
             "patch:\r\n  style/a: 1\r\n\tignored/indent: 1\r\n# c/x: 1\r\nplain: 1\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn set_creates_patch_section_when_missing() {
+        assert_eq!(
+            set_patch_value("", "style/layout/corner_radius", "16"),
+            "patch:\r\n  style/layout/corner_radius: 16\r\n"
+        );
+        assert_eq!(
+            set_patch_value("# note\nother: 1\n", "style/color_scheme", "win11dark"),
+            "# note\r\nother: 1\r\n\r\npatch:\r\n  style/color_scheme: win11dark\r\n"
+        );
+    }
+
+    #[test]
+    fn set_replaces_existing_line_and_keeps_the_rest() {
+        let input = "# mine\r\npatch:\r\n  style/color_scheme: win11light\r\n  # keep me\r\n  app_schemas/cmd.exe: rime_mint\r\nother:\r\n  x: 1\r\n";
+        let out = set_patch_value(input, "style/color_scheme", "custom");
+        assert_eq!(
+            out,
+            "# mine\r\npatch:\r\n  style/color_scheme: custom\r\n  # keep me\r\n  app_schemas/cmd.exe: rime_mint\r\nother:\r\n  x: 1\r\n"
+        );
+    }
+
+    #[test]
+    fn set_does_not_confuse_prefix_keys() {
+        let input = "patch:\r\n  style/color_scheme_dark: win11dark\r\n";
+        let out = set_patch_value(input, "style/color_scheme", "custom");
+        assert_eq!(
+            out,
+            "patch:\r\n  style/color_scheme_dark: win11dark\r\n  style/color_scheme: custom\r\n"
+        );
+    }
+
+    #[test]
+    fn set_appends_before_next_top_level_section() {
+        let input = "patch:\r\n  style/a: 1\r\nother:\r\n  x: 1\r\n";
+        let out = set_patch_value(input, "style/b", "2");
+        assert_eq!(out, "patch:\r\n  style/a: 1\r\n  style/b: 2\r\nother:\r\n  x: 1\r\n");
+    }
+
+    #[test]
+    fn remove_key_only_touches_that_line() {
+        let input = "patch:\r\n  style/color_scheme_dark: win11dark\r\n  style/a: 1\r\n";
+        let out = remove_patch_key(input, "style/color_scheme_dark");
+        assert_eq!(out, "patch:\r\n  style/a: 1\r\n");
+        // 没有这个键时原样返回
+        assert_eq!(remove_patch_key(out.as_str(), "style/color_scheme_dark"), out);
+        // 没有 patch 段也不动
+        let no_patch = "other:\r\n  x: 1\r\n";
+        assert_eq!(remove_patch_key(no_patch, "style/a"), no_patch);
+    }
+
+    #[test]
+    fn set_or_remove_switches_between_write_and_delete() {
+        let base = "patch:\r\n  style/color_scheme: win11light\r\n";
+        let with_dark = set_or_remove_patch_value(base, "style/color_scheme_dark", Some("win11dark"));
+        assert_eq!(
+            with_dark,
+            "patch:\r\n  style/color_scheme: win11light\r\n  style/color_scheme_dark: win11dark\r\n"
+        );
+        let without_dark = set_or_remove_patch_value(&with_dark, "style/color_scheme_dark", None);
+        assert_eq!(without_dark, base);
     }
 }

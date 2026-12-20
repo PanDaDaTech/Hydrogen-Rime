@@ -8,3 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+yaml-rust2 = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"

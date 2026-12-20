@@ -1,0 +1,238 @@
+//! 生效样式配置：读 `hrime.yaml` 基础配置，再把用户 `hrime.custom.yaml`
+//! 里 `patch:` 下的键（`style/layout/corner_radius` 这种斜杠路径）盖上去。
+//!
+//! C++ 侧这些值是通过 librime 的 RimeConfig 读的；Rust 这边直接解析两个
+//! YAML 文件，语义对齐 rime 的「基础 + patch」。
+
+use std::path::Path;
+
+use yaml_rust2::yaml::Hash;
+use yaml_rust2::{Yaml, YamlLoader};
+
+/// 明暗模式，和 `UIStyleSettings::ColorMode` 一致：
+/// 用 `color_scheme` + `color_scheme_dark` 两个已有关键字表达，不新增配置项。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorMode {
+    FollowSystem,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorScheme {
+    pub id: String,
+    pub name: String,
+}
+
+/// 合并后的配置树（只读；写盘走 [`crate::custom_yaml`] 的行级修补）。
+#[derive(Clone, Debug)]
+pub struct StyleConfig {
+    root: Yaml,
+}
+
+impl StyleConfig {
+    /// 基础配置 / 用户配置任一文件缺失都按空处理，不报错。
+    pub fn load(base_file: Option<&Path>, custom_file: Option<&Path>) -> Self {
+        let mut root = base_file
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| parse_first_document(&text))
+            .unwrap_or_else(empty_document);
+        if let Some(text) = custom_file.and_then(|path| std::fs::read_to_string(path).ok()) {
+            apply_custom(&mut root, &text);
+        }
+        Self { root }
+    }
+
+    /// 从空配置起步（测试或找不到基础配置时用）。
+    pub fn empty() -> Self {
+        Self {
+            root: empty_document(),
+        }
+    }
+
+    fn get(&self, path: &str) -> Option<&Yaml> {
+        let mut node = &self.root;
+        for part in path.split('/') {
+            let map = node.as_hash()?;
+            node = map.get(&Yaml::String(part.to_string()))?;
+        }
+        Some(node)
+    }
+
+    pub fn get_string(&self, path: &str) -> Option<String> {
+        match self.get(path)? {
+            Yaml::String(text) => Some(text.clone()),
+            Yaml::Integer(value) => Some(value.to_string()),
+            Yaml::Boolean(value) => Some(value.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn get_int(&self, path: &str) -> Option<i64> {
+        match self.get(path)? {
+            Yaml::Integer(value) => Some(*value),
+            Yaml::String(text) => text.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// `preset_color_schemes` 里的配色，顺序与基础配置一致；缺 `name` 的跳过。
+    pub fn color_schemes(&self) -> Vec<ColorScheme> {
+        let Some(map) = self.get("preset_color_schemes").and_then(Yaml::as_hash) else {
+            return Vec::new();
+        };
+        let mut schemes = Vec::new();
+        for (key, value) in map {
+            let Some(id) = key.as_str() else { continue };
+            let Some(name) = value["name"].as_str() else {
+                continue;
+            };
+            schemes.push(ColorScheme {
+                id: id.to_string(),
+                name: name.to_string(),
+            });
+        }
+        schemes
+    }
+
+    pub fn color_scheme(&self) -> String {
+        self.get_string("style/color_scheme")
+            .unwrap_or_else(|| "win11light".to_string())
+    }
+
+    pub fn dark_color_scheme(&self) -> String {
+        self.get_string("style/color_scheme_dark")
+            .unwrap_or_default()
+    }
+
+    /// 与 `UIStyleSettings::GetColorMode` 一致：有 `color_scheme_dark` 就是
+    /// 「跟随系统」，否则按 `color_scheme` 判浅 / 深。
+    pub fn color_mode(&self) -> ColorMode {
+        if !self.dark_color_scheme().is_empty() {
+            return ColorMode::FollowSystem;
+        }
+        if self.color_scheme() == "win11dark" {
+            ColorMode::Dark
+        } else {
+            ColorMode::Light
+        }
+    }
+}
+
+fn empty_document() -> Yaml {
+    Yaml::Hash(Hash::new())
+}
+
+fn parse_first_document(text: &str) -> Option<Yaml> {
+    let stem = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let docs = YamlLoader::load_from_str(stem).ok()?;
+    docs.into_iter().next()
+}
+
+fn apply_custom(root: &mut Yaml, text: &str) {
+    let Some(doc) = parse_first_document(text) else {
+        return;
+    };
+    let patch = doc["patch"].clone();
+    let Some(map) = patch.as_hash() else {
+        return;
+    };
+    for (key, value) in map {
+        let Some(path) = key.as_str() else { continue };
+        let parts: Vec<&str> = path.split('/').collect();
+        set_path(root, &parts, value.clone());
+    }
+}
+
+fn set_path(node: &mut Yaml, parts: &[&str], value: Yaml) {
+    let Some((head, rest)) = parts.split_first() else {
+        *node = value;
+        return;
+    };
+    if !matches!(node, Yaml::Hash(_)) {
+        *node = empty_document();
+    }
+    let Yaml::Hash(map) = node else { return };
+    let key = Yaml::String((*head).to_string());
+    if rest.is_empty() {
+        map.insert(key, value);
+        return;
+    }
+    if !map.contains_key(&key) {
+        map.insert(key.clone(), empty_document());
+    }
+    if let Some(child) = map.get_mut(&key) {
+        set_path(child, rest, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ColorMode, StyleConfig};
+
+    const BASE: &str = r#"
+style:
+  color_scheme: win11light
+  color_scheme_dark: win11dark
+  layout:
+    corner_radius: 10
+    shadow_radius: 8
+preset_color_schemes:
+  win11light:
+    name: "默认（根据系统）"
+  win11dark:
+    name: "Win11 深色"
+  custom:
+    name: "自定义"
+"#;
+
+    fn load(tag: &str, base: &str, custom: Option<&str>) -> StyleConfig {
+        let dir = std::env::temp_dir().join("hrime-core-config-test").join(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_path = dir.join("base.yaml");
+        std::fs::write(&base_path, base).unwrap();
+        let custom_path = dir.join("custom.yaml");
+        let custom_arg = match custom {
+            Some(text) => {
+                std::fs::write(&custom_path, text).unwrap();
+                Some(custom_path.as_path())
+            }
+            None => None,
+        };
+        StyleConfig::load(Some(base_path.as_path()), custom_arg)
+    }
+
+    #[test]
+    fn reads_base_values() {
+        let cfg = load("base", BASE, None);
+        assert_eq!(cfg.color_scheme(), "win11light");
+        assert_eq!(cfg.dark_color_scheme(), "win11dark");
+        assert_eq!(cfg.color_mode(), ColorMode::FollowSystem);
+        assert_eq!(cfg.get_int("style/layout/corner_radius"), Some(10));
+        assert_eq!(cfg.get_int("style/layout/shadow_radius"), Some(8));
+        let schemes = cfg.color_schemes();
+        assert_eq!(schemes.len(), 3);
+        assert_eq!(schemes[0].id, "win11light");
+        assert_eq!(schemes[0].name, "默认（根据系统）");
+    }
+
+    #[test]
+    fn patch_overrides_base() {
+        let custom = "patch:\n  style/color_scheme: custom\n  style/color_scheme_dark: null\n  style/layout/corner_radius: 16\n";
+        let cfg = load("patch", BASE, Some(custom));
+        assert_eq!(cfg.color_scheme(), "custom");
+        assert_eq!(cfg.dark_color_scheme(), "");
+        assert_eq!(cfg.color_mode(), ColorMode::Light);
+        assert_eq!(cfg.get_int("style/layout/corner_radius"), Some(16));
+        assert_eq!(cfg.get_int("style/layout/shadow_radius"), Some(8));
+    }
+
+    #[test]
+    fn missing_base_falls_back_to_defaults() {
+        let cfg = StyleConfig::empty();
+        assert_eq!(cfg.color_scheme(), "win11light");
+        assert_eq!(cfg.color_mode(), ColorMode::Light);
+        assert!(cfg.color_schemes().is_empty());
+        assert_eq!(cfg.get_int("style/layout/corner_radius"), None);
+    }
+}

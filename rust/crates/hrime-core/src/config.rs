@@ -259,7 +259,10 @@ preset_color_schemes:
 
     #[test]
     fn reads_app_schemas_from_patch() {
-        let custom = "patch://n  app_schemas/code.exe: rime_mint\n  app_schemas/DEVENV.exe: wubi86_jidian\n";
+        let custom = r"patch:
+  app_schemas/code.exe: rime_mint
+  app_schemas/DEVENV.exe: wubi86_jidian
+";
         let cfg = load("app-schemas", BASE, Some(custom));
         assert_eq!(
             cfg.app_schemas(),

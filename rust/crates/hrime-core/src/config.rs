@@ -123,7 +123,7 @@ fn empty_document() -> Yaml {
     Yaml::Hash(Hash::new())
 }
 
-fn parse_first_document(text: &str) -> Option<Yaml> {
+pub(crate) fn parse_first_document(text: &str) -> Option<Yaml> {
     let stem = text.strip_prefix('\u{feff}').unwrap_or(text);
     let docs = YamlLoader::load_from_str(stem).ok()?;
     docs.into_iter().next()

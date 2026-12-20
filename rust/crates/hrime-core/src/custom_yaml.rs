@@ -109,6 +109,12 @@ pub fn remove_patch_key(text: &str, key: &str) -> String {
     join_crlf(lines)
 }
 
+/// 单个 YAML 标量写成单引号字符串：字体串（带 `:` 和 `,`）、格式串（`%s`）等
+/// 都走这里，里面的 `'` 按 YAML 规则写成两个 `'`。
+pub fn quote_scalar(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 /// `Some(value)` 写键，`None` 删键。供「跟随系统要补 dark，浅 / 深要删 dark」用。
 pub fn set_or_remove_patch_value(text: &str, key: &str, value: Option<&str>) -> String {
     match value {
@@ -117,7 +123,7 @@ pub fn set_or_remove_patch_value(text: &str, key: &str, value: Option<&str>) -> 
     }
 }
 
-fn split_lines(text: &str) -> Vec<&str> {
+pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut lines = Vec::new();
     let mut i = 0usize;
@@ -138,13 +144,13 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-fn is_top_level(line: &str) -> bool {
+pub(crate) fn is_top_level(line: &str) -> bool {
     !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t')
 }
 
 /// `patch:` 段的起止下标：`start` 是 `patch:` 那一行，`end` 是下一个顶格行
 /// （或文件末尾）。
-fn patch_section(lines: &[String]) -> Option<(usize, usize)> {
+pub(crate) fn patch_section(lines: &[String]) -> Option<(usize, usize)> {
     let start = lines
         .iter()
         .position(|line| is_top_level(line) && line.trim_end() == "patch:")?;
@@ -170,7 +176,7 @@ fn find_key_line(lines: &[String], start: usize, end: usize, key: &str) -> Optio
     None
 }
 
-fn join_crlf(lines: Vec<String>) -> String {
+pub(crate) fn join_crlf(lines: Vec<String>) -> String {
     let mut out = String::new();
     for line in lines {
         out.push_str(&line);

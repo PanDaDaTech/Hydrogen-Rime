@@ -1,12 +1,14 @@
 //! 轻韵 HRime 设置窗口（Rust + CPUI 迁移版）。
 //!
-//! 页面顺序沿用旧窗口；当前「外观」「字体」两页接上了真实配置（读 hrime.yaml +
-//! hrime.custom.yaml，保存写回 patch 段），其余页仍是占位。
+//! 页面顺序沿用旧窗口；「外观」「字体」「输入」「候选窗」「更多选项」五页已接上
+//! 真实配置读写，其余页仍是占位。保存时只写本次改动过的键。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cpui::{App, Options, Ui};
 use hrime_core::config::{ColorMode, ColorScheme, StyleConfig};
+use hrime_core::schemas::{self, SchemaMode};
+use hrime_core::style::{self, StyleKey, ValueKind};
 use hrime_core::{custom_yaml, fonts, paths};
 
 const KEY_COLOR_SCHEME: &str = "style/color_scheme";
@@ -32,6 +34,18 @@ const FALLBACK_FONT_POINT: i64 = 14;
 /// 「恢复默认」回到的磅数，与旧窗口一致。
 const RESET_FONT_POINT: i64 = 12;
 
+const WORD_COMPLETION_KEYS: [&str; 2] = [
+    "translator/enable_word_completion",
+    "translator/enable_completion",
+];
+const USER_DICT_KEY: &str = "translator/enable_user_dict";
+const SPELLING_HINTS_KEY: &str = "translator/spelling_hints";
+const CMD_ASCII_KEYS: [&str; 3] = [
+    "app_options/cmd.exe/ascii_mode",
+    "app_options/conhost.exe/ascii_mode",
+    "app_options/WindowsTerminal.exe/ascii_mode",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Appearance,
@@ -55,23 +69,48 @@ const PAGES: [(Page, &str, &str); 8] = [
     (Page::About, "关于", "版本、主页与组件许可"),
 ];
 
+/// 样式页的一行：记住加载时的值和当前值，只有两者不同才写回。
+struct StyleRow {
+    key: &'static StyleKey,
+    initial: String,
+    value: String,
+}
+
 struct Deployer {
     page: Page,
+    user_dir: PathBuf,
     custom_file: PathBuf,
     color_mode: ColorMode,
+    initial_color_mode: ColorMode,
     /// 选中的浅色方案 id（深色模式下也记住，切回浅色 / 跟随系统时用）。
     scheme: String,
+    initial_scheme: String,
     schemes: Vec<ColorScheme>,
     corner_radius: i64,
+    initial_corner_radius: i64,
     shadow_radius: i64,
+    initial_shadow_radius: i64,
     /// 本机中文字体族（GDI 枚举），已确保当前字体在列。
     families: Vec<String>,
     /// 候选词 / 序号 / 注释统一用的首选字族。
     font_family: String,
-    /// 三个字体键加载时的完整值，用来保留逗号后的回退链、判断是否改动。
+    initial_font_family: String,
+    /// 三个字体键加载时的完整值，用来保留逗号后的回退链。
     original_faces: [String; 3],
-    original_points: [i64; 3],
     font_point: i64,
+    initial_font_point: i64,
+    /// `HRimeStyleKeys.h` 里除配色外全部键的当前值，按 [style::STYLE_KEYS] 对齐。
+    style_rows: Vec<StyleRow>,
+    schema_mode: SchemaMode,
+    initial_schema_mode: SchemaMode,
+    word_assoc: bool,
+    initial_word_assoc: bool,
+    user_dict: bool,
+    initial_user_dict: bool,
+    spelling_hints: i64,
+    initial_spelling_hints: i64,
+    cmd_ascii: bool,
+    initial_cmd_ascii: bool,
     status: String,
 }
 
@@ -102,8 +141,8 @@ impl Deployer {
         }
 
         let faces = load_font_faces(&cfg);
-        let points = load_font_points(&cfg);
         let font_family = fonts::primary_family(&faces[0]);
+        let font_point = load_font_point(&cfg);
         let mut families = fonts::font_families();
         if families.is_empty() {
             families.push(DEFAULT_FONT_FAMILY.to_string());
@@ -115,19 +154,76 @@ impl Deployer {
             }
         }
 
+        let style_rows: Vec<StyleRow> = style::STYLE_KEYS
+            .iter()
+            .map(|key| {
+                let value = style::read_display(&cfg, key);
+                StyleRow {
+                    key,
+                    initial: value.clone(),
+                    value,
+                }
+            })
+            .collect();
+
+        let default_custom = std::fs::read_to_string(user_dir.join("default.custom.yaml"))
+            .unwrap_or_default();
+        let schema_mode = SchemaMode::from_ids(&schemas::read_schema_list(&default_custom));
+
+        let word_assoc = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEYS[0])
+            .or_else(|| {
+                read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEYS[0])
+            })
+            .map(|value| value != "false")
+            .unwrap_or(true);
+        let user_dict = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, USER_DICT_KEY)
+            .map(|value| value != "false")
+            .unwrap_or(true);
+        let spelling_hints = read_schema_option(
+            &user_dir,
+            schemas::PINYIN_SCHEMA,
+            SPELLING_HINTS_KEY,
+        )
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(8)
+        .clamp(0, 8);
+        let cmd_ascii = cfg
+            .get_string(CMD_ASCII_KEYS[0])
+            .is_some_and(|value| value == "true");
+
+        let corner_radius = cfg.get_int(KEY_CORNER_RADIUS).unwrap_or(10);
+        let shadow_radius = cfg.get_int(KEY_SHADOW_RADIUS).unwrap_or(8);
+
         Self {
             page: Page::Appearance,
+            user_dir,
             custom_file,
             color_mode,
-            scheme,
+            initial_color_mode: color_mode,
+            scheme: scheme.clone(),
+            initial_scheme: scheme,
             schemes,
-            corner_radius: cfg.get_int(KEY_CORNER_RADIUS).unwrap_or(10),
-            shadow_radius: cfg.get_int(KEY_SHADOW_RADIUS).unwrap_or(8),
+            corner_radius,
+            initial_corner_radius: corner_radius,
+            shadow_radius,
+            initial_shadow_radius: shadow_radius,
             families,
-            font_family,
+            font_family: font_family.clone(),
+            initial_font_family: font_family,
             original_faces: faces,
-            original_points: points,
-            font_point: points[0],
+            font_point,
+            initial_font_point: font_point,
+            style_rows,
+            schema_mode,
+            initial_schema_mode: schema_mode,
+            word_assoc,
+            initial_word_assoc: word_assoc,
+            user_dict,
+            initial_user_dict: user_dict,
+            spelling_hints,
+            initial_spelling_hints: spelling_hints,
+            cmd_ascii,
+            initial_cmd_ascii: cmd_ascii,
             status: String::new(),
         }
     }
@@ -137,55 +233,139 @@ impl Deployer {
         fonts::merge_family(&self.original_faces[target], &self.font_family)
     }
 
-    /// 把当前界面状态写回 `hrime.custom.yaml`：只改 patch 段里对应的那几行。
     fn save(&mut self) {
-        let mut text = std::fs::read_to_string(&self.custom_file).unwrap_or_default();
+        let result = self.save_all();
+        match result {
+            Ok(()) => self.status = "已保存".to_string(),
+            Err(err) => self.status = format!("保存失败：{err}"),
+        }
+    }
+
+    fn save_all(&mut self) -> Result<(), String> {
+        self.save_custom()?;
+        self.save_schema_files()?;
+        Ok(())
+    }
+
+    /// 写 `hrime.custom.yaml`：只改本次动过的键，没动过的一个字节都不碰。
+    fn save_custom(&self) -> Result<(), String> {
+        let original = std::fs::read_to_string(&self.custom_file).unwrap_or_default();
+        let mut text = original.clone();
         // 用户手改出来的顶格键先修正回缩进，否则 rime 读不到 patch。
         if let Some(fixed) = custom_yaml::normalize_custom_yaml(&text) {
             text = fixed;
         }
-        let (scheme, dark) = match self.color_mode {
-            ColorMode::FollowSystem => (self.scheme.as_str(), Some(DARK_SCHEME)),
-            ColorMode::Light => (self.scheme.as_str(), None),
-            ColorMode::Dark => (DARK_SCHEME, None),
-        };
-        text = custom_yaml::set_patch_value(&text, KEY_COLOR_SCHEME, scheme);
-        text = custom_yaml::set_or_remove_patch_value(&text, KEY_COLOR_SCHEME_DARK, dark);
-        text = custom_yaml::set_patch_value(
-            &text,
-            KEY_CORNER_RADIUS,
-            &self.corner_radius.to_string(),
-        );
-        text = custom_yaml::set_patch_value(
-            &text,
-            KEY_SHADOW_RADIUS,
-            &self.shadow_radius.to_string(),
-        );
-        // 三个字体键一起换；没改过的键不留 patch，回到基础配置。
-        for (i, key) in FONT_FACE_KEYS.iter().enumerate() {
-            let face = self.effective_face(i);
-            let value = if face == self.original_faces[i] {
-                None
-            } else {
-                Some(yaml_single_quote(&face))
+        let mut dirty = text != original;
+
+        if self.color_mode != self.initial_color_mode || self.scheme != self.initial_scheme {
+            let (scheme, dark) = match self.color_mode {
+                ColorMode::FollowSystem => (self.scheme.as_str(), Some(DARK_SCHEME)),
+                ColorMode::Light => (self.scheme.as_str(), None),
+                ColorMode::Dark => (DARK_SCHEME, None),
             };
-            text = custom_yaml::set_or_remove_patch_value(&text, key, value.as_deref());
+            text = custom_yaml::set_patch_value(&text, KEY_COLOR_SCHEME, scheme);
+            text = custom_yaml::set_or_remove_patch_value(&text, KEY_COLOR_SCHEME_DARK, dark);
+            dirty = true;
         }
-        for (i, key) in FONT_POINT_KEYS.iter().enumerate() {
-            let value = if self.font_point == self.original_points[i] {
-                None
-            } else {
-                Some(self.font_point.to_string())
+        if self.corner_radius != self.initial_corner_radius {
+            text = custom_yaml::set_patch_value(
+                &text,
+                KEY_CORNER_RADIUS,
+                &self.corner_radius.to_string(),
+            );
+            dirty = true;
+        }
+        if self.shadow_radius != self.initial_shadow_radius {
+            text = custom_yaml::set_patch_value(
+                &text,
+                KEY_SHADOW_RADIUS,
+                &self.shadow_radius.to_string(),
+            );
+            dirty = true;
+        }
+        // 字体：三个键一起换（字体串单引号写入）；没改过就不碰。
+        if self.font_family != self.initial_font_family {
+            for (i, key) in FONT_FACE_KEYS.iter().enumerate() {
+                let face = self.effective_face(i);
+                text = custom_yaml::set_patch_value(&text, key, &custom_yaml::quote_scalar(&face));
+            }
+            dirty = true;
+        }
+        if self.font_point != self.initial_font_point {
+            for key in FONT_POINT_KEYS {
+                text = custom_yaml::set_patch_value(&text, key, &self.font_point.to_string());
+            }
+            dirty = true;
+        }
+        // 样式键：改过的写进 patch；文本类（序号格式等）加引号防解析出错。
+        for row in &self.style_rows {
+            if row.value == row.initial {
+                continue;
+            }
+            let value = match row.key.kind {
+                ValueKind::Text => custom_yaml::quote_scalar(&row.value),
+                _ => row.value.clone(),
             };
-            text = custom_yaml::set_or_remove_patch_value(&text, key, value.as_deref());
+            text = custom_yaml::set_patch_value(&text, row.key.key, &value);
+            dirty = true;
         }
-        if let Some(parent) = self.custom_file.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if self.cmd_ascii != self.initial_cmd_ascii {
+            let value = bool_text(self.cmd_ascii);
+            for key in CMD_ASCII_KEYS {
+                text = custom_yaml::set_patch_value(&text, key, value);
+            }
+            dirty = true;
         }
-        match std::fs::write(&self.custom_file, text) {
-            Ok(()) => self.status = "已保存".to_string(),
-            Err(err) => self.status = format!("保存失败：{err}"),
+
+        if dirty {
+            write_file(&self.custom_file, &text).map_err(|err| err.to_string())?;
         }
+        Ok(())
+    }
+
+    /// 方案选择（`default.custom.yaml`）与各方案自己的 `*.custom.yaml` 开关。
+    fn save_schema_files(&self) -> Result<(), String> {
+        let default_file = self.user_dir.join("default.custom.yaml");
+        let desired: Vec<String> = self
+            .schema_mode
+            .ids()
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect();
+        // 混输还要求五笔排在前面；旧窗口发现顺序反了会在保存时顺手纠正。
+        if self.schema_mode != self.initial_schema_mode || self.schema_mode == SchemaMode::Mixed {
+            let text = std::fs::read_to_string(&default_file).unwrap_or_default();
+            let current = schemas::read_schema_list(&text);
+            if self.schema_mode != self.initial_schema_mode || current != desired {
+                let new_text = schemas::write_schema_list(&text, self.schema_mode.ids());
+                write_file(&default_file, &new_text).map_err(|err| err.to_string())?;
+            }
+        }
+
+        if self.word_assoc != self.initial_word_assoc {
+            let value = bool_text(self.word_assoc);
+            for id in [schemas::PINYIN_SCHEMA, schemas::WUBI_SCHEMA] {
+                for key in WORD_COMPLETION_KEYS {
+                    set_schema_option(&self.user_dir, id, key, value)?;
+                }
+            }
+        }
+        if self.user_dict != self.initial_user_dict {
+            let value = bool_text(self.user_dict);
+            for id in [schemas::PINYIN_SCHEMA, schemas::WUBI_SCHEMA] {
+                set_schema_option(&self.user_dir, id, USER_DICT_KEY, value)?;
+            }
+        }
+        if self.spelling_hints != self.initial_spelling_hints {
+            let value = self.spelling_hints.to_string();
+            set_schema_option(
+                &self.user_dir,
+                schemas::PINYIN_SCHEMA,
+                SPELLING_HINTS_KEY,
+                &value,
+            )?;
+        }
+        Ok(())
     }
 
     fn set_color_mode(&mut self, mode: ColorMode) {
@@ -361,6 +541,243 @@ impl Deployer {
             self.save_bar(ui);
         });
     }
+
+    /// 画一行样式设置（开关 / 分段 / 滑杆 / 文本框），下面接说明。
+    fn style_row<'a>(&mut self, ui: &mut Ui<'a>, key: &str) {
+        let Some(idx) = self.style_rows.iter().position(|row| row.key.key == key) else {
+            return;
+        };
+        let item = self.style_rows[idx].key;
+        ui.row().gap(12).items_center().children(|ui| {
+            ui.text(item.label);
+            let row = &mut self.style_rows[idx];
+            match item.kind {
+                ValueKind::Bool => {
+                    let mut on = row.value == "true";
+                    if ui.switch(&mut on, "").changed() {
+                        row.value = if on {
+                            "true".to_string()
+                        } else {
+                            "false".to_string()
+                        };
+                    }
+                }
+                ValueKind::Enum(choices) => {
+                    let mut current = row.value.clone();
+                    let changed = ui.segmented(&mut current).children(|group| {
+                        for choice in choices {
+                            group.item(choice.value.to_string(), choice.label);
+                        }
+                    });
+                    if changed {
+                        row.value = current;
+                    }
+                }
+                ValueKind::Int { min, max } => {
+                    let mut value = row.value.parse::<i64>().unwrap_or(min);
+                    if ui.slider(&mut value, min..=max).step(1).w(220).changed() {
+                        row.value = value.to_string();
+                    }
+                    ui.text(format!("{value}"));
+                }
+                ValueKind::Text => {
+                    let mut value = row.value.clone();
+                    if ui.text_input(&mut value).w(240).changed() {
+                        row.value = value;
+                    }
+                }
+            }
+        });
+        if !item.hint.is_empty() {
+            ui.text(item.hint).muted().text_sm();
+        }
+    }
+
+    fn input_page<'a>(&mut self, ui: &mut Ui<'a>) {
+        ui.column().w_fill().gap(12).children(|ui| {
+            // 输入方案
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("输入方案");
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("方案");
+                        let changed = ui.segmented(&mut self.schema_mode).children(|group| {
+                            group.item(SchemaMode::Pinyin, "拼音");
+                            group.item(SchemaMode::Wubi, "五笔 86");
+                            group.item(SchemaMode::Mixed, "混输");
+                        });
+                        if changed {
+                            self.status = "方案已选，点「保存」写入".to_string();
+                        }
+                    });
+                    ui.text("混输时五笔为主方案，拼音走反查，两种编码都能直接打").muted();
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("临时切换");
+                        ui.text("Ctrl + `").muted();
+                    });
+                    ui.text("方案菜单的快捷键，只影响当前这一次").muted().text_sm();
+                });
+
+            // 输入行为
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("输入行为");
+                    switch_row(
+                        ui,
+                        "词语联想",
+                        &mut self.word_assoc,
+                        "打一个词能带出整句，关掉只出单字",
+                    );
+                    self.style_row(ui, "style/auto_pair");
+                    self.style_row(ui, "style/preedit_type");
+                    self.style_row(ui, "style/inline_preedit");
+                    self.style_row(ui, "style/hover_type");
+                    self.style_row(ui, "style/click_to_capture");
+                    self.style_row(ui, "style/paging_on_scroll");
+                });
+
+            // 托盘与光标
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("托盘与光标");
+                    self.style_row(ui, "style/display_tray_icon");
+                    self.style_row(ui, "style/ascii_tip_follow_cursor");
+                });
+
+            // 词频与学习
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("词频与学习");
+                    switch_row(
+                        ui,
+                        "用户词频",
+                        &mut self.user_dict,
+                        "记录你选过的词，下次把它往前排；关掉后只按词典顺序",
+                    );
+                });
+
+            self.save_bar(ui);
+        });
+    }
+
+    fn candidate_page<'a>(&mut self, ui: &mut Ui<'a>) {
+        ui.column().w_fill().gap(12).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("排列");
+                    self.style_row(ui, "style/layout/type");
+                    self.style_row(ui, "style/layout/align_type");
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("候选注释");
+                    self.style_row(ui, "style/show_comment");
+                    ui.row().gap(12).items_center().children(|ui| {
+                        ui.text("拼音提示位数");
+                        ui.slider(&mut self.spelling_hints, 0..=8).step(1).w(220);
+                        ui.text(format!("{}", self.spelling_hints));
+                    });
+                    ui.text("只对拼音方案有效：显示几个音节的提示，0 表示不显示")
+                        .muted()
+                        .text_sm();
+                });
+
+            self.save_bar(ui);
+        });
+    }
+
+    fn advanced_page<'a>(&mut self, ui: &mut Ui<'a>) {
+        ui.column().w_fill().gap(12).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("尺寸");
+                    self.style_row(ui, "style/layout/min_width");
+                    self.style_row(ui, "style/layout/max_width");
+                    self.style_row(ui, "style/layout/min_height");
+                    self.style_row(ui, "style/layout/max_height");
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("其它");
+                    self.style_row(ui, "style/enhanced_position");
+                    self.style_row(ui, "style/candidate_abbreviate_length");
+                    self.style_row(ui, "style/label_format");
+                    self.style_row(ui, "style/mark_text");
+                });
+
+            ui.column()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .bordered()
+                .rounded_md()
+                .children(|ui| {
+                    ui.heading("按程序");
+                    switch_row(
+                        ui,
+                        "命令行默认英文",
+                        &mut self.cmd_ascii,
+                        "cmd、PowerShell、Windows Terminal 里默认进英文，免得敲命令时被输入法吃掉",
+                    );
+                    ui.text("按程序固定方案（app_schemas）的编辑界面仍在迁移中").muted();
+                });
+
+            self.save_bar(ui);
+        });
+    }
+}
+
+/// 一行开关加说明。做成自由函数，调用处才能同时借用 `ui` 和 `self` 里的字段。
+fn switch_row<'a>(ui: &mut Ui<'a>, label: &str, on: &mut bool, hint: &str) {
+    ui.row().gap(12).items_center().children(|ui| {
+        ui.text(label);
+        ui.switch(on, "");
+    });
+    if !hint.is_empty() {
+        ui.text(hint).muted().text_sm();
+    }
 }
 
 /// 加载三条 face 配置：`font_face` 缺省用微软雅黑，label / comment 缺省跟随
@@ -383,23 +800,43 @@ fn load_font_faces(cfg: &StyleConfig) -> [String; 3] {
     faces
 }
 
-/// 三个字号：`label_font_point` / `comment_font_point` 缺省跟随 `font_point`。
-fn load_font_points(cfg: &StyleConfig) -> [i64; 3] {
-    let base = cfg
-        .get_int(FONT_POINT_KEYS[0])
-        .unwrap_or(FALLBACK_FONT_POINT);
-    let mut points = [base; 3];
-    for (i, point) in points.iter_mut().enumerate().skip(1) {
-        if let Some(value) = cfg.get_int(FONT_POINT_KEYS[i]) {
-            *point = value;
-        }
-    }
-    points
+/// 字号：`label_font_point` / `comment_font_point` 缺省跟随 `font_point`。
+fn load_font_point(cfg: &StyleConfig) -> i64 {
+    cfg.get_int(FONT_POINT_KEYS[0])
+        .unwrap_or(FALLBACK_FONT_POINT)
 }
 
-/// patch 里的字体串用单引号包起来：带 `:` 和 `,` 的值裸写也能读，但引号更稳妥。
-fn yaml_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+fn bool_text(value: bool) -> &'static str {
+    if value {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+fn schema_file(user_dir: &Path, schema_id: &str) -> PathBuf {
+    user_dir.join(format!("{schema_id}.custom.yaml"))
+}
+
+/// 读某个方案 `*.custom.yaml` 里 patch 的一个键。
+fn read_schema_option(user_dir: &Path, schema_id: &str, key: &str) -> Option<String> {
+    let path = schema_file(user_dir, schema_id);
+    StyleConfig::load(None, Some(path.as_path())).get_string(key)
+}
+
+/// 行级写某个方案 `*.custom.yaml` 里 patch 的一个键。
+fn set_schema_option(user_dir: &Path, schema_id: &str, key: &str, value: &str) -> Result<(), String> {
+    let path = schema_file(user_dir, schema_id);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = custom_yaml::set_patch_value(&text, key, value);
+    write_file(&path, &text).map_err(|err| err.to_string())
+}
+
+fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)
 }
 
 impl App for Deployer {
@@ -438,8 +875,11 @@ impl App for Deployer {
                     match page {
                         Page::Appearance => self.appearance_page(ui),
                         Page::Font => self.font_page(ui),
+                        Page::Input => self.input_page(ui),
+                        Page::Candidate => self.candidate_page(ui),
+                        Page::Advanced => self.advanced_page(ui),
                         _ => {
-                            ui.text("这一页还在迁移中，先看「外观」和「字体」。").muted();
+                            ui.text("这一页还在迁移中，先看前五页。").muted();
                         }
                     }
                 });

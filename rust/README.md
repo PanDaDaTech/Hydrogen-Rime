@@ -8,8 +8,8 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 | crate | 对应 C++ | 状态 |
 | :--- | :--- | :--- |
-| `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举 |
-| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 窗口骨架 + 导航；「外观」「字体」两页接上真实配置读写 |
+| `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写 |
+| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 窗口骨架 + 导航；「外观」「字体」「输入」「候选窗」「更多选项」五页接上真实配置读写 |
 
 计划中的 crate：`hrime-ui`（候选窗）、`hrime-server`（算法服务 + 托盘）、
 `hrime-ipc`（管道协议，TSF 侧按现有协议对接）。
@@ -30,8 +30,23 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   竖排变体；`combobox` 可直接输入筛选。
 - 候选词 / 序号 / 注释统一一套字体与字号：选字体时三个 `*_font_face` 键的
   首选字族一起换，并保留各自逗号后的回退链；字号滑杆 8–32 磅。
-- 「恢复默认」回到微软雅黑 12 磅；保存时只写改动过的键，没改的键从 patch 删掉
-  回到基础配置。
+- 「恢复默认」回到微软雅黑 12 磅；保存时只写改动过的键，没改的键不碰。
+
+## 输入 / 候选窗 / 更多选项
+
+- 样式键表迁自 `include/HRimeStyleKeys.h`（除配色外 19 项）：布尔 → `switch`，
+  枚举 → `segmented`，整数 → `slider`（范围与旧窗口 `RangeForKey` 一致），
+  文本（`label_format` / `mark_text`）→ `text_input`；基础配置缺键时按表里的默认值。
+- 输入页：方案三选一（拼音 / 五笔 86 / 混输）写 `default.custom.yaml` 的
+  `schema_list`（混输强制五笔在前）；词语联想写两个方案的
+  `translator/enable_word_completion` + `enable_completion`；用户词频写两个方案的
+  `translator/enable_user_dict`；标点配对、编码显示、内联编码、悬停、托盘等样式键。
+- 候选窗页：布局方向、对齐方式、显示候选注释、拼音提示位数（`rime_mint` 的
+  `translator/spelling_hints`，0–8）。
+- 更多选项页：宽高上下限、增强定位、候选缩写长度、序号格式、标记文本；按程序
+  「命令行默认英文」写 `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe}/ascii_mode`。
+- 保存只写本次动过的键；没改过的键、注释、缩进、顺序一个字节都不碰。
+- 尚未迁移：按程序固定方案（app_schemas）编辑界面、整机备份/还原、按程序链接。
 
 ## 构建
 

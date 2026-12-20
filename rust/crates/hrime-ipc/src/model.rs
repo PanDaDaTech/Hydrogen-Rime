@@ -13,6 +13,12 @@ pub enum TextAttributeType {
     Highlighted = 1,
 }
 
+impl TextAttributeType {
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
 /// 对应 `TextRange`：`cursor` 缺省 -1。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TextRange {

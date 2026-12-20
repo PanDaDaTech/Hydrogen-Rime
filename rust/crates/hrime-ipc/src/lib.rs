@@ -18,8 +18,6 @@ pub mod model;
 pub mod protocol;
 pub mod server;
 
-use std::ffi::c_void;
-
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE,
     INVALID_HANDLE_VALUE,

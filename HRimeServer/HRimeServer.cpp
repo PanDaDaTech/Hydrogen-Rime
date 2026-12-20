@@ -38,6 +38,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   // 防止服务进程开启输入法
   ImmDisableIME(-1);
 
+  // 上游这里原本是 GetUserName + "SYSTEM" 判断后直接退出。HRime 有意不保留
+  // 这段：WinPE 的 SYSTEM 桌面要能直接跑算法服务。同步上游时别把它带回来。
+
   HRESULT hRes = ::CoInitialize(NULL);
   // If you are running on NT 4.0 or higher you can use the following call
   // instead to make the EXE free threaded. This means that calls come in on a

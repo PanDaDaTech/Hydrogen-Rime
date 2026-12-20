@@ -1,0 +1,18 @@
+[package]
+name = "hrime-rime"
+description = "librime 运行时绑定（动态加载 rime.dll）：部署、同步与用户词典操作"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hrime-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_LibraryLoader",
+] }

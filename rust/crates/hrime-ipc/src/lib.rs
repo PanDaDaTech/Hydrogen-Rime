@@ -1,0 +1,256 @@
+//! HRime 命名管道 IPC 的客户端最小实现。
+//!
+//! 对齐 C++ `include/HRimeIPC.h` 与 `HRimeIPC/PipeChannel.cpp`：客户端往
+//! `\\.\pipe\<用户名>\HRimeNamedPipe` 写一条 12 字节的
+//! `PipeMessage { msg, wParam, lParam }`，服务端回一个 4 字节 DWORD。
+//! 这里只实现设置程序需要的部分（部署互斥与维护模式切换），TSF / 候选窗
+//! 迁移时再按同一协议补全会话与按键消息。
+
+#![cfg(windows)]
+
+use std::ffi::c_void;
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::Pipes::{
+    SetNamedPipeHandleState, WaitNamedPipeW, NAMED_PIPE_MODE, PIPE_READMODE_MESSAGE,
+};
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
+
+/// 服务端自定义消息窗口的命令号（`HRIME_IPC_COMMAND`，从 `WM_APP + 1` 起）。
+pub const HRIME_IPC_ECHO: u32 = 0x8000 + 1;
+pub const HRIME_IPC_SHUTDOWN_SERVER: u32 = 0x8000 + 5;
+pub const HRIME_IPC_START_MAINTENANCE: u32 = 0x8000 + 8;
+pub const HRIME_IPC_END_MAINTENANCE: u32 = 0x8000 + 9;
+
+/// 与 C++ `HRimeDeployerMutex` 同名：部署与词典操作不能并行。
+const DEPLOYER_MUTEX: &str = "HRimeDeployerMutex";
+const PIPE_NAME: &str = "HRimeNamedPipe";
+/// 与 C++ `kClientConnectTimeoutMs` 一致。
+const CONNECT_TIMEOUT_MS: u32 = 1000;
+
+/// 管道里传的消息体，与 C++ `hrime::PipeMessage` 同样布局（3 个 DWORD）。
+#[repr(C)]
+struct PipeMessage {
+    msg: u32,
+    w_param: u32,
+    l_param: u32,
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn username() -> String {
+    let mut size: u32 = 256;
+    let mut buffer = vec![0u16; size as usize];
+    let ok = unsafe { GetUserNameW(buffer.as_mut_ptr(), &mut size) };
+    if ok == 0 || size == 0 {
+        return String::new();
+    }
+    // GetUserNameW 返回的长度包含结尾的 NUL。
+    let len = (size as usize).saturating_sub(1).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..len])
+}
+
+/// 与服务端约定的管道全名：`\\.\pipe\<用户名>\HRimeNamedPipe`。
+pub fn pipe_name() -> String {
+    format!(r"\\.\pipe\{}\{}", username(), PIPE_NAME)
+}
+
+/// 一条到服务端的命名管道连接。
+pub struct Client {
+    handle: HANDLE,
+}
+
+impl Client {
+    /// 连接服务端；服务没在运行（或等了一秒仍是 busy）时返回 `None`。
+    /// C++ 那边 `Client::Connect()` 非阻塞，连不上就不进维护模式，照常操作。
+    pub fn connect() -> Option<Client> {
+        let name = wide(&pipe_name());
+        let mut waited: u32 = 0;
+        loop {
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
+                let mode: NAMED_PIPE_MODE = PIPE_READMODE_MESSAGE;
+                let ok = unsafe {
+                    SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null())
+                };
+                if ok == 0 {
+                    unsafe { CloseHandle(handle) };
+                    return None;
+                }
+                return Some(Client { handle });
+            }
+            let err = std::io::Error::last_os_error()
+                .raw_os_error()
+                .map(|code| code as u32);
+            if err != Some(ERROR_PIPE_BUSY) || waited >= CONNECT_TIMEOUT_MS {
+                return None;
+            }
+            unsafe { WaitNamedPipeW(name.as_ptr(), 500) };
+            waited += 500;
+        }
+    }
+
+    /// 发一条消息并读回服务端的 4 字节响应。
+    pub fn transact(&self, msg: u32, w_param: u32, l_param: u32) -> Option<u32> {
+        let request = PipeMessage {
+            msg,
+            w_param,
+            l_param,
+        };
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                &request as *const PipeMessage as *const u8,
+                std::mem::size_of::<PipeMessage>(),
+            )
+        };
+        let mut written = 0u32;
+        let ok = unsafe {
+            WriteFile(
+                self.handle,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || written as usize != bytes.len() {
+            return None;
+        }
+        unsafe { FlushFileBuffers(self.handle) };
+
+        let mut response = 0u32;
+        let mut read = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                self.handle,
+                &mut response as *mut u32 as *mut u8,
+                4,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || read != 4 {
+            return None;
+        }
+        Some(response)
+    }
+
+    /// 服务端是否在线（`HRIME_IPC_ECHO` 有回应）。
+    pub fn echo(&self) -> bool {
+        self.transact(HRIME_IPC_ECHO, 0, 0).is_some()
+    }
+
+    pub fn start_maintenance(&self) -> bool {
+        self.transact(HRIME_IPC_START_MAINTENANCE, 0, 0).is_some()
+    }
+
+    pub fn end_maintenance(&self) -> bool {
+        self.transact(HRIME_IPC_END_MAINTENANCE, 0, 0).is_some()
+    }
+
+    pub fn shutdown_server(&self) -> bool {
+        self.transact(HRIME_IPC_SHUTDOWN_SERVER, 0, 0).is_some()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.handle) };
+    }
+}
+
+/// 命名互斥量 `HRimeDeployerMutex`：同一时刻只允许一个部署 / 词典操作。
+pub struct ExclusiveGuard {
+    handle: HANDLE,
+}
+
+impl ExclusiveGuard {
+    pub fn acquire() -> Result<ExclusiveGuard, String> {
+        let name = wide(DEPLOYER_MUTEX);
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        if handle.is_null() {
+            return Err("无法创建部署互斥量".to_string());
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+            unsafe { CloseHandle(handle) };
+            return Err("另一个部署或词典操作正在进行，请稍后再试".to_string());
+        }
+        Ok(ExclusiveGuard { handle })
+    }
+}
+
+impl Drop for ExclusiveGuard {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.handle);
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+/// 维护会话：先拿互斥量，再（若服务在运行）切到维护模式，让服务端卸下
+/// 用户目录里的词典和配置。离开作用域时先放开互斥量，再恢复服务——顺序
+/// 与 C++ `MaintenanceSession` 一致，互斥量必须在 `EndMaintenance` 之前关掉。
+pub struct Session {
+    client: Option<Client>,
+    guard: Option<ExclusiveGuard>,
+}
+
+impl Session {
+    pub fn acquire() -> Result<Session, String> {
+        let guard = ExclusiveGuard::acquire()?;
+        let client = Client::connect();
+        if let Some(conn) = client.as_ref() {
+            conn.start_maintenance();
+        }
+        Ok(Session {
+            client,
+            guard: Some(guard),
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        if let Some(conn) = self.client.as_ref() {
+            conn.end_maintenance();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipe_message_is_twelve_bytes() {
+        assert_eq!(std::mem::size_of::<PipeMessage>(), 12);
+    }
+
+    #[test]
+    fn pipe_name_follows_server_format() {
+        let name = pipe_name();
+        assert!(name.starts_with(r"\\.\pipe\"));
+        assert!(name.ends_with(r"\HRimeNamedPipe"));
+    }
+}

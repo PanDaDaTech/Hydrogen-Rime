@@ -1,5 +1,5 @@
-//! 设置窗口用到的系统操作：打开文件夹/网页、启动算法服务、调用旧版命令行
-//! 桥接（librime 相关操作）、文件与文件夹选择框、本地时间戳。
+//! 设置窗口用到的系统操作：打开文件夹/网页、启动算法服务、librime 部署与
+//! 词典操作（hrime-rime + hrime-ipc 维护会话）、文件与文件夹选择框、本地时间戳。
 
 use std::path::{Path, PathBuf};
 
@@ -11,49 +11,45 @@ pub fn install_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// 旧版 C++ `HRimeDeployer.exe`：部署与用户词典的读写仍依赖 librime，在 Rust
-/// 侧接入 librime FFI 之前，这些动作转交给同目录（或仓库 `output/`）的旧版
-/// 命令行执行。它和本程序 `hrime-deployer.exe` 文件名不同，可以并存。
-pub fn legacy_cli() -> Option<PathBuf> {
-    let sibling = install_dir().join("HRimeDeployer.exe");
-    if sibling.is_file() && !is_same_file(&sibling) {
-        return Some(sibling);
-    }
-    if let Ok(current) = std::env::current_exe() {
-        for ancestor in current.ancestors().skip(1) {
-            let candidate = ancestor.join("output").join("HRimeDeployer.exe");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+/// 在维护会话里跑一次 librime 操作：先加载 rime.dll 并初始化，再拿部署互斥量、
+/// 让服务端切到维护模式（服务没在运行就跳过），结束后自动恢复服务。顺序与
+/// C++ 的 `Configurator::Initialize` + `MaintenanceSession` 一致。
+fn with_rime<T>(action: impl FnOnce(&hrime_rime::Rime) -> Result<T, String>) -> Result<T, String> {
+    let rime = hrime_rime::Rime::get()?;
+    let session = hrime_ipc::Session::acquire()?;
+    let result = action(rime);
+    drop(session);
+    result
 }
 
-fn is_same_file(path: &Path) -> bool {
-    match (
-        std::fs::canonicalize(path),
-        std::env::current_exe().and_then(|exe| std::fs::canonicalize(exe)),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+/// 重新部署（旧版 `HRimeDeployer.exe /deploy` 的 Rust 版本）。
+pub fn deploy() -> Result<(), String> {
+    with_rime(|rime| rime.deploy())
 }
 
-/// 以命令行参数跑一次旧版 HRimeDeployer.exe，返回是否成功（退出码 0）。
-pub fn run_legacy(args: &[&str]) -> Result<(), String> {
-    let exe = legacy_cli().ok_or_else(|| {
-        "找不到 HRimeDeployer.exe（部署与词典操作暂由旧版命令行代劳）".to_string()
-    })?;
-    let status = std::process::Command::new(&exe)
-        .args(args)
-        .status()
-        .map_err(|err| format!("启动 {} 失败：{err}", exe.display()))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("旧版命令行返回失败（退出码 {:?}）", status.code()))
-    }
+/// 备份用户词典，返回生成快照的路径。
+pub fn dict_backup(dict: &str) -> Result<PathBuf, String> {
+    with_rime(|rime| rime.dict_backup(dict))
+}
+
+/// 从快照恢复用户词典。
+pub fn dict_restore(snapshot: &Path) -> Result<(), String> {
+    with_rime(|rime| rime.dict_restore(snapshot))
+}
+
+/// 导出用户词典到文本，返回词条数。
+pub fn dict_export(dict: &str, file: &Path) -> Result<i32, String> {
+    with_rime(|rime| rime.dict_export(dict, file))
+}
+
+/// 从文本导入用户词典，返回词条数。
+pub fn dict_import(dict: &str, file: &Path) -> Result<i32, String> {
+    with_rime(|rime| rime.dict_import(dict, file))
+}
+
+/// 与同步目录双向合并用户数据。
+pub fn sync_user_data() -> Result<(), String> {
+    with_rime(|rime| rime.sync())
 }
 
 /// 启动算法服务：无参数是「已运行则先关再起」，`/q` 是退出。

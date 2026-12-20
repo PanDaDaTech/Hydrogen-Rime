@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 cpui.workspace = true
 hrime-core.workspace = true
+hrime-ipc = { path = "../hrime-ipc" }
+hrime-rime = { path = "../hrime-rime" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

@@ -1,8 +1,9 @@
 //! 轻韵 HRime 设置窗口（Rust + CPUI 迁移版）。
 //!
 //! 页面顺序沿用旧窗口；八页都已接上真实配置或动作。保存时只写本次改动过的键。
-//! 部署与用户词典读写依赖 librime，暂时转交旧版 `HRimeDeployer.exe` 的命令行；
-//! 算法服务的重启/退出、文件夹、整机备份还原与候选窗预览都是原生实现。
+//! 部署与用户词典读写通过 `hrime-rime` 动态加载 `rime.dll` 直接调 librime，
+//! 操作期间由 `hrime-ipc` 让算法服务切到维护模式；服务启停、文件夹、整机备份
+//! 还原与候选窗预览都是原生实现。
 
 mod system;
 
@@ -1071,7 +1072,7 @@ impl Deployer {
                 *self = Deployer::load();
                 self.page = page;
                 self.reload_dicts();
-                match system::run_legacy(&["/deploy"]) {
+                match system::deploy() {
                     Ok(()) => {
                         self.status = format!(
                             "已还原并重新部署（还原前数据留在 {}）",
@@ -1117,16 +1118,14 @@ impl Deployer {
             self.status = "先在上面选一部用户词典".to_string();
             return;
         };
-        let snapshot = paths::sync_dir(&self.user_dir).join(format!("{dict}.userdb.txt"));
-        match system::run_legacy(&["/dict", "backup", dict.as_str()]) {
-            Ok(()) => self.status = format!("已备份到 {}", snapshot.display()),
+        match system::dict_backup(&dict) {
+            Ok(snapshot) => self.status = format!("已备份到 {}", snapshot.display()),
             Err(err) => self.status = format!("备份失败：{err}"),
         }
     }
 
     fn restore_dict_snapshot(&mut self, path: &Path) {
-        let path_text = path.to_string_lossy().to_string();
-        match system::run_legacy(&["/dict", "restore", path_text.as_str()]) {
+        match system::dict_restore(path) {
             Ok(()) => self.status = format!("已恢复：{}", path.display()),
             Err(err) => self.status = format!("恢复失败：{err}"),
         }
@@ -1137,9 +1136,8 @@ impl Deployer {
             self.status = "先在上面选一部用户词典".to_string();
             return;
         };
-        let path_text = path.to_string_lossy().to_string();
-        match system::run_legacy(&["/dict", "export", dict.as_str(), path_text.as_str()]) {
-            Ok(()) => self.status = format!("已导出到 {}", path.display()),
+        match system::dict_export(&dict, path) {
+            Ok(count) => self.status = format!("已导出 {count} 条到 {}", path.display()),
             Err(err) => self.status = format!("导出失败：{err}"),
         }
     }
@@ -1149,15 +1147,14 @@ impl Deployer {
             self.status = "先在上面选一部用户词典".to_string();
             return;
         };
-        let path_text = path.to_string_lossy().to_string();
-        match system::run_legacy(&["/dict", "import", dict.as_str(), path_text.as_str()]) {
-            Ok(()) => self.status = format!("已从 {} 导入", path.display()),
+        match system::dict_import(&dict, path) {
+            Ok(count) => self.status = format!("已从 {} 导入 {count} 条", path.display()),
             Err(err) => self.status = format!("导入失败：{err}"),
         }
     }
 
     fn sync_user_data(&mut self) {
-        match system::run_legacy(&["/sync"]) {
+        match system::sync_user_data() {
             Ok(()) => self.status = "同步完成".to_string(),
             Err(err) => self.status = format!("同步失败：{err}"),
         }
@@ -1289,7 +1286,7 @@ impl Deployer {
                     ui.heading("部署与算法服务");
                     ui.row().gap(8).items_center().children(|ui| {
                         if ui.button("重新部署").primary().clicked() {
-                            match system::run_legacy(&["/deploy"]) {
+                            match system::deploy() {
                                 Ok(()) => {
                                     self.status = "部署完成，输入法已按新配置工作".to_string()
                                 }

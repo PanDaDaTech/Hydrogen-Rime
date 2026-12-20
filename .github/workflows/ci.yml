@@ -72,14 +72,17 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
-      - name: Build deployer
-        run: cargo build --release -p hrime-deployer
+      - name: Build binaries
+        run: cargo build --release -p hrime-deployer -p hrime-server -p hrime-ui
 
-      - name: Upload deployer
+      - name: Upload rust binaries
         uses: actions/upload-artifact@v6
         with:
-          name: hrime-deployer-rust
-          path: rust/target/release/hrime-deployer.exe
+          name: hrime-rust-binaries
+          path: |
+            rust/target/release/hrime-deployer.exe
+            rust/target/release/hrime-server.exe
+            rust/target/release/hrime-ui.exe
           if-no-files-found: error
 
   build:

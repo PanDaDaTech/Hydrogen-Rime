@@ -126,6 +126,28 @@ impl StyleConfig {
         list
     }
 
+    /// `app_options/<exe>/<option>` 布尔项：返回（小写 exe 名、option、值）。
+    pub fn app_options(&self) -> Vec<(String, String, bool)> {
+        let Some(map) = self.get("app_options").and_then(Yaml::as_hash) else {
+            return Vec::new();
+        };
+        let mut list = Vec::new();
+        for (app, options) in map {
+            let Some(app_name) = app.as_str() else { continue };
+            let Some(options) = options.as_hash() else {
+                continue;
+            };
+            for (option, value) in options {
+                let (Some(option), Yaml::Boolean(value)) = (option.as_str(), value) else {
+                    continue;
+                };
+                list.push((app_name.to_ascii_lowercase(), option.to_string(), *value));
+            }
+        }
+        list.sort();
+        list
+    }
+
     /// 与 `UIStyleSettings::GetColorMode` 一致：有 `color_scheme_dark` 就是
     /// 「跟随系统」，否则按 `color_scheme` 判浅 / 深。
     pub fn color_mode(&self) -> ColorMode {

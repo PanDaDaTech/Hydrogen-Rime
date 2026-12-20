@@ -1,0 +1,16 @@
+[package]
+name = "hrime-server"
+description = "轻韵 HRime 算法服务（Rust + CPUI 迁移版）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hrime-core.workspace = true
+hrime-ipc = { path = "../hrime-ipc" }
+hrime-rime = { path = "../hrime-rime" }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"

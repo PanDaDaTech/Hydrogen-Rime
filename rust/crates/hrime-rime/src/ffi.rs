@@ -73,14 +73,78 @@ opaque!(
     RimeSwitcherSettings,
     RimeSchemaInfo,
     RimeCustomApi,
-    RimeConfig,
     RimeConfigIterator,
-    RimeCommit,
-    RimeContext,
-    RimeStatus,
     RimeSchemaList,
     RimeCandidateListIterator,
 );
+
+/// 组合输入（预编辑）信息。`preedit` 是 UTF-8，`cursor_pos` / `sel_start` /
+/// `sel_end` 都是字节偏移。
+#[repr(C)]
+pub struct RimeComposition {
+    pub length: c_int,
+    pub cursor_pos: c_int,
+    pub sel_start: c_int,
+    pub sel_end: c_int,
+    pub preedit: *mut c_char,
+}
+
+/// 一个候选。`text` / `comment` 是 UTF-8，由 librime 持有。
+#[repr(C)]
+pub struct RimeCandidate {
+    pub text: *mut c_char,
+    pub comment: *mut c_char,
+    pub reserved: *mut c_void,
+}
+
+#[repr(C)]
+pub struct RimeMenu {
+    pub page_size: c_int,
+    pub page_no: c_int,
+    pub is_last_page: Bool,
+    pub highlighted_candidate_index: c_int,
+    pub num_candidates: c_int,
+    pub candidates: *mut RimeCandidate,
+    pub select_keys: *mut c_char,
+}
+
+/// 待提交文本，使用前 `data_size` 要按 `RIME_STRUCT` 填好，用完 free_commit。
+#[repr(C)]
+pub struct RimeCommit {
+    pub data_size: c_int,
+    pub text: *mut c_char,
+}
+
+/// `RimeContext`，使用前 `data_size` 要按 `RIME_STRUCT` 填好，用完 free_context。
+#[repr(C)]
+pub struct RimeContext {
+    pub data_size: c_int,
+    pub composition: RimeComposition,
+    pub menu: RimeMenu,
+    pub commit_text_preview: *mut c_char,
+    pub select_labels: *mut *mut c_char,
+}
+
+/// `RimeStatus`，使用前 `data_size` 要按 `RIME_STRUCT` 填好，用完 free_status。
+#[repr(C)]
+pub struct RimeStatus {
+    pub data_size: c_int,
+    pub schema_id: *mut c_char,
+    pub schema_name: *mut c_char,
+    pub is_disabled: Bool,
+    pub is_composing: Bool,
+    pub is_ascii_mode: Bool,
+    pub is_full_shape: Bool,
+    pub is_simplified: Bool,
+    pub is_traditional: Bool,
+    pub is_ascii_punct: Bool,
+}
+
+/// `RimeConfig`：不透明句柄，`config_open` / `schema_open` 填写。
+#[repr(C)]
+pub struct RimeConfig {
+    pub ptr: *mut c_void,
+}
 
 #[repr(C)]
 pub struct RimeApi {

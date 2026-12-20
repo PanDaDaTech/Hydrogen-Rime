@@ -1,0 +1,690 @@
+//! 服务端请求处理器：迁移自 C++ `RimeWithHRimeHandler` 的会话与按键主路径。
+//!
+//! 与 C++ 的对应关系：
+//! - `initialize` ↔ `RimeWithHRimeHandler::Initialize`
+//! - `read_client_info` ↔ `_ReadClientInfo`（按程序选项、按程序固定方案、内联预编辑）
+//! - `process_key_event` ↔ `ProcessKeyEvent`（含 vim_mode 退回英文）
+//! - `respond` ↔ `_Respond`（commit / status / ctx / config / style 五段）
+//! - `build_candidate_info` ↔ `_GetCandidateInfo`
+//!
+//! 还没迁移的部分（需要 UI 窗口 / 托盘 / schema 级样式）：`_UpdateUI`、
+//! `_ShowMessage`、`_LoadSchemaSpecificSettings` 的 schema 覆盖、托盘图标刷新。
+
+use std::collections::HashMap;
+
+use hrime_ipc::archive;
+use hrime_ipc::model::{CandidateInfo, PreeditType, Text, UIStyle};
+use hrime_ipc::protocol::{escape, Response};
+use hrime_ipc::server::Request;
+use hrime_ipc::{
+    ExclusiveGuard, HRIME_IPC_CHANGE_PAGE, HRIME_IPC_COMMIT_COMPOSITION,
+    HRIME_IPC_CLEAR_COMPOSITION, HRIME_IPC_ECHO, HRIME_IPC_END_MAINTENANCE, HRIME_IPC_END_SESSION,
+    HRIME_IPC_FOCUS_IN, HRIME_IPC_FOCUS_OUT, HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
+    HRIME_IPC_PROCESS_KEY_EVENT, HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
+    HRIME_IPC_SHUTDOWN_SERVER, HRIME_IPC_START_MAINTENANCE, HRIME_IPC_START_SESSION,
+    HRIME_IPC_TRAY_COMMAND, HRIME_IPC_UPDATE_INPUT_POS,
+};
+use hrime_rime::{ContextSnapshot, Rime};
+
+use crate::style;
+
+/// vim_mode 用到的键码与修饰位（与 `include/KeyEvent.h` 一致）。
+const KEY_ESCAPE: u32 = 0xFF1B;
+const XK_C: u32 = 0x63;
+const XK_C_UPPER: u32 = 0x43;
+const XK_BRACKETLEFT: u32 = 0x5B;
+const CONTROL_MASK: u32 = 1 << 2;
+const RELEASE_MASK: u32 = 1 << 14;
+
+fn expand_ibus_modifier(mask: u32) -> i32 {
+    ((mask & 0xff) | ((mask & 0xff00) << 16)) as i32
+}
+
+fn bool_text(value: bool) -> &'static str {
+    if value { "1" } else { "0" }
+}
+
+/// 文本前 `byte_index` 个字节对应的 UTF-16 code unit 数（C++ 的 `utf8towcslen`）。
+fn utf16_len_prefix(text: &str, byte_index: usize) -> usize {
+    let mut end = byte_index.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].encode_utf16().count()
+}
+
+fn format_label(format: &str, label: &str) -> String {
+    format.replace("%s", label)
+}
+
+struct Session {
+    rime_session: usize,
+    style: UIStyle,
+    synced: bool,
+    ascii_mode: bool,
+}
+
+/// 算法服务的核心状态机。
+pub struct Handler {
+    rime: &'static Rime,
+    sessions: HashMap<u32, Session>,
+    active: u32,
+    base_ipc: u32,
+    base_style: UIStyle,
+    disabled: bool,
+    dark_mode: bool,
+    global_ascii_mode: bool,
+    /// 小写 exe 名 → (option, value) 列表，来自 `app_options/<exe>/<option>`。
+    app_options: HashMap<String, Vec<(String, bool)>>,
+    /// 小写 exe 名 → 方案 id，来自 `app_schemas/<exe>`。
+    app_schemas: HashMap<String, String>,
+    last_schema_id: String,
+}
+
+fn base_ipc_id() -> u32 {
+    let pid = std::process::id();
+    let mut msbit = 0u32;
+    for bit in (0..32).rev() {
+        if pid & (1 << bit) != 0 {
+            msbit = bit;
+            break;
+        }
+    }
+    pid << (31 - msbit)
+}
+
+/// 部署程序正在运行（持有 `HRimeDeployerMutex`）吗。
+fn deployer_running() -> bool {
+    match ExclusiveGuard::acquire() {
+        Ok(guard) => {
+            drop(guard);
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+impl Handler {
+    pub fn new(rime: &'static Rime) -> Self {
+        let mut handler = Handler {
+            rime,
+            sessions: HashMap::new(),
+            active: 0,
+            base_ipc: base_ipc_id(),
+            base_style: UIStyle::default(),
+            disabled: true,
+            dark_mode: style::is_user_dark_mode(),
+            global_ascii_mode: false,
+            app_options: HashMap::new(),
+            app_schemas: HashMap::new(),
+            last_schema_id: String::new(),
+        };
+        handler.initialize();
+        handler
+    }
+
+    /// 对应 `RimeWithHRimeHandler::Initialize`：部署程序在跑就暂停服务，
+    /// 否则拉起 librime、必要时等维护部署结束，然后重新读一遍配置。
+    fn initialize(&mut self) {
+        self.disabled = deployer_running();
+        if self.disabled {
+            return;
+        }
+        match self.rime.initialize_engine() {
+            Ok(maintenance) => {
+                if maintenance {
+                    self.disabled = true;
+                }
+            }
+            Err(_) => {
+                self.disabled = true;
+            }
+        }
+        let cfg = style::load_config();
+        self.base_style = style::load_style(&cfg, self.dark_mode);
+        self.global_ascii_mode = cfg.get_string("global_ascii").as_deref() == Some("true");
+        self.app_schemas = cfg.app_schemas().into_iter().collect();
+        let mut options: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+        for (app, option, value) in cfg.app_options() {
+            options.entry(app).or_default().push((option, value));
+        }
+        self.app_options = options;
+        self.last_schema_id.clear();
+    }
+
+    fn generate_ipc_id(&self) -> u32 {
+        if self.sessions.is_empty() {
+            return self.base_ipc.wrapping_add(1);
+        }
+        let max_key = *self.sessions.keys().max().unwrap_or(&self.base_ipc);
+        max_key.wrapping_add(1)
+    }
+
+    fn session_rime(&self, ipc_id: u32) -> Option<usize> {
+        self.sessions.get(&ipc_id).map(|s| s.rime_session)
+    }
+
+    /// 处理一条管道消息，返回（响应首部 DWORD，响应正文）。
+    pub fn handle(&mut self, request: &Request) -> (u32, String) {
+        let ipc_id = request.l_param;
+        match request.msg {
+            HRIME_IPC_ECHO => (if self.find_session(ipc_id) { ipc_id } else { 0 }, String::new()),
+            HRIME_IPC_START_SESSION => self.add_session(&request.body),
+            HRIME_IPC_END_SESSION => {
+                self.remove_session(ipc_id);
+                (0, String::new())
+            }
+            HRIME_IPC_PROCESS_KEY_EVENT => {
+                // KeyEvent 打包在 wParam：低 16 位 keycode，高 16 位 mask。
+                let keycode = request.w_param & 0xffff;
+                let mask = request.w_param >> 16;
+                let handled = self.process_key_event(keycode, mask, ipc_id);
+                let body = self.respond(ipc_id).unwrap_or_default();
+                (if handled { 1 } else { 0 }, body)
+            }
+            HRIME_IPC_SHUTDOWN_SERVER => (0, String::new()),
+            HRIME_IPC_FOCUS_IN => {
+                self.focus_in(ipc_id);
+                (0, String::new())
+            }
+            HRIME_IPC_FOCUS_OUT => {
+                self.focus_out();
+                (0, String::new())
+            }
+            HRIME_IPC_UPDATE_INPUT_POS => {
+                self.update_input_position(ipc_id);
+                (0, String::new())
+            }
+            HRIME_IPC_START_MAINTENANCE => {
+                self.start_maintenance();
+                (0, String::new())
+            }
+            HRIME_IPC_END_MAINTENANCE => {
+                self.end_maintenance();
+                (0, String::new())
+            }
+            HRIME_IPC_COMMIT_COMPOSITION => {
+                self.commit_composition(ipc_id);
+                (0, String::new())
+            }
+            HRIME_IPC_CLEAR_COMPOSITION => {
+                self.clear_composition(ipc_id);
+                (0, String::new())
+            }
+            HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE => {
+                self.select_candidate_on_current_page(ipc_id, request.w_param as usize);
+                (0, String::new())
+            }
+            HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE => {
+                let result =
+                    self.highlight_candidate_on_current_page(ipc_id, request.w_param as usize);
+                let body = self.respond(ipc_id).unwrap_or_default();
+                (if result { 1 } else { 0 }, body)
+            }
+            HRIME_IPC_CHANGE_PAGE => {
+                let result = self.change_page(ipc_id, request.w_param != 0);
+                let body = self.respond(ipc_id).unwrap_or_default();
+                (if result { 1 } else { 0 }, body)
+            }
+            HRIME_IPC_TRAY_COMMAND => (0, String::new()),
+            _ => (0, String::new()),
+        }
+    }
+
+    fn find_session(&self, ipc_id: u32) -> bool {
+        if self.disabled {
+            return false;
+        }
+        match self.session_rime(ipc_id) {
+            Some(rime_session) => self.rime.find_session(rime_session),
+            None => false,
+        }
+    }
+
+    fn add_session(&mut self, body: &str) -> (u32, String) {
+        if self.disabled {
+            self.end_maintenance();
+            if self.disabled {
+                return (0, String::new());
+            }
+        }
+        let rime_session = self.rime.create_session();
+        if self.global_ascii_mode {
+            if let Some(ascii) = self.sessions.values().next().map(|s| s.ascii_mode) {
+                self.rime.set_option(rime_session, "ascii_mode", ascii);
+            }
+        }
+        let ipc_id = self.generate_ipc_id();
+        self.sessions.insert(
+            ipc_id,
+            Session {
+                rime_session,
+                style: self.base_style.clone(),
+                synced: false,
+                ascii_mode: false,
+            },
+        );
+        self.read_client_info(ipc_id, body);
+        if let Some(status) = self.rime.get_status(rime_session) {
+            self.last_schema_id = status.schema_id;
+            if let Some(session) = self.sessions.get_mut(&ipc_id) {
+                session.ascii_mode = status.ascii_mode;
+                session.synced = false;
+            }
+        }
+        self.active = ipc_id;
+        let response = self.respond(ipc_id).unwrap_or_default();
+        (ipc_id, response)
+    }
+
+    /// 解析 `StartSession` 正文里的客户端信息，套用按程序选项与固定方案。
+    fn read_client_info(&mut self, ipc_id: u32, body: &str) {
+        let mut app_name = String::new();
+        for line in body.lines() {
+            if line == "." {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("session.client_app=") {
+                app_name = rest.to_lowercase();
+            }
+        }
+        let Some(rime_session) = self.session_rime(ipc_id) else {
+            return;
+        };
+        if !app_name.is_empty() {
+            self.rime.set_property(rime_session, "client_app", &app_name);
+            if let Some(options) = self.app_options.get(&app_name).cloned() {
+                for (option, value) in options {
+                    self.rime.set_option(rime_session, &option, value);
+                }
+            }
+            if let Some(schema) = self.app_schemas.get(&app_name).cloned() {
+                let running = self
+                    .rime
+                    .get_status(rime_session)
+                    .map(|status| status.schema_id)
+                    .unwrap_or_default();
+                if running != schema {
+                    self.rime.select_schema(rime_session, &schema);
+                }
+            }
+        }
+        let inline_preedit = self
+            .sessions
+            .get(&ipc_id)
+            .map(|session| session.style.inline_preedit)
+            .unwrap_or(false);
+        self.rime
+            .set_option(rime_session, "inline_preedit", inline_preedit);
+        self.rime
+            .set_option(rime_session, "soft_cursor", !inline_preedit);
+    }
+
+    fn remove_session(&mut self, ipc_id: u32) {
+        if self.disabled {
+            return;
+        }
+        if let Some(session) = self.sessions.remove(&ipc_id) {
+            self.rime.destroy_session(session.rime_session);
+        }
+        if self.active == ipc_id {
+            self.active = 0;
+        }
+    }
+
+    fn process_key_event(&mut self, keycode: u32, mask: u32, ipc_id: u32) -> bool {
+        if self.disabled {
+            return false;
+        }
+        let Some(rime_session) = self.session_rime(ipc_id) else {
+            return false;
+        };
+        let handled = self.rime.process_key(
+            rime_session,
+            keycode as i32,
+            expand_ibus_modifier(mask),
+        );
+        // vim_mode 只在按下（非抬起）时退回命令模式。
+        if !handled && (mask & RELEASE_MASK) == 0 {
+            let is_vim_back = keycode == KEY_ESCAPE
+                || ((mask & CONTROL_MASK) != 0
+                    && (keycode == XK_C || keycode == XK_C_UPPER || keycode == XK_BRACKETLEFT));
+            if is_vim_back
+                && self.rime.get_option(rime_session, "vim_mode")
+                && !self.rime.get_option(rime_session, "ascii_mode")
+            {
+                self.rime.set_option(rime_session, "ascii_mode", true);
+            }
+        }
+        self.active = ipc_id;
+        handled
+    }
+
+    fn commit_composition(&mut self, ipc_id: u32) {
+        if self.disabled {
+            return;
+        }
+        if let Some(rime_session) = self.session_rime(ipc_id) {
+            self.rime.commit_composition(rime_session);
+            self.active = ipc_id;
+        }
+    }
+
+    fn clear_composition(&mut self, ipc_id: u32) {
+        if self.disabled {
+            return;
+        }
+        if let Some(rime_session) = self.session_rime(ipc_id) {
+            self.rime.clear_composition(rime_session);
+            self.active = ipc_id;
+        }
+    }
+
+    fn select_candidate_on_current_page(&mut self, ipc_id: u32, index: usize) {
+        if self.disabled {
+            return;
+        }
+        if let Some(rime_session) = self.session_rime(ipc_id) {
+            self.rime
+                .select_candidate_on_current_page(rime_session, index);
+        }
+    }
+
+    fn highlight_candidate_on_current_page(&mut self, ipc_id: u32, index: usize) -> bool {
+        let Some(rime_session) = self.session_rime(ipc_id) else {
+            return false;
+        };
+        let result = self
+            .rime
+            .highlight_candidate_on_current_page(rime_session, index);
+        self.active = ipc_id;
+        result
+    }
+
+    fn change_page(&mut self, ipc_id: u32, backward: bool) -> bool {
+        let Some(rime_session) = self.session_rime(ipc_id) else {
+            return false;
+        };
+        let result = self.rime.change_page(rime_session, backward);
+        self.active = ipc_id;
+        result
+    }
+
+    fn focus_in(&mut self, ipc_id: u32) {
+        if self.disabled {
+            return;
+        }
+        self.active = ipc_id;
+    }
+
+    fn focus_out(&mut self) {
+        self.active = 0;
+        if !self.disabled {
+            self.rime.cleanup_stale_sessions();
+        }
+    }
+
+    fn update_input_position(&mut self, ipc_id: u32) {
+        if self.disabled {
+            return;
+        }
+        if self.active != ipc_id && self.sessions.contains_key(&ipc_id) {
+            self.active = ipc_id;
+        }
+    }
+
+    /// 来自语言栏等无会话客户端的开关切换。
+    pub fn set_option(&mut self, ipc_id: u32, option: &str, value: bool) {
+        if ipc_id == 0 {
+            if self.global_ascii_mode && option == "ascii_mode" {
+                let sessions: Vec<usize> =
+                    self.sessions.values().map(|s| s.rime_session).collect();
+                for rime_session in sessions {
+                    self.rime.set_option(rime_session, option, value);
+                }
+            } else if let Some(rime_session) = self.session_rime(self.active) {
+                self.rime.set_option(rime_session, option, value);
+            }
+        } else if let Some(rime_session) = self.session_rime(ipc_id) {
+            self.rime.set_option(rime_session, option, value);
+            let target = ipc_id;
+            if let Some(session) = self.sessions.get_mut(&target) {
+                if option == "ascii_mode" {
+                    session.ascii_mode = value;
+                }
+            }
+        }
+    }
+
+    fn start_maintenance(&mut self) {
+        self.sessions.clear();
+        self.rime.finalize();
+        self.disabled = true;
+        self.active = 0;
+    }
+
+    fn end_maintenance(&mut self) {
+        if self.disabled {
+            self.initialize();
+        }
+        self.sessions.clear();
+    }
+
+    /// 当前状态是否能处理输入（测试与诊断用）。
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// 生成一次响应，对应 C++ `_Respond`。
+    fn respond(&mut self, ipc_id: u32) -> Option<String> {
+        let rime_session = self.session_rime(ipc_id)?;
+        let style = self.sessions.get(&ipc_id)?.style.clone();
+        let mut response = Response::new();
+
+        if let Some(commit) = self.rime.get_commit(rime_session) {
+            response.action("commit");
+            response.line(&format!("commit={}", escape(&commit)));
+        }
+
+        let mut is_composing = false;
+        if let Some(status) = self.rime.get_status(rime_session) {
+            is_composing = status.composing;
+            response.action("status");
+            response.line(&format!(
+                "status.ascii_mode={}",
+                bool_text(status.ascii_mode)
+            ));
+            response.line(&format!(
+                "status.composing={}",
+                bool_text(status.composing)
+            ));
+            response.line(&format!("status.disabled={}", bool_text(status.disabled)));
+            response.line(&format!(
+                "status.full_shape={}",
+                bool_text(status.full_shape)
+            ));
+            response.line(&format!("status.schema_id={}", status.schema_id));
+            if self.global_ascii_mode {
+                let changed = self
+                    .sessions
+                    .get(&ipc_id)
+                    .map(|s| s.ascii_mode != status.ascii_mode)
+                    .unwrap_or(false);
+                if changed {
+                    let others: Vec<usize> = self
+                        .sessions
+                        .iter()
+                        .filter(|(key, _)| **key != ipc_id)
+                        .map(|(_, session)| session.rime_session)
+                        .collect();
+                    for other in others {
+                        self.rime.set_option(other, "ascii_mode", status.ascii_mode);
+                    }
+                }
+            }
+            if let Some(session) = self.sessions.get_mut(&ipc_id) {
+                session.ascii_mode = status.ascii_mode;
+            }
+            if status.schema_id != self.last_schema_id {
+                self.last_schema_id = status.schema_id;
+                if let Some(session) = self.sessions.get_mut(&ipc_id) {
+                    session.synced = false;
+                }
+            }
+        }
+
+        if let Some(ctx) = self.rime.get_context(rime_session) {
+            let has_candidates = ctx.num_candidates > 0;
+            let cinfo = if has_candidates {
+                Some(build_candidate_info(&style, &ctx))
+            } else {
+                None
+            };
+            if is_composing {
+                response.action("ctx");
+                match style.preedit_type {
+                    PreeditType::PREVIEW if ctx.commit_text_preview.is_some() => {
+                        let preview = ctx.commit_text_preview.clone().unwrap_or_default();
+                        let len = preview.encode_utf16().count();
+                        response.line(&format!("ctx.preedit={}", escape(&preview)));
+                        response.line(&format!("ctx.preedit.cursor={len},{len},{len}"));
+                    }
+                    PreeditType::PREVIEW_ALL => {
+                        append_preedit_all(&mut response, &style, &ctx, cinfo.as_ref());
+                    }
+                    _ => {
+                        response.line(&format!("ctx.preedit={}", escape(&ctx.preedit)));
+                        if ctx.sel_start <= ctx.sel_end {
+                            response.line(&format!(
+                                "ctx.preedit.cursor={},{},{}",
+                                utf16_len_prefix(&ctx.preedit, ctx.sel_start),
+                                utf16_len_prefix(&ctx.preedit, ctx.sel_end),
+                                utf16_len_prefix(&ctx.preedit, ctx.cursor_pos)
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(cinfo) = cinfo {
+                response.push(&format!("ctx.cand={}\n", archive::candidate_info(&cinfo)));
+            }
+        }
+
+        response.action("config");
+        response.line(&format!(
+            "config.inline_preedit={}",
+            if style.inline_preedit { 1 } else { 0 }
+        ));
+
+        let mut need_style = false;
+        if let Some(session) = self.sessions.get_mut(&ipc_id) {
+            if !session.synced {
+                session.synced = true;
+                need_style = true;
+            }
+        }
+        if need_style {
+            response.action("style");
+            response.push(&format!("style={}\n", archive::ui_style(&style)));
+        }
+
+        Some(response.finish())
+    }
+}
+
+fn build_candidate_info(style: &UIStyle, ctx: &ContextSnapshot) -> CandidateInfo {
+    let count = ctx.candidates.len();
+    let mut info = CandidateInfo {
+        current_page: ctx.page_no,
+        total_pages: 0,
+        highlighted: ctx.highlighted,
+        is_last_page: ctx.is_last_page,
+        candies: Vec::with_capacity(count),
+        comments: Vec::with_capacity(count),
+        labels: Vec::with_capacity(count),
+    };
+    for (index, candidate) in ctx.candidates.iter().enumerate() {
+        info.candies.push(Text::new(escape(&candidate.text)));
+        let comment = if style.show_comment {
+            escape(&candidate.comment)
+        } else {
+            String::new()
+        };
+        info.comments.push(Text::new(comment));
+        let label = if index < ctx.select_labels.len() {
+            escape(&ctx.select_labels[index])
+        } else if let Some(keys) = &ctx.select_keys {
+            keys.chars()
+                .nth(index)
+                .map(|ch| escape(&ch.to_string()))
+                .unwrap_or_default()
+        } else {
+            ((index + 1) % 10).to_string()
+        };
+        info.labels.push(Text::new(label));
+    }
+    info
+}
+
+/// `preedit_type: preview_all`：一整行预编辑里列出所有候选。
+fn append_preedit_all(
+    response: &mut Response,
+    style: &UIStyle,
+    ctx: &ContextSnapshot,
+    cinfo: Option<&CandidateInfo>,
+) {
+    let mut line = format!("ctx.preedit={}  [", escape(&ctx.preedit));
+    let label_valid = style.label_font_point > 0;
+    let comment_valid = style.comment_font_point > 0;
+    let mark = if style.mark_text.is_empty() {
+        "*"
+    } else {
+        style.mark_text.as_str()
+    };
+    let info = cinfo.cloned().unwrap_or_default();
+    for (index, candidate) in ctx.candidates.iter().enumerate() {
+        let label_w = if label_valid {
+            let raw = info
+                .labels
+                .get(index)
+                .map(|text| text.str_.as_str())
+                .unwrap_or("");
+            escape(&format_label(&style.label_text_format, raw))
+        } else {
+            String::new()
+        };
+        // C++ 这里把已经转义过的 cinfo.comments 再 escape 了一次，照搬。
+        let comment_w = if comment_valid {
+            let raw = info
+                .comments
+                .get(index)
+                .map(|text| text.str_.as_str())
+                .unwrap_or("");
+            escape(raw)
+        } else {
+            String::new()
+        };
+        let prefix = if index as i32 != ctx.highlighted {
+            ""
+        } else {
+            mark
+        };
+        line.push_str(&format!(
+            " {}{}{} {}",
+            prefix,
+            label_w,
+            escape(&candidate.text),
+            comment_w
+        ));
+    }
+    line.push_str(" ]");
+    response.line(&line);
+    if ctx.sel_start <= ctx.sel_end {
+        response.line(&format!(
+            "ctx.preedit.cursor={},{},{}",
+            utf16_len_prefix(&ctx.preedit, ctx.sel_start),
+            utf16_len_prefix(&ctx.preedit, ctx.sel_end),
+            utf16_len_prefix(&ctx.preedit, ctx.cursor_pos)
+        ));
+    }
+}

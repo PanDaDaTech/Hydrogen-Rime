@@ -1,12 +1,22 @@
-//! HRime 命名管道 IPC 的客户端最小实现。
+//! HRime 命名管道 IPC 的协议层：管道名、命令号、客户端与共享的消息模型。
 //!
 //! 对齐 C++ `include/HRimeIPC.h` 与 `HRimeIPC/PipeChannel.cpp`：客户端往
 //! `\\.\pipe\<用户名>\HRimeNamedPipe` 写一条 12 字节的
-//! `PipeMessage { msg, wParam, lParam }`，服务端回一个 4 字节 DWORD。
-//! 这里只实现设置程序需要的部分（部署互斥与维护模式切换），TSF / 候选窗
-//! 迁移时再按同一协议补全会话与按键消息。
+//! `PipeMessage { msg, wParam, lParam }`，服务端回一个 4 字节 DWORD
+//! （带数据时后面跟 UTF-16 正文）。
+//!
+//! 模块划分：
+//! - `lib`：管道名、命令号、命名互斥量、客户端 `Client` 与维护会话 `Session`
+//! - `server`：服务端 `accept` / 收消息 / 回消息
+//! - `protocol`：响应文本（`action=` 头 + `key=value` 行 + `.`）
+//! - `model` / `archive`：候选窗数据模型与 Boost 文本归档输出
 
 #![cfg(windows)]
+
+pub mod archive;
+pub mod model;
+pub mod protocol;
+pub mod server;
 
 use std::ffi::c_void;
 
@@ -23,11 +33,24 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 
-/// 服务端自定义消息窗口的命令号（`HRIME_IPC_COMMAND`，从 `WM_APP + 1` 起）。
+/// 服务端自定义消息窗口的命令号（`HRIME_IPC_COMMAND`，从 `WM_APP + 1` 起按
+/// C++ 枚举顺序编号，一项都不能错位）。
 pub const HRIME_IPC_ECHO: u32 = 0x8000 + 1;
+pub const HRIME_IPC_START_SESSION: u32 = 0x8000 + 2;
+pub const HRIME_IPC_END_SESSION: u32 = 0x8000 + 3;
+pub const HRIME_IPC_PROCESS_KEY_EVENT: u32 = 0x8000 + 4;
 pub const HRIME_IPC_SHUTDOWN_SERVER: u32 = 0x8000 + 5;
-pub const HRIME_IPC_START_MAINTENANCE: u32 = 0x8000 + 8;
-pub const HRIME_IPC_END_MAINTENANCE: u32 = 0x8000 + 9;
+pub const HRIME_IPC_FOCUS_IN: u32 = 0x8000 + 6;
+pub const HRIME_IPC_FOCUS_OUT: u32 = 0x8000 + 7;
+pub const HRIME_IPC_UPDATE_INPUT_POS: u32 = 0x8000 + 8;
+pub const HRIME_IPC_START_MAINTENANCE: u32 = 0x8000 + 9;
+pub const HRIME_IPC_END_MAINTENANCE: u32 = 0x8000 + 10;
+pub const HRIME_IPC_COMMIT_COMPOSITION: u32 = 0x8000 + 11;
+pub const HRIME_IPC_CLEAR_COMPOSITION: u32 = 0x8000 + 12;
+pub const HRIME_IPC_TRAY_COMMAND: u32 = 0x8000 + 13;
+pub const HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE: u32 = 0x8000 + 14;
+pub const HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE: u32 = 0x8000 + 15;
+pub const HRIME_IPC_CHANGE_PAGE: u32 = 0x8000 + 16;
 
 /// 与 C++ `HRimeDeployerMutex` 同名：部署与词典操作不能并行。
 const DEPLOYER_MUTEX: &str = "HRimeDeployerMutex";
@@ -245,6 +268,26 @@ mod tests {
     #[test]
     fn pipe_message_is_twelve_bytes() {
         assert_eq!(std::mem::size_of::<PipeMessage>(), 12);
+    }
+
+    #[test]
+    fn command_numbers_match_cpp_enum() {
+        assert_eq!(HRIME_IPC_ECHO, 0x8001);
+        assert_eq!(HRIME_IPC_START_SESSION, 0x8002);
+        assert_eq!(HRIME_IPC_END_SESSION, 0x8003);
+        assert_eq!(HRIME_IPC_PROCESS_KEY_EVENT, 0x8004);
+        assert_eq!(HRIME_IPC_SHUTDOWN_SERVER, 0x8005);
+        assert_eq!(HRIME_IPC_FOCUS_IN, 0x8006);
+        assert_eq!(HRIME_IPC_FOCUS_OUT, 0x8007);
+        assert_eq!(HRIME_IPC_UPDATE_INPUT_POS, 0x8008);
+        assert_eq!(HRIME_IPC_START_MAINTENANCE, 0x8009);
+        assert_eq!(HRIME_IPC_END_MAINTENANCE, 0x800a);
+        assert_eq!(HRIME_IPC_COMMIT_COMPOSITION, 0x800b);
+        assert_eq!(HRIME_IPC_CLEAR_COMPOSITION, 0x800c);
+        assert_eq!(HRIME_IPC_TRAY_COMMAND, 0x800d);
+        assert_eq!(HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE, 0x800e);
+        assert_eq!(HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE, 0x800f);
+        assert_eq!(HRIME_IPC_CHANGE_PAGE, 0x8010);
     }
 
     #[test]

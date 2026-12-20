@@ -18,7 +18,7 @@ use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use ffi::{RimeApi, RimeLeversApi, RimeModule, RimeTraits};
+use ffi::{RimeApi, RimeContext, RimeLeversApi, RimeModule, RimeStatus, RimeTraits};
 use hrime_core::paths;
 
 type ModuleHandle = windows_sys::Win32::Foundation::HMODULE;
@@ -28,6 +28,9 @@ pub struct Rime {
     /// 持有 `rime.dll` 的句柄，进程退出前不卸载（与 C++ 不调 `rime_finalize` 一致）。
     _module: ModuleHandle,
     api: *const RimeApi,
+    /// `deployer_initialize` 只调一次；设置程序走 deployer 角色，算法服务走
+    /// `initialize` 角色，两边不混用。
+    deployer: OnceLock<Result<(), String>>,
 }
 
 // librime 内部对配置和词典的访问有锁；这里只读函数表并转调 C ABI。
@@ -37,8 +40,10 @@ unsafe impl Sync for Rime {}
 static INSTANCE: OnceLock<Result<Rime, String>> = OnceLock::new();
 
 impl Rime {
-    /// 取进程内单例：首次调用会加载 `rime.dll` 并完成 `setup` +
-    /// `deployer_initialize`，失败时把原因原样缓存下来。
+    /// 取进程内单例：首次调用会加载 `rime.dll` 并完成 `setup`（与 C++
+    /// `RimeWithHRimeHandler::_Setup` / `Configurator::Initialize` 的前半段一致），
+    /// 失败时把原因原样缓存下来。之后设置程序调 `ensure_deployer`，算法服务调
+    /// `initialize_engine`。
     pub fn get() -> Result<&'static Rime, String> {
         match INSTANCE.get_or_init(Rime::create) {
             Ok(rime) => Ok(rime),
@@ -87,20 +92,292 @@ impl Rime {
                 .setup
                 .ok_or_else(|| "rime.dll 缺少 setup".to_string())?;
             setup(&mut traits);
-            let deployer_initialize = api_ref
-                .deployer_initialize
-                .ok_or_else(|| "rime.dll 缺少 deployer_initialize".to_string())?;
-            deployer_initialize(std::ptr::null_mut());
         }
 
         Ok(Rime {
             _module: module,
             api,
+            deployer: OnceLock::new(),
         })
     }
 
     fn api(&self) -> &RimeApi {
         unsafe { &*self.api }
+    }
+
+    /// 设置程序（部署 / 词典 / 同步）用的角色初始化：`deployer_initialize(NULL)`。
+    /// 与 C++ `Configurator::Initialize` 一致，进程内只调一次。
+    fn ensure_deployer(&self) -> Result<(), String> {
+        match self.deployer.get_or_init(|| {
+            let deployer_initialize = self
+                .api()
+                .deployer_initialize
+                .ok_or_else(|| "rime.dll 缺少 deployer_initialize".to_string())?;
+            unsafe { deployer_initialize(std::ptr::null_mut()) };
+            Ok(())
+        }) {
+            Ok(()) => Ok(()),
+            Err(err) => Err(err.clone()),
+        }
+    }
+
+    /// 算法服务用的角色初始化：`initialize(NULL)`，必要时跑一次维护部署并等它
+    /// 结束。返回是否进过维护（对应 C++ `m_disabled`）。
+    pub fn initialize_engine(&self) -> Result<bool, String> {
+        let api = self.api();
+        let initialize = api
+            .initialize
+            .ok_or_else(|| "rime.dll 缺少 initialize".to_string())?;
+        unsafe { initialize(std::ptr::null_mut()) };
+        let mut maintenance = false;
+        if let Some(start_maintenance) = api.start_maintenance {
+            if unsafe { start_maintenance(0) } != 0 {
+                maintenance = true;
+                if let Some(join) = api.join_maintenance_thread {
+                    unsafe { join() };
+                }
+            }
+        }
+        Ok(maintenance)
+    }
+
+    /// 注册 librime 通知回调（部署进度、方案切换、开关变化）。
+    pub fn set_notification_handler(
+        &self,
+        handler: Option<
+            unsafe extern "C" fn(
+                *mut core::ffi::c_void,
+                ffi::RimeSessionId,
+                *const c_char,
+                *const c_char,
+            ),
+        >,
+        context: *mut core::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_notification_handler {
+            unsafe { set(handler, context) };
+        }
+    }
+
+    /// 新建一个会话，失败返回 0。
+    pub fn create_session(&self) -> ffi::RimeSessionId {
+        match self.api().create_session {
+            Some(create) => unsafe { create() },
+            None => 0,
+        }
+    }
+
+    pub fn find_session(&self, session: ffi::RimeSessionId) -> bool {
+        match self.api().find_session {
+            Some(find) => unsafe { find(session) } != 0,
+            None => false,
+        }
+    }
+
+    pub fn destroy_session(&self, session: ffi::RimeSessionId) {
+        if let Some(destroy) = self.api().destroy_session {
+            unsafe { destroy(session) };
+        }
+    }
+
+    /// 送一个按键，返回 librime 是否处理了它。
+    pub fn process_key(&self, session: ffi::RimeSessionId, keycode: i32, mask: i32) -> bool {
+        match self.api().process_key {
+            Some(process) => unsafe { process(session, keycode, mask) } != 0,
+            None => false,
+        }
+    }
+
+    pub fn commit_composition(&self, session: ffi::RimeSessionId) -> bool {
+        match self.api().commit_composition {
+            Some(commit) => unsafe { commit(session) } != 0,
+            None => false,
+        }
+    }
+
+    pub fn clear_composition(&self, session: ffi::RimeSessionId) {
+        if let Some(clear) = self.api().clear_composition {
+            unsafe { clear(session) };
+        }
+    }
+
+    pub fn select_candidate_on_current_page(
+        &self,
+        session: ffi::RimeSessionId,
+        index: usize,
+    ) -> bool {
+        match self.api().select_candidate_on_current_page {
+            Some(select) => unsafe { select(session, index) } != 0,
+            None => false,
+        }
+    }
+
+    pub fn highlight_candidate_on_current_page(
+        &self,
+        session: ffi::RimeSessionId,
+        index: usize,
+    ) -> bool {
+        match self.api().highlight_candidate_on_current_page {
+            Some(highlight) => unsafe { highlight(session, index) } != 0,
+            None => false,
+        }
+    }
+
+    pub fn change_page(&self, session: ffi::RimeSessionId, backward: bool) -> bool {
+        match self.api().change_page {
+            Some(change) => unsafe { change(session, if backward { 1 } else { 0 }) } != 0,
+            None => false,
+        }
+    }
+
+    /// 结束使用（进维护模式时调；释放会话与全局资源）。
+    pub fn finalize(&self) {
+        if let Some(finalize) = self.api().finalize {
+            unsafe { finalize() };
+        }
+    }
+
+    pub fn cleanup_stale_sessions(&self) {
+        if let Some(cleanup) = self.api().cleanup_stale_sessions {
+            unsafe { cleanup() };
+        }
+    }
+
+    pub fn set_option(&self, session: ffi::RimeSessionId, option: &str, value: bool) {
+        if let (Some(set), Ok(name)) = (self.api().set_option, cstring(option)) {
+            unsafe { set(session, name.as_ptr(), if value { 1 } else { 0 }) };
+        }
+    }
+
+    pub fn get_option(&self, session: ffi::RimeSessionId, option: &str) -> bool {
+        match (self.api().get_option, cstring(option)) {
+            (Some(get), Ok(name)) => unsafe { get(session, name.as_ptr()) } != 0,
+            _ => false,
+        }
+    }
+
+    pub fn set_property(&self, session: ffi::RimeSessionId, prop: &str, value: &str) {
+        if let (Some(set), Ok(prop), Ok(value)) =
+            (self.api().set_property, cstring(prop), cstring(value))
+        {
+            unsafe { set(session, prop.as_ptr(), value.as_ptr()) };
+        }
+    }
+
+    pub fn get_property(&self, session: ffi::RimeSessionId, prop: &str) -> Option<String> {
+        let get = self.api().get_property?;
+        let prop = cstring(prop).ok()?;
+        let mut buffer = [0u8; 256];
+        let ok = unsafe { get(session, prop.as_ptr(), buffer.as_mut_ptr() as *mut c_char, buffer.len()) };
+        if ok == 0 {
+            return None;
+        }
+        let len = buffer.iter().position(|&byte| byte == 0).unwrap_or(buffer.len());
+        Some(String::from_utf8_lossy(&buffer[..len]).into_owned())
+    }
+
+    pub fn select_schema(&self, session: ffi::RimeSessionId, schema_id: &str) -> bool {
+        match (self.api().select_schema, cstring(schema_id)) {
+            (Some(select), Ok(id)) => unsafe { select(session, id.as_ptr()) } != 0,
+            _ => false,
+        }
+    }
+
+    /// 取会话状态（方案、开关、是否在组合输入中）。librime 侧的内存在这里释放。
+    pub fn get_status(&self, session: ffi::RimeSessionId) -> Option<StatusSnapshot> {
+        let api = self.api();
+        let get = api.get_status?;
+        let free = api.free_status?;
+        let mut status: RimeStatus = unsafe { zeroed_struct() };
+        if unsafe { get(session, &mut status) } == 0 {
+            return None;
+        }
+        let snapshot = StatusSnapshot {
+            schema_id: cstr_to_string(status.schema_id),
+            schema_name: cstr_to_string(status.schema_name),
+            disabled: status.is_disabled != 0,
+            composing: status.is_composing != 0,
+            ascii_mode: status.is_ascii_mode != 0,
+            full_shape: status.is_full_shape != 0,
+            simplified: status.is_simplified != 0,
+            traditional: status.is_traditional != 0,
+            ascii_punct: status.is_ascii_punct != 0,
+        };
+        unsafe { free(&mut status) };
+        Some(snapshot)
+    }
+
+    /// 取当前上下文：预编辑、候选列表、选中项与页码。librime 侧的内存在这里释放。
+    pub fn get_context(&self, session: ffi::RimeSessionId) -> Option<ContextSnapshot> {
+        let api = self.api();
+        let get = api.get_context?;
+        let free = api.free_context?;
+        let mut ctx: RimeContext = unsafe { zeroed_struct() };
+        if unsafe { get(session, &mut ctx) } == 0 {
+            return None;
+        }
+        let preedit = cstr_to_string(ctx.composition.preedit);
+        let count = ctx.menu.num_candidates.max(0) as usize;
+        let mut candidates = Vec::with_capacity(count);
+        if !ctx.menu.candidates.is_null() && count > 0 {
+            let slice = unsafe { std::slice::from_raw_parts(ctx.menu.candidates, count) };
+            for cand in slice {
+                candidates.push(CandidateSnapshot {
+                    text: cstr_to_string(cand.text),
+                    comment: cstr_to_string(cand.comment),
+                });
+            }
+        }
+        let mut select_labels = Vec::new();
+        if !ctx.select_labels.is_null() {
+            for index in 0..count {
+                let label = unsafe { *ctx.select_labels.add(index) };
+                if label.is_null() {
+                    break;
+                }
+                select_labels.push(cstr_to_string(label));
+            }
+        }
+        let select_keys = if ctx.menu.select_keys.is_null() {
+            None
+        } else {
+            Some(cstr_to_string(ctx.menu.select_keys))
+        };
+        let snapshot = ContextSnapshot {
+            preedit,
+            cursor_pos: ctx.composition.cursor_pos.max(0) as usize,
+            sel_start: ctx.composition.sel_start.max(0) as usize,
+            sel_end: ctx.composition.sel_end.max(0) as usize,
+            commit_text_preview: if ctx.commit_text_preview.is_null() {
+                None
+            } else {
+                Some(cstr_to_string(ctx.commit_text_preview))
+            },
+            page_size: ctx.menu.page_size,
+            page_no: ctx.menu.page_no,
+            is_last_page: ctx.menu.is_last_page != 0,
+            highlighted: ctx.menu.highlighted_candidate_index,
+            num_candidates: ctx.menu.num_candidates,
+            candidates,
+            select_labels,
+            select_keys,
+        };
+        unsafe { free(&mut ctx) };
+        Some(snapshot)
+    }
+
+    /// 取待上屏的提交文本（有提交时才返回 `Some`，取完即清掉）。
+    pub fn get_commit(&self, session: ffi::RimeSessionId) -> Option<String> {
+        let api = self.api();
+        let get = api.get_commit?;
+        let free = api.free_commit?;
+        let mut commit: ffi::RimeCommit = unsafe { zeroed_struct() };
+        if unsafe { get(session, &mut commit) } == 0 {
+            return None;
+        }
+        let text = cstr_to_string(commit.text);
+        unsafe { free(&mut commit) };
+        Some(text)
     }
 
     fn run_task(&self, name: &CStr) {
@@ -145,6 +422,7 @@ impl Rime {
     /// 重新部署：与 C++ `Configurator::UpdateWorkspace` 里调 librime 的部分
     /// 一致，失败与否看 librime 日志（旧窗口同样不看返回值）。
     pub fn deploy(&self) -> Result<(), String> {
+        self.ensure_deployer()?;
         let api = self.api();
         let deploy = api
             .deploy
@@ -160,6 +438,7 @@ impl Rime {
 
     /// 备份用户词典到 `<同步目录>/<词典名>.userdb.txt`，返回快照路径。
     pub fn dict_backup(&self, dict: &str) -> Result<PathBuf, String> {
+        self.ensure_deployer()?;
         let levers = self.prepare_levers()?;
         let name = cstring(dict)?;
         let backup = levers
@@ -176,6 +455,7 @@ impl Rime {
 
     /// 从快照文件恢复用户词典。
     pub fn dict_restore(&self, snapshot: &Path) -> Result<(), String> {
+        self.ensure_deployer()?;
         let levers = self.prepare_levers()?;
         let path = path_cstring(snapshot)?;
         let restore = levers
@@ -189,6 +469,7 @@ impl Rime {
 
     /// 把用户词典导出为文本，返回导出的词条数。
     pub fn dict_export(&self, dict: &str, file: &Path) -> Result<i32, String> {
+        self.ensure_deployer()?;
         let levers = self.prepare_levers()?;
         let name = cstring(dict)?;
         let path = path_cstring(file)?;
@@ -204,6 +485,7 @@ impl Rime {
 
     /// 从文本文件导入到用户词典，返回导入的词条数。
     pub fn dict_import(&self, dict: &str, file: &Path) -> Result<i32, String> {
+        self.ensure_deployer()?;
         let levers = self.prepare_levers()?;
         let name = cstring(dict)?;
         let path = path_cstring(file)?;
@@ -220,6 +502,7 @@ impl Rime {
     /// 与同步目录双向合并词条和配置（`sync_user_data` 是异步维护任务，
     /// 随后 `join_maintenance_thread` 等它跑完）。
     pub fn sync(&self) -> Result<(), String> {
+        self.ensure_deployer()?;
         let api = self.api();
         let sync = api
             .sync_user_data
@@ -244,6 +527,64 @@ impl Rime {
         let text = String::from_utf8_lossy(&buffer[..len]).into_owned();
         Some(PathBuf::from(text))
     }
+}
+
+/// 取到的会话状态快照（字段与 `RimeStatus` 对应，字符串已拷贝成 Rust String）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusSnapshot {
+    pub schema_id: String,
+    pub schema_name: String,
+    pub disabled: bool,
+    pub composing: bool,
+    pub ascii_mode: bool,
+    pub full_shape: bool,
+    pub simplified: bool,
+    pub traditional: bool,
+    pub ascii_punct: bool,
+}
+
+/// 当前页的一个候选。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CandidateSnapshot {
+    pub text: String,
+    pub comment: String,
+}
+
+/// 一次 `get_context` 的完整快照。`cursor_pos` / `sel_start` / `sel_end` 是
+/// `preedit`（UTF-8）里的字节偏移，与 librime 返回的 `RimeComposition` 一致。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContextSnapshot {
+    pub preedit: String,
+    pub cursor_pos: usize,
+    pub sel_start: usize,
+    pub sel_end: usize,
+    pub commit_text_preview: Option<String>,
+    pub page_size: i32,
+    pub page_no: i32,
+    pub is_last_page: bool,
+    pub highlighted: i32,
+    pub num_candidates: i32,
+    pub candidates: Vec<CandidateSnapshot>,
+    pub select_labels: Vec<String>,
+    pub select_keys: Option<String>,
+}
+
+fn cstr_to_string(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+}
+
+/// 清零并填好 librime 的 `data_size`（`RIME_STRUCT` 宏做的事）。
+fn zeroed_struct<T>() -> T {
+    let mut value: T = unsafe { std::mem::zeroed() };
+    let size = (std::mem::size_of::<T>() - std::mem::size_of::<c_int>()) as c_int;
+    // 这些结构体的第一个字段都是 int data_size。
+    unsafe {
+        *(std::ptr::addr_of_mut!(value) as *mut c_int) = size;
+    }
+    value
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -368,6 +709,27 @@ mod tests {
         assert_eq!(offset_of!(RimeLeversApi, restore_user_dict), 8 + 28 * 8);
         assert_eq!(offset_of!(RimeLeversApi, export_user_dict), 8 + 29 * 8);
         assert_eq!(offset_of!(RimeLeversApi, import_user_dict), 8 + 30 * 8);
+    }
+
+    #[test]
+    fn context_and_status_layout_match_header() {
+        assert_eq!(size_of::<RimeComposition>(), 24);
+        assert_eq!(offset_of!(RimeComposition, preedit), 16);
+        assert_eq!(size_of::<RimeCandidate>(), 24);
+        assert_eq!(size_of::<RimeMenu>(), 40);
+        assert_eq!(offset_of!(RimeMenu, candidates), 24);
+        assert_eq!(offset_of!(RimeMenu, select_keys), 32);
+        assert_eq!(size_of::<RimeCommit>(), 16);
+        assert_eq!(size_of::<RimeContext>(), 88);
+        assert_eq!(offset_of!(RimeContext, composition), 8);
+        assert_eq!(offset_of!(RimeContext, menu), 32);
+        assert_eq!(offset_of!(RimeContext, commit_text_preview), 72);
+        assert_eq!(offset_of!(RimeContext, select_labels), 80);
+        assert_eq!(size_of::<RimeStatus>(), 56);
+        assert_eq!(offset_of!(RimeStatus, schema_id), 8);
+        assert_eq!(offset_of!(RimeStatus, is_disabled), 24);
+        assert_eq!(offset_of!(RimeStatus, is_ascii_punct), 48);
+        assert_eq!(size_of::<RimeConfig>(), core::mem::size_of::<usize>());
     }
 
     #[test]

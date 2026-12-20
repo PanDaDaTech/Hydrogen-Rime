@@ -1,0 +1,190 @@
+//! 命名管道服务端，对应 C++ `HRimeIPCServer` 的 `PipeServer`。
+//!
+//! 客户端写一条 12 字节的 `PipeMessage`，需要带正文的命令（开始会话时的客户端
+//! 信息）在消息后面接 UTF-16 文本；服务端回 4 字节结果，需要回传数据时把
+//! UTF-16 正文接在结果后面作为同一条消息写出——客户端先读 4 字节，遇到
+//! `ERROR_MORE_DATA` 再把剩余部分读进自己的缓冲区。
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
+    PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+
+use crate::pipe_name;
+
+const BUFFER_SIZE: u32 = 64 * 1024;
+const MESSAGE_SIZE: usize = 12;
+
+/// 客户端发来的一条消息：`PipeMessage`（msg / wParam / lParam）加可选正文。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub msg: u32,
+    pub w_param: u32,
+    pub l_param: u32,
+    pub body: String,
+}
+
+/// 已建立连接的一条管道；断开或离开作用域时自动关闭。
+pub struct Connection {
+    handle: HANDLE,
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn decode_utf16(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// 解析一条读到的原始消息；不足 12 字节返回 `None`。
+pub fn parse_request(bytes: &[u8]) -> Option<Request> {
+    if bytes.len() < MESSAGE_SIZE {
+        return None;
+    }
+    let msg = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let w_param = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let l_param = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    let body = decode_utf16(&bytes[MESSAGE_SIZE..]);
+    Some(Request {
+        msg,
+        w_param,
+        l_param,
+        body,
+    })
+}
+
+/// 创建管道实例并阻塞等待客户端连接，对应 `PipeServer::Listen` 的一次循环。
+pub fn accept() -> Option<Connection> {
+    let name = wide(&pipe_name());
+    let handle = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            BUFFER_SIZE,
+            BUFFER_SIZE,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    let ok = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+    if ok == 0 {
+        // 客户端可能在 ConnectNamedPipe 之前就已经连上，这时报 ERROR_PIPE_CONNECTED。
+        let err = std::io::Error::last_os_error()
+            .raw_os_error()
+            .map(|code| code as u32);
+        if err != Some(ERROR_PIPE_CONNECTED) {
+            unsafe { CloseHandle(handle) };
+            return None;
+        }
+    }
+    Some(Connection { handle })
+}
+
+impl Connection {
+    /// 读一条消息；连接断开或消息不完整时返回 `None`。
+    pub fn read_request(&self) -> Option<Request> {
+        let mut buffer = vec![0u8; BUFFER_SIZE as usize];
+        let mut read = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                self.handle,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || (read as usize) < MESSAGE_SIZE {
+            return None;
+        }
+        parse_request(&buffer[..read as usize])
+    }
+
+    /// 回一条消息：4 字节结果 + 可选 UTF-16 正文。
+    pub fn respond(&self, result: u32, body: &str) -> bool {
+        let mut bytes = Vec::with_capacity(4 + body.len() * 2);
+        bytes.extend_from_slice(&result.to_le_bytes());
+        for unit in body.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let mut written = 0u32;
+        let ok = unsafe {
+            WriteFile(
+                self.handle,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        ok != 0 && written as usize == bytes.len()
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        unsafe {
+            DisconnectNamedPipe(self.handle);
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode(msg: u32, w_param: u32, l_param: u32, body: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&msg.to_le_bytes());
+        bytes.extend_from_slice(&w_param.to_le_bytes());
+        bytes.extend_from_slice(&l_param.to_le_bytes());
+        for unit in body.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn parses_plain_message() {
+        let raw = encode(crate::HRIME_IPC_START_MAINTENANCE, 0, 0, "");
+        assert_eq!(
+            parse_request(&raw),
+            Some(Request {
+                msg: crate::HRIME_IPC_START_MAINTENANCE,
+                w_param: 0,
+                l_param: 0,
+                body: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_message_with_utf16_body() {
+        let body = "action=session\nsession.client_app=code.exe\n.\n";
+        let raw = encode(crate::HRIME_IPC_START_SESSION, 0, 0, body);
+        let req = parse_request(&raw).unwrap();
+        assert_eq!(req.msg, crate::HRIME_IPC_START_SESSION);
+        assert_eq!(req.body, body);
+    }
+
+    #[test]
+    fn rejects_short_frame() {
+        assert!(parse_request(&[0u8; 8]).is_none());
+    }
+}

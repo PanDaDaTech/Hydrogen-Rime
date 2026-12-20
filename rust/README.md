@@ -9,11 +9,11 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | crate | 对应 C++ | 状态 |
 | :--- | :--- | :--- |
 | `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` / `SettingsActions.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
-| `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/PipeChannel.cpp` 的客户端部分 | 命名管道的维护模式切换（`START_MAINTENANCE` / `END_MAINTENANCE`）与部署互斥量 `HRimeDeployerMutex` |
-| `hrime-rime` | `HRimeDeployer/Configurator.cpp` 里的 librime 调用、`rime_api.h` / `rime_levers_api.h` | 运行期动态加载 `rime.dll`：部署、同步、用户词典备份/恢复/导出/导入；不静态链接 `rime.lib` |
+| `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/`、`HRimeIPCServer/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
+| `hrime-rime` | `HRimeDeployer/Configurator.cpp`、`RimeWithHRime/RimeWithHRime.cpp` 里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
+| `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置→`UIStyle`；未迁移：Windows 服务模式、托盘、schema 级样式覆盖 |
+| `hrime-ui` | `HRimeUI`（候选窗） | 已在迁移：候选窗视图模型 + CPUI 绘制的演示窗口；未迁移：TSF 进程内桥接、D2D 级排版与交互 |
 | `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作，部署与词典操作直接调 librime |
-
-计划中的 crate：`hrime-ui`（候选窗）、`hrime-server`（算法服务 + 托盘）。
 
 ## 外观页目前接了什么
 
@@ -72,6 +72,31 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   通过命名管道让 `HRimeServer.exe` 切到维护模式（服务没运行就跳过），结束后按
   「先放互斥量、再恢复服务」的顺序收尾，与 C++ `MaintenanceSession` 相同。
 
+## 算法服务（hrime-server，迁移中）
+
+- 新的 `hrime-server.exe`：`Rime::get` 加载 `rime.dll`，`initialize_engine` 完成
+  `initialize` + 必要时维护部署，然后循环 `accept` 命名管道连接（每条连接一个
+  线程，请求用互斥锁串行处理）。
+- `handler.rs` 迁自 `RimeWithHRimeHandler` 的会话与按键主路径：
+  `AddSession`（解析 `session.client_app`、套 `app_options` 与 `app_schemas`、
+  设 `inline_preedit`/`soft_cursor`）、`ProcessKeyEvent`（含 vim_mode）、
+  `_Respond`（commit / status / ctx / config / style 五段）、`_GetCandidateInfo`、
+  选择/高亮/翻页/提交/清空/焦点/维护模式。
+- 响应里的 `ctx.cand=` 与 `style=` 由 `hrime-ipc::archive` 按 Boost 1.84
+  （archive version 20）的文本归档格式写出，`ctx.preedit.cursor` 的下标按
+  UTF-16 码元计；尚未迁移：Windows 服务模式（`HRimeService`）、托盘图标、
+  `/q` 退出与单实例、schema 级样式覆盖、部署进度提示。
+
+## 候选窗（hrime-ui，迁移中）
+
+- `view.rs`：`CandidateView::from_context(&Context, &UIStyle)` 生成候选项
+  （序号/候选词/注释/高亮，`show_comment` 关闭时注释为空），方向按
+  `layout_type` 归为横排/竖排/竖排文字。
+- `main.rs`：CPUI 演示窗口，读用户当前配色与字号画一份示例上下文，用来先看
+  排版和配色；窗口无边框、置顶、不抢焦点、不进任务栏。
+- 尚未迁移：TSF 进程内以 C ABI 接入（`hrime::UI` → Rust 静态库）、鼠标点选与
+  滚轮翻页、D2D 级排版细节与亚克力/阴影边缘效果。
+
 ## 构建
 
 本机不需要装 Rust 工具链，构建和测试统一走 GitHub Actions 的 `rust` job
@@ -79,5 +104,5 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 ```powershell
 cargo test --workspace
-cargo build --release -p hrime-deployer
+cargo build --release -p hrime-deployer -p hrime-server -p hrime-ui
 ```

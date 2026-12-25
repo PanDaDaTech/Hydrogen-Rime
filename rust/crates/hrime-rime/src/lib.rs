@@ -169,7 +169,7 @@ impl Rime {
 
     pub fn find_session(&self, session: ffi::RimeSessionId) -> bool {
         match self.api().find_session {
-            Some(find) => unsafe { find(session) } != 0,
+            Some(find) => (unsafe { find(session) }) != 0,
             None => false,
         }
     }
@@ -183,14 +183,14 @@ impl Rime {
     /// 送一个按键，返回 librime 是否处理了它。
     pub fn process_key(&self, session: ffi::RimeSessionId, keycode: i32, mask: i32) -> bool {
         match self.api().process_key {
-            Some(process) => unsafe { process(session, keycode, mask) } != 0,
+            Some(process) => (unsafe { process(session, keycode, mask) }) != 0,
             None => false,
         }
     }
 
     pub fn commit_composition(&self, session: ffi::RimeSessionId) -> bool {
         match self.api().commit_composition {
-            Some(commit) => unsafe { commit(session) } != 0,
+            Some(commit) => (unsafe { commit(session) }) != 0,
             None => false,
         }
     }
@@ -207,7 +207,7 @@ impl Rime {
         index: usize,
     ) -> bool {
         match self.api().select_candidate_on_current_page {
-            Some(select) => unsafe { select(session, index) } != 0,
+            Some(select) => (unsafe { select(session, index) }) != 0,
             None => false,
         }
     }
@@ -218,14 +218,14 @@ impl Rime {
         index: usize,
     ) -> bool {
         match self.api().highlight_candidate_on_current_page {
-            Some(highlight) => unsafe { highlight(session, index) } != 0,
+            Some(highlight) => (unsafe { highlight(session, index) }) != 0,
             None => false,
         }
     }
 
     pub fn change_page(&self, session: ffi::RimeSessionId, backward: bool) -> bool {
         match self.api().change_page {
-            Some(change) => unsafe { change(session, if backward { 1 } else { 0 }) } != 0,
+            Some(change) => (unsafe { change(session, if backward { 1 } else { 0 }) }) != 0,
             None => false,
         }
     }
@@ -251,7 +251,7 @@ impl Rime {
 
     pub fn get_option(&self, session: ffi::RimeSessionId, option: &str) -> bool {
         match (self.api().get_option, cstring(option)) {
-            (Some(get), Ok(name)) => unsafe { get(session, name.as_ptr()) } != 0,
+            (Some(get), Ok(name)) => (unsafe { get(session, name.as_ptr()) }) != 0,
             _ => false,
         }
     }
@@ -278,7 +278,7 @@ impl Rime {
 
     pub fn select_schema(&self, session: ffi::RimeSessionId, schema_id: &str) -> bool {
         match (self.api().select_schema, cstring(schema_id)) {
-            (Some(select), Ok(id)) => unsafe { select(session, id.as_ptr()) } != 0,
+            (Some(select), Ok(id)) => (unsafe { select(session, id.as_ptr()) }) != 0,
             _ => false,
         }
     }
@@ -288,7 +288,7 @@ impl Rime {
         let api = self.api();
         let get = api.get_status?;
         let free = api.free_status?;
-        let mut status: RimeStatus = unsafe { zeroed_struct() };
+        let mut status: RimeStatus = zeroed_struct();
         if unsafe { get(session, &mut status) } == 0 {
             return None;
         }
@@ -312,7 +312,7 @@ impl Rime {
         let api = self.api();
         let get = api.get_context?;
         let free = api.free_context?;
-        let mut ctx: RimeContext = unsafe { zeroed_struct() };
+        let mut ctx: RimeContext = zeroed_struct();
         if unsafe { get(session, &mut ctx) } == 0 {
             return None;
         }
@@ -371,7 +371,7 @@ impl Rime {
         let api = self.api();
         let get = api.get_commit?;
         let free = api.free_commit?;
-        let mut commit: ffi::RimeCommit = unsafe { zeroed_struct() };
+        let mut commit: ffi::RimeCommit = zeroed_struct();
         if unsafe { get(session, &mut commit) } == 0 {
             return None;
         }

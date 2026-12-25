@@ -23,6 +23,60 @@ use hrime_core::paths;
 
 type ModuleHandle = windows_sys::Win32::Foundation::HMODULE;
 
+/// 一个已打开的 schema 配置（`schema_open`）。读取方法与 C++ 的
+/// `config_get_string` / `config_get_int` / `config_get_bool` 一一对应；
+/// Drop 时调 `config_close`。只在当前线程、当前调用内使用。
+pub struct SchemaConfig {
+    config: std::cell::UnsafeCell<ffi::RimeConfig>,
+    get_string:
+        unsafe extern "C" fn(*mut ffi::RimeConfig, *const c_char, *mut c_char, usize) -> ffi::Bool,
+    get_int: unsafe extern "C" fn(*mut ffi::RimeConfig, *const c_char, *mut c_int) -> ffi::Bool,
+    get_bool: unsafe extern "C" fn(*mut ffi::RimeConfig, *const c_char, *mut ffi::Bool) -> ffi::Bool,
+    close: unsafe extern "C" fn(*mut ffi::RimeConfig) -> ffi::Bool,
+}
+
+impl SchemaConfig {
+    pub fn string(&self, key: &str) -> Option<String> {
+        let key = cstring(key).ok()?;
+        let mut buffer = [0u8; 2048];
+        let ok = unsafe {
+            (self.get_string)(
+                self.config.get(),
+                key.as_ptr(),
+                buffer.as_mut_ptr() as *mut c_char,
+                buffer.len() - 1,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let len = buffer.iter().position(|&byte| byte == 0).unwrap_or(buffer.len());
+        Some(String::from_utf8_lossy(&buffer[..len]).into_owned())
+    }
+
+    pub fn int(&self, key: &str) -> Option<i32> {
+        let key = cstring(key).ok()?;
+        let mut value: c_int = 0;
+        let ok = unsafe { (self.get_int)(self.config.get(), key.as_ptr(), &mut value) };
+        if ok != 0 { Some(value) } else { None }
+    }
+
+    pub fn boolean(&self, key: &str) -> Option<bool> {
+        let key = cstring(key).ok()?;
+        let mut value: ffi::Bool = 0;
+        let ok = unsafe { (self.get_bool)(self.config.get(), key.as_ptr(), &mut value) };
+        if ok != 0 { Some(value != 0) } else { None }
+    }
+}
+
+impl Drop for SchemaConfig {
+    fn drop(&mut self) {
+        unsafe {
+            (self.close)(self.config.get());
+        }
+    }
+}
+
 /// 进程内唯一的 librime 实例：函数表指向 librime 的全局对象，活到进程退出。
 pub struct Rime {
     /// 持有 `rime.dll` 的句柄，进程退出前不卸载（与 C++ 不调 `rime_finalize` 一致）。
@@ -283,25 +337,34 @@ impl Rime {
         }
     }
 
-    /// 从当前部署的 schema 配置（`schema_open`，已合并该方案的 custom patch）
-    /// 里读一个布尔项；schema 不存在或键缺失返回 `None`。
-    pub fn schema_get_bool(&self, schema_id: &str, key: &str) -> Option<bool> {
+    /// 打开某个方案部署后的配置（`schema_open`，已合并该方案的 custom patch）。
+    /// 方案不存在时返回 `None`。句柄用完自动 `config_close`。
+    pub fn open_schema_config(&self, schema_id: &str) -> Option<SchemaConfig> {
         let api = self.api();
         let open = api.schema_open?;
         let close = api.config_close?;
-        let get = api.config_get_bool?;
+        let get_string = api.config_get_string?;
+        let get_int = api.config_get_int?;
+        let get_bool = api.config_get_bool?;
         let id = cstring(schema_id).ok()?;
-        let key = cstring(key).ok()?;
         let mut config = ffi::RimeConfig {
             ptr: std::ptr::null_mut(),
         };
         if unsafe { open(id.as_ptr(), &mut config) } == 0 {
             return None;
         }
-        let mut value: ffi::Bool = 0;
-        let ok = unsafe { get(&mut config, key.as_ptr(), &mut value) };
-        unsafe { close(&mut config) };
-        if ok != 0 { Some(value != 0) } else { None }
+        Some(SchemaConfig {
+            config: std::cell::UnsafeCell::new(config),
+            get_string,
+            get_int,
+            get_bool,
+            close,
+        })
+    }
+
+    /// 从当前部署的 schema 配置里读一个布尔项；schema 不存在或键缺失返回 `None`。
+    pub fn schema_get_bool(&self, schema_id: &str, key: &str) -> Option<bool> {
+        self.open_schema_config(schema_id)?.boolean(key)
     }
 
     /// 取会话状态（方案、开关、是否在组合输入中）。librime 侧的内存在这里释放。

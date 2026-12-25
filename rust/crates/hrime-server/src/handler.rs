@@ -6,9 +6,10 @@
 //! - `process_key_event` ↔ `ProcessKeyEvent`（含 vim_mode 退回英文）
 //! - `respond` ↔ `_Respond`（commit / status / ctx / config / style 五段）
 //! - `build_candidate_info` ↔ `_GetCandidateInfo`
+//! - `load_schema_style` ↔ `_LoadSchemaSpecificSettings` + `_LoadAppInlinePreeditSet`
 //!
-//! 还没迁移的部分（需要 UI 窗口 / 托盘 / schema 级样式）：`_UpdateUI`、
-//! `_ShowMessage`、`_LoadSchemaSpecificSettings` 的 schema 覆盖、托盘图标刷新。
+//! 还没迁移的部分（需要 UI 窗口 / 托盘）：`_UpdateUI`、`_ShowMessage`、
+//! 托盘图标刷新。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -309,11 +310,12 @@ impl Handler {
         );
         self.read_client_info(ipc_id, body);
         if let Some(status) = self.rime.get_status(rime_session) {
-            self.last_schema_id = status.schema_id;
+            self.last_schema_id = status.schema_id.clone();
             if let Some(session) = self.sessions.get_mut(&ipc_id) {
                 session.ascii_mode = status.ascii_mode;
                 session.synced = false;
             }
+            self.load_schema_style(ipc_id, &status.schema_id);
         }
         self.active = ipc_id;
         let response = self.respond(ipc_id).unwrap_or_default();
@@ -534,10 +536,58 @@ impl Handler {
         self.disabled
     }
 
+    /// 进入或切换到某方案时套用 schema 级样式，并把内联预编辑同步给
+    /// librime（对应 C++ `_LoadSchemaSpecificSettings` + `_LoadAppInlinePreeditSet`
+    /// + `_UpdateInlinePreeditStatus`）。`".default"` 是方案选单的伪方案，跳过。
+    fn load_schema_style(&mut self, ipc_id: u32, schema_id: &str) {
+        if schema_id.is_empty() || schema_id == ".default" {
+            return;
+        }
+        let Some(rime_session) = self.session_rime(ipc_id) else {
+            return;
+        };
+        let Some(schema_config) = self.rime.open_schema_config(schema_id) else {
+            return;
+        };
+        let hrime = style::load_config();
+        let mut new_style =
+            style::apply_schema_style(&self.base_style, &schema_config, &hrime, self.dark_mode);
+
+        // 内联预编辑：按程序选项 > 当前 schema 的 style/inline_preedit > 基础样式。
+        let app_name = self
+            .rime
+            .get_property(rime_session, "client_app")
+            .unwrap_or_default()
+            .to_lowercase();
+        let mut app_inline = None;
+        if !app_name.is_empty() {
+            if let Some(options) = self.app_options.get(&app_name) {
+                for (option, value) in options {
+                    if option == "inline_preedit" {
+                        app_inline = Some(*value);
+                    }
+                }
+            }
+        }
+        let schema_inline = schema_config.boolean("style/inline_preedit");
+        let inline_preedit =
+            resolve_inline_preedit(self.base_style.inline_preedit, app_inline, schema_inline);
+        new_style.inline_preedit = inline_preedit;
+
+        self.rime
+            .set_option(rime_session, "inline_preedit", inline_preedit);
+        self.rime
+            .set_option(rime_session, "soft_cursor", !inline_preedit);
+
+        if let Some(session) = self.sessions.get_mut(&ipc_id) {
+            session.style = new_style;
+            session.synced = false;
+        }
+    }
+
     /// 生成一次响应，对应 C++ `_Respond`。
     fn respond(&mut self, ipc_id: u32) -> Option<String> {
         let rime_session = self.session_rime(ipc_id)?;
-        let style = self.sessions.get(&ipc_id)?.style.clone();
         let mut response = Response::new();
 
         if let Some(commit) = self.rime.get_commit(rime_session) {
@@ -585,12 +635,15 @@ impl Handler {
                 session.ascii_mode = status.ascii_mode;
             }
             if status.schema_id != self.last_schema_id {
-                self.last_schema_id = status.schema_id;
+                self.last_schema_id = status.schema_id.clone();
                 if let Some(session) = self.sessions.get_mut(&ipc_id) {
                     session.synced = false;
                 }
+                self.load_schema_style(ipc_id, &status.schema_id);
             }
         }
+        // 样式在 schema 变化时可能刚被替换，这里取最新的。
+        let style = self.sessions.get(&ipc_id)?.style.clone();
 
         if let Some(ctx) = self.rime.get_context(rime_session) {
             let has_candidates = ctx.num_candidates > 0;

@@ -92,15 +92,23 @@ pub struct SchemeColors {
     pub text: u32,
     pub candidate_text: u32,
     pub candidate_back: u32,
+    pub candidate_shadow: u32,
+    pub candidate_border: u32,
     pub border: u32,
     pub hilited_text: u32,
     pub hilited_back: u32,
+    pub hilited_shadow: u32,
     pub hilited_candidate_text: u32,
     pub hilited_candidate_back: u32,
+    pub hilited_candidate_shadow: u32,
+    pub hilited_candidate_border: u32,
     pub label: u32,
     pub hilited_label: u32,
     pub comment: u32,
+    pub hilited_comment: u32,
     pub hilited_mark: u32,
+    pub prevpage: u32,
+    pub nextpage: u32,
 }
 
 impl Default for SchemeColors {
@@ -111,27 +119,42 @@ impl Default for SchemeColors {
             text: 0xff00_0000,
             candidate_text: 0xff00_0000,
             candidate_back: 0,
+            candidate_shadow: 0,
+            candidate_border: 0,
             border: 0xff00_0000,
             hilited_text: 0xff00_0000,
             hilited_back: 0xffff_ffff,
+            hilited_shadow: 0,
             hilited_candidate_text: 0xff00_0000,
             hilited_candidate_back: 0xffff_ffff,
+            hilited_candidate_shadow: 0,
+            hilited_candidate_border: 0,
             label: 0xff00_0000,
             hilited_label: 0xff00_0000,
             comment: 0xff00_0000,
-            hilited_mark: 0,
+            hilited_comment: 0xff00_0000,
+            hilited_mark: 0xff00_0000,
+            prevpage: 0,
+            nextpage: 0,
         }
     }
 }
 
 /// 按 `RimeWithHRime.cpp` 里的顺序读一个配色方案，缺的键走回退链。
 pub fn load_scheme_colors(cfg: &crate::config::StyleConfig, scheme: &str) -> SchemeColors {
+    load_scheme_colors_with(scheme, &|key| cfg.get_string(key))
+}
+
+/// 同 [`load_scheme_colors`]，但取值来源由 `get` 提供（schema 配置里的
+/// `preset_color_schemes/<scheme>/<key>` 也用这套回退链）。
+pub fn load_scheme_colors_with<F>(scheme: &str, get: &F) -> SchemeColors
+where
+    F: Fn(&str) -> Option<String> + ?Sized,
+{
     let prefix = format!("preset_color_schemes/{scheme}");
-    let format = cfg
-        .get_string(&format!("{prefix}/color_format"))
-        .unwrap_or_else(|| "abgr".to_string());
+    let format = get(&format!("{prefix}/color_format")).unwrap_or_else(|| "abgr".to_string());
     let raw = |key: &str| -> Option<u32> {
-        let text = cfg.get_string(&format!("{prefix}/{key}"))?;
+        let text = get(&format!("{prefix}/{key}"))?;
         parse_color(&text, &format)
     };
 
@@ -152,6 +175,7 @@ pub fn load_scheme_colors(cfg: &crate::config::StyleConfig, scheme: &str) -> Sch
     let hilited_label = raw("hilited_label_color")
         .unwrap_or_else(|| blend_colors(hilited_candidate_text, hilited_candidate_back));
     let comment = raw("comment_text_color").unwrap_or(label);
+    let hilited_comment = raw("hilited_comment_text_color").unwrap_or(hilited_label);
     let hilited_mark = raw("hilited_mark_color").unwrap_or(0);
 
     SchemeColors {
@@ -160,21 +184,29 @@ pub fn load_scheme_colors(cfg: &crate::config::StyleConfig, scheme: &str) -> Sch
         text,
         candidate_text,
         candidate_back,
+        candidate_shadow: raw("candidate_shadow_color").unwrap_or(0),
+        candidate_border: raw("candidate_border_color").unwrap_or(0),
         border,
         hilited_text,
         hilited_back,
+        hilited_shadow: raw("hilited_shadow_color").unwrap_or(0),
         hilited_candidate_text,
         hilited_candidate_back,
+        hilited_candidate_shadow: raw("hilited_candidate_shadow_color").unwrap_or(0),
+        hilited_candidate_border: raw("hilited_candidate_border_color").unwrap_or(0),
         label,
         hilited_label,
         comment,
+        hilited_comment,
         hilited_mark,
+        prevpage: raw("prevpage_color").unwrap_or(0),
+        nextpage: raw("nextpage_color").unwrap_or(0),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{blend_colors, parse_color};
+    use super::{blend_colors, load_scheme_colors_with, parse_color};
 
     #[test]
     fn parses_abgr_hex_forms() {
@@ -216,5 +248,31 @@ mod tests {
         assert_eq!(mixed >> 24, 0xff);
         let r = mixed & 0xff;
         assert!((0x7f..=0x81).contains(&r));
+    }
+
+    #[test]
+    fn scheme_fallbacks_cover_every_key() {
+        let get = |key: &str| -> Option<String> {
+            match key {
+                "preset_color_schemes/x/back_color" => Some("0x101010".to_string()),
+                "preset_color_schemes/x/text_color" => Some("0xeeeeee".to_string()),
+                "preset_color_schemes/x/hilited_mark_color" => Some("0xc06700".to_string()),
+                _ => None,
+            }
+        };
+        let colors = load_scheme_colors_with("x", &get);
+        assert_eq!(colors.back, 0xff10_1010);
+        assert_eq!(colors.text, 0xffee_eeee);
+        assert_eq!(colors.border, colors.text);
+        assert_eq!(colors.candidate_text, colors.text);
+        assert_eq!(colors.hilited_back, colors.back);
+        assert_eq!(colors.hilited_candidate_text, colors.hilited_text);
+        assert_eq!(colors.hilited_candidate_back, colors.hilited_back);
+        assert_eq!(colors.comment, colors.label);
+        assert_eq!(colors.hilited_comment, colors.hilited_label);
+        assert_eq!(colors.hilited_mark, 0xffc0_6700);
+        assert_eq!(colors.candidate_shadow, 0);
+        assert_eq!(colors.prevpage, 0);
+        assert_eq!(colors.nextpage, 0);
     }
 }

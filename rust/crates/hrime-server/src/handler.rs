@@ -7,9 +7,9 @@
 //! - `respond` ↔ `_Respond`（commit / status / ctx / config / style 五段）
 //! - `build_candidate_info` ↔ `_GetCandidateInfo`
 //! - `load_schema_style` ↔ `_LoadSchemaSpecificSettings` + `_LoadAppInlinePreeditSet`
+//! - `push_tray` ↔ `_RefreshTrayIcon` 触发的 `HRimeTrayIcon::RequestRefresh`
 //!
-//! 还没迁移的部分（需要 UI 窗口 / 托盘）：`_UpdateUI`、`_ShowMessage`、
-//! 托盘图标刷新。
+//! 还没迁移的部分（需要候选窗窗口）：`_UpdateUI`、`_ShowMessage`。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +30,7 @@ use hrime_ipc::{
 use hrime_rime::{ContextSnapshot, Rime};
 
 use crate::style;
+use crate::tray::{TrayNotifier, TrayState};
 
 /// vim_mode 用到的键码与修饰位（与 `include/KeyEvent.h` 一致）。
 const KEY_ESCAPE: u32 = 0xFF1B;
@@ -84,6 +85,8 @@ pub struct Handler {
     last_schema_id: String,
     /// 收到 `SHUTDOWN_SERVER` 置位，主循环据此退出。
     shutdown: Arc<AtomicBool>,
+    /// 托盘通知器；没有托盘（窗口创建失败）时为 `None`。
+    tray: Option<TrayNotifier>,
 }
 
 fn base_ipc_id() -> u32 {
@@ -124,6 +127,7 @@ impl Handler {
             app_schemas: HashMap::new(),
             last_schema_id: String::new(),
             shutdown,
+            tray: None,
         };
         handler.initialize();
         handler
@@ -156,6 +160,36 @@ impl Handler {
         }
         self.app_options = options;
         self.last_schema_id.clear();
+        self.push_tray();
+    }
+
+    /// 挂上托盘通知器并立刻按当前状态刷一次图标。
+    pub fn set_tray(&mut self, tray: TrayNotifier) {
+        self.tray = Some(tray);
+        self.push_tray();
+    }
+
+    /// 把当前活动会话（没有会话就用基础样式）的托盘相关状态推给托盘线程。
+    /// 与 `HRimeTrayIconState::From(style, status)` 取同一组字段。
+    fn push_tray(&self) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let (style, ascii_mode) = match self
+            .sessions
+            .get(&self.active)
+            .or_else(|| self.sessions.values().next())
+        {
+            Some(session) => (session.style.clone(), session.ascii_mode),
+            None => (self.base_style.clone(), false),
+        };
+        tray.notify(TrayState {
+            display: style.display_tray_icon,
+            disabled: self.disabled,
+            ascii_mode,
+            zhung_icon: style.current_zhung_icon,
+            ascii_icon: style.current_ascii_icon,
+        });
     }
 
     fn generate_ipc_id(&self) -> u32 {
@@ -391,6 +425,7 @@ impl Handler {
         if self.active == ipc_id {
             self.active = 0;
         }
+        self.push_tray();
     }
 
     fn process_key_event(&mut self, keycode: u32, mask: u32, ipc_id: u32) -> bool {
@@ -498,13 +533,21 @@ impl Handler {
     pub fn set_option(&mut self, ipc_id: u32, option: &str, value: bool) {
         if ipc_id == 0 {
             if self.global_ascii_mode && option == "ascii_mode" {
-                let sessions: Vec<usize> =
-                    self.sessions.values().map(|s| s.rime_session).collect();
-                for rime_session in sessions {
-                    self.rime.set_option(rime_session, option, value);
+                let keys: Vec<u32> = self.sessions.keys().copied().collect();
+                for key in keys {
+                    if let Some(session) = self.sessions.get_mut(&key) {
+                        let rime_session = session.rime_session;
+                        session.ascii_mode = value;
+                        self.rime.set_option(rime_session, option, value);
+                    }
                 }
             } else if let Some(rime_session) = self.session_rime(self.active) {
                 self.rime.set_option(rime_session, option, value);
+                if option == "ascii_mode" {
+                    if let Some(session) = self.sessions.get_mut(&self.active) {
+                        session.ascii_mode = value;
+                    }
+                }
             }
         } else if let Some(rime_session) = self.session_rime(ipc_id) {
             self.rime.set_option(rime_session, option, value);
@@ -515,6 +558,7 @@ impl Handler {
                 }
             }
         }
+        self.push_tray();
     }
 
     fn start_maintenance(&mut self) {
@@ -522,6 +566,7 @@ impl Handler {
         self.rime.finalize();
         self.disabled = true;
         self.active = 0;
+        self.push_tray();
     }
 
     fn end_maintenance(&mut self) {
@@ -700,7 +745,9 @@ impl Handler {
             response.push(&format!("style={}\n", archive::ui_style(&style)));
         }
 
-        Some(response.finish())
+        let body = response.finish();
+        self.push_tray();
+        Some(body)
     }
 }
 

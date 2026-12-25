@@ -11,7 +11,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` / `SettingsActions.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
 | `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/`、`HRimeIPCServer/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
 | `hrime-rime` | `HRimeDeployer/Configurator.cpp`、`RimeWithHRime/RimeWithHRime.cpp` 里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
-| `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`；未迁移：Windows 服务模式、托盘 |
+| `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单；未迁移：Windows 服务模式、部署进度提示 |
 | `hrime-ui` | `HRimeUI`（候选窗） | 已在迁移：候选窗视图模型 + CPUI 绘制的演示窗口；未迁移：TSF 进程内桥接、D2D 级排版与交互 |
 | `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作，部署与词典操作直接调 librime |
 
@@ -95,8 +95,11 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   规则、`corner_radius` / `round_corner` 圆角别名、全屏布局关限宽与内联预编辑；
   schema 切换时按 `schema_open` 只覆盖该方案写了的键，配色按 schema 指定方案
   换（schema 里没定义就回退 hrime 配置），并解析 `schema/icon` 等图标路径。
-  尚未迁移：托盘图标与菜单窗口、Windows 服务模式（`HRimeService`）、
-  部署进度提示。
+- 托盘（`tray.rs`）对应 `HRimeTrayIcon`：独立线程持有隐藏顶层窗口，按当前会话
+  样式/状态显示中文、英文、部署中（reload）图标，支持深浅色与 schema 自定义
+  图标；右键菜单只有打开设置、重新部署、退出三项（命令号与 C++ 一致），
+  左键双击打开设置；图标资源编译期从 `resource/*.ico` 嵌入。
+  尚未迁移：Windows 服务模式（`HRimeService`）、部署进度提示与候选窗窗口。
 
 ## 候选窗（hrime-ui，迁移中）
 

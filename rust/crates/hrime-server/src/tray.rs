@@ -1,0 +1,559 @@
+//! 托盘图标与右键菜单，对应 C++ `HRimeServer/HRimeTrayIcon.cpp` 与
+//! `SystemTraySDK.cpp` 里实际用到的部分。
+//!
+//! 托盘线程独占一个隐藏的顶层窗口：接收 `Shell_NotifyIconW` 的回调消息并弹出
+//! 菜单。刷新状态由管道线程写进共享槽后 `PostMessageW(WM_TRAY_REFRESH)` 唤醒，
+//! `Shell_NotifyIconW` 只在托盘线程里调（避免 C++ 注释里说的「任务栏 UI 线程
+//! 等管道、服务端等任务栏线程」那种死锁）。
+//!
+//! 图标资源（`zh` / `en` / `reload` 及深色版）编译期从仓库 `resource/*.ico`
+//! 嵌入，运行时不依赖安装目录里有 ico 文件；schema 自定义图标（`schema/icon`
+//! 等解析出来的文件路径）优先于默认图标。
+
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell::{
+    NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    Shell_NotifyIconW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu,
+    TranslateMessage, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, SM_CXSMICON,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_POPUP,
+};
+
+const TRAY_ICON_ID: u32 = 1;
+const WM_TRAY_NOTIFY: u32 = WM_APP + 100;
+const WM_TRAY_REFRESH: u32 = WM_APP + 101;
+
+const ICO_ZH: &[u8] = include_bytes!("../../../../resource/zh.ico");
+const ICO_EN: &[u8] = include_bytes!("../../../../resource/en.ico");
+const ICO_ZH_DARK: &[u8] = include_bytes!("../../../../resource/zh_dark.ico");
+const ICO_EN_DARK: &[u8] = include_bytes!("../../../../resource/en_dark.ico");
+const ICO_RELOAD: &[u8] = include_bytes!("../../../../resource/reload.ico");
+
+/// 托盘刷新用的状态快照，对应 C++ `HRimeTrayIconState`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayState {
+    pub display: bool,
+    pub disabled: bool,
+    pub ascii_mode: bool,
+    pub zhung_icon: String,
+    pub ascii_icon: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Initial,
+    Zhung,
+    Ascii,
+    Disabled,
+}
+
+struct Applied {
+    shown: bool,
+    mode: Mode,
+    dark: bool,
+    zhung_icon: String,
+    ascii_icon: String,
+    /// `HICON` 存成整数，让共享状态保持 `Send + Sync`。
+    icon: isize,
+}
+
+struct TrayShared {
+    /// 托盘窗口句柄（`HWND` 当整数存）；窗口建好前是 0。
+    hwnd: AtomicIsize,
+    /// 待应用的最新状态，多次刷新只取最后一次。
+    pending: Mutex<Option<TrayState>>,
+    applied: Mutex<Applied>,
+}
+
+impl TrayShared {
+    fn new() -> Self {
+        TrayShared {
+            hwnd: AtomicIsize::new(0),
+            pending: Mutex::new(None),
+            applied: Mutex::new(Applied {
+                shown: false,
+                mode: Mode::Initial,
+                dark: false,
+                zhung_icon: String::new(),
+                ascii_icon: String::new(),
+                icon: 0,
+            }),
+        }
+    }
+}
+
+/// 算法的请求处理器通过它把托盘状态推给托盘线程。
+#[derive(Clone)]
+pub struct TrayNotifier {
+    shared: Arc<TrayShared>,
+}
+
+impl TrayNotifier {
+    /// 启动托盘线程并创建隐藏窗口。返回 `None` 表示窗口创建失败（没有托盘，
+    /// 服务本身照常工作）。
+    pub fn start() -> Option<TrayNotifier> {
+        let shared = Arc::new(TrayShared::new());
+        *lock(&SHARED) = Some(Arc::clone(&shared));
+
+        let (sender, receiver) = std::sync::mpsc::channel::<isize>();
+        let thread_shared = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("hrime-tray".to_string())
+            .spawn(move || {
+                let hwnd = create_tray_window();
+                thread_shared.hwnd.store(hwnd as isize, Ordering::SeqCst);
+                let _ = sender.send(hwnd as isize);
+                if hwnd.is_null() {
+                    return;
+                }
+                run_message_loop();
+                remove_icon(&thread_shared, hwnd);
+            })
+            .ok()?;
+
+        let hwnd = receiver.recv().ok()?;
+        if hwnd == 0 {
+            return None;
+        }
+        Some(TrayNotifier { shared })
+    }
+
+    /// 记下最新状态并唤醒托盘线程。任何线程都可以调用。
+    pub fn notify(&self, state: TrayState) {
+        *lock(&self.shared.pending) = Some(state);
+        let hwnd = self.shared.hwnd.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                PostMessageW(hwnd as HWND, WM_TRAY_REFRESH, 0, 0);
+            }
+        }
+    }
+}
+
+/// 只有一个托盘窗口；`WndProc` 拿不到 `self`，从全局取共享状态。
+static SHARED: Mutex<Option<Arc<TrayShared>>> = Mutex::new(None);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 托盘提示与窗口标题：中文系统叫「轻韵」，其它叫「HRime」，与 C++
+/// `get_hrime_ime_name()` 一致。
+fn ime_name() -> &'static str {
+    let language = unsafe { GetUserDefaultUILanguage() };
+    if (language & 0x3ff) == 0x04 {
+        "轻韵"
+    } else {
+        "HRime"
+    }
+}
+
+fn taskbar_created_message() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe {
+        let name = wide("TaskbarCreated");
+        RegisterWindowMessageW(name.as_ptr())
+    })
+}
+
+/// 从 `.ico` 容器里挑一个最合适的图像条目。返回（数据偏移、长度、宽、高）。
+fn pick_ico_entry(bytes: &[u8], size: i32) -> Option<(usize, usize, i32, i32)> {
+    if bytes.len() < 6 || u16::from_le_bytes([bytes[2], bytes[3]]) != 1 {
+        return None;
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    let mut entries: Vec<(i32, i32, usize, usize)> = Vec::new();
+    for index in 0..count {
+        let base = 6 + index * 16;
+        if base + 16 > bytes.len() {
+            break;
+        }
+        let width = if bytes[base] == 0 {
+            256
+        } else {
+            bytes[base] as i32
+        };
+        let height = if bytes[base + 1] == 0 {
+            256
+        } else {
+            bytes[base + 1] as i32
+        };
+        let length = u32::from_le_bytes([
+            bytes[base + 8],
+            bytes[base + 9],
+            bytes[base + 10],
+            bytes[base + 11],
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            bytes[base + 12],
+            bytes[base + 13],
+            bytes[base + 14],
+            bytes[base + 15],
+        ]) as usize;
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > bytes.len())
+        {
+            continue;
+        }
+        entries.push((width, height, offset, length));
+    }
+    let hit = entries
+        .iter()
+        .find(|(width, height, _, _)| *width == size && *height == size)
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(|(width, height, _, _)| *width >= size && *height >= size)
+                .min_by_key(|(width, height, _, _)| width * height)
+        })
+        .or_else(|| entries.iter().max_by_key(|(width, height, _, _)| width * height))?;
+    Some((hit.2, hit.3, hit.0, hit.1))
+}
+
+fn icon_from_ico(bytes: &[u8], size: i32) -> Option<HICON> {
+    let (offset, length, width, height) = pick_ico_entry(bytes, size)?;
+    let icon = unsafe {
+        CreateIconFromResourceEx(
+            bytes.as_ptr().add(offset),
+            length as u32,
+            1,
+            0x0003_0000,
+            width,
+            height,
+            LR_DEFAULTCOLOR,
+        )
+    };
+    if icon.is_null() { None } else { Some(icon) }
+}
+
+fn icon_from_file(path: &str, size: i32) -> Option<HICON> {
+    if path.is_empty() {
+        return None;
+    }
+    let path = wide(path);
+    let handle = unsafe {
+        LoadImageW(
+            std::ptr::null_mut(),
+            path.as_ptr(),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_LOADFROMFILE | LR_DEFAULTCOLOR,
+        )
+    };
+    if handle.is_null() {
+        None
+    } else {
+        Some(handle as HICON)
+    }
+}
+
+/// 选图标：schema 指定了当前模式的图标文件就先用它，否则用内嵌的默认图标
+/// （中文/英文/部署中，各带深色版）。
+fn select_icon(mode: Mode, dark: bool, state: &TrayState, size: i32) -> Option<HICON> {
+    let file_path = match mode {
+        Mode::Ascii => state.ascii_icon.as_str(),
+        Mode::Zhung => state.zhung_icon.as_str(),
+        _ => "",
+    };
+    if let Some(icon) = icon_from_file(file_path, size) {
+        return Some(icon);
+    }
+    let bytes = match (mode, dark) {
+        (Mode::Zhung, false) => ICO_ZH,
+        (Mode::Zhung, true) => ICO_ZH_DARK,
+        (Mode::Ascii, false) => ICO_EN,
+        (Mode::Ascii, true) => ICO_EN_DARK,
+        _ => ICO_RELOAD,
+    };
+    icon_from_ico(bytes, size)
+}
+
+fn shell_notify(hwnd: HWND, icon: HICON, tip: &str, message: u32) -> bool {
+    unsafe {
+        let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = hwnd;
+        data.uID = TRAY_ICON_ID;
+        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        data.uCallbackMessage = WM_TRAY_NOTIFY;
+        data.hIcon = icon;
+        let tip_wide = wide(tip);
+        let len = tip_wide.len().min(data.szTip.len());
+        data.szTip[..len].copy_from_slice(&tip_wide[..len]);
+        Shell_NotifyIconW(message, &data) != 0
+    }
+}
+
+fn remove_icon(shared: &TrayShared, hwnd: HWND) {
+    let mut applied = lock(&shared.applied);
+    if applied.shown {
+        shell_notify(hwnd, applied.icon as HICON, "", NIM_DELETE);
+        applied.shown = false;
+    }
+}
+
+/// 对应 C++ `HRimeTrayIcon::Refresh`：按状态决定隐藏 / 显示哪种模式的图标。
+fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
+    let dark = crate::style::is_user_dark_mode();
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let mut applied = lock(&shared.applied);
+    if dark != applied.dark {
+        applied.dark = dark;
+        applied.mode = Mode::Initial;
+    }
+    if !state.display && !state.disabled {
+        if applied.mode != Mode::Initial {
+            if applied.shown {
+                shell_notify(hwnd, applied.icon as HICON, "", NIM_DELETE);
+                applied.shown = false;
+            }
+            applied.mode = Mode::Initial;
+        }
+        return;
+    }
+    let mode = if state.disabled {
+        Mode::Disabled
+    } else if state.ascii_mode {
+        Mode::Ascii
+    } else {
+        Mode::Zhung
+    };
+    if applied.shown
+        && applied.mode == mode
+        && applied.zhung_icon == state.zhung_icon
+        && applied.ascii_icon == state.ascii_icon
+    {
+        return;
+    }
+    let Some(icon) = select_icon(mode, dark, &state, size) else {
+        return;
+    };
+    if applied.icon != 0 {
+        unsafe {
+            DestroyIcon(applied.icon as HICON);
+        }
+    }
+    applied.icon = icon as isize;
+    applied.mode = mode;
+    applied.zhung_icon = state.zhung_icon;
+    applied.ascii_icon = state.ascii_icon;
+    let message = if applied.shown { NIM_MODIFY } else { NIM_ADD };
+    if shell_notify(hwnd, icon, ime_name(), message) {
+        applied.shown = true;
+    }
+}
+
+fn launch_deployer(args: Option<&str>) {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+    else {
+        return;
+    };
+    let mut command = std::process::Command::new(dir.join("HRimeDeployer.exe"));
+    if let Some(args) = args {
+        command.arg(args);
+    }
+    let _ = command.spawn();
+}
+
+/// 与 C++ `HRimeServerApp::SetupMenuHandlers` 一致：托盘里只有设置、部署、退出
+/// 三项，且都直接动作（不经过 librime）。
+fn run_menu_command(id: u32) {
+    match id {
+        hrime_ipc::TRAY_MENU_QUIT => {
+            if let Some(client) = hrime_ipc::Client::connect() {
+                client.shutdown_server();
+            }
+        }
+        hrime_ipc::TRAY_MENU_SETTINGS => launch_deployer(None),
+        hrime_ipc::TRAY_MENU_DEPLOY => launch_deployer(Some("/deploy")),
+        _ => {}
+    }
+}
+
+fn show_menu(hwnd: HWND) {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let settings = wide("打开设置(&S)");
+        let deploy = wide("重新部署(&R)");
+        let quit = wide("退出(&Q)");
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            hrime_ipc::TRAY_MENU_SETTINGS as usize,
+            settings.as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            hrime_ipc::TRAY_MENU_DEPLOY as usize,
+            deploy.as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            hrime_ipc::TRAY_MENU_QUIT as usize,
+            quit.as_ptr(),
+        );
+        SetMenuDefaultItem(menu, hrime_ipc::TRAY_MENU_SETTINGS, 0);
+
+        let mut position = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut position);
+        SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            position.x,
+            position.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        if command != 0 {
+            run_menu_command(command as u32);
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    let shared = lock(&SHARED).clone();
+    if let Some(shared) = shared {
+        if message == WM_TRAY_NOTIFY {
+            let event = (l_param & 0xffff) as u32;
+            if event == WM_RBUTTONUP {
+                show_menu(hwnd);
+            } else if event == WM_LBUTTONDBLCLK {
+                run_menu_command(hrime_ipc::TRAY_MENU_SETTINGS);
+            }
+            return 0;
+        }
+        if message == WM_TRAY_REFRESH {
+            let pending = lock(&shared.pending).take();
+            if let Some(state) = pending {
+                apply_state(&shared, hwnd, state);
+            }
+            return 0;
+        }
+        if message == taskbar_created_message() {
+            // 资源管理器重启后任务栏会把旧图标清掉，这里按当前状态重新加回去。
+            let applied = lock(&shared.applied);
+            if applied.shown {
+                shell_notify(hwnd, applied.icon as HICON, ime_name(), NIM_ADD);
+            }
+            return 0;
+        }
+        if message == WM_DESTROY {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            return 0;
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, message, w_param, l_param) }
+}
+
+fn create_tray_window() -> HWND {
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let class_name = wide("HRimeTrayWindowClass");
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        RegisterClassExW(&class);
+        // 隐藏的顶层窗口：消息专用窗口收不到 TaskbarCreated 广播。
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    }
+}
+
+fn run_message_loop() {
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pick_ico_entry, ICO_RELOAD, ICO_ZH};
+
+    #[test]
+    fn picks_an_entry_from_embedded_icons() {
+        for bytes in [ICO_ZH, ICO_RELOAD] {
+            let (offset, length, width, height) = pick_ico_entry(bytes, 16).unwrap();
+            assert!(width >= 16 && height >= 16);
+            assert!(offset + length <= bytes.len());
+            assert!(length > 0);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_icon_data() {
+        assert!(pick_ico_entry(&[], 16).is_none());
+        assert!(pick_ico_entry(&[0, 0, 2, 0, 1, 0], 16).is_none());
+        // 条目声明的数据范围超出文件长度时跳过。
+        let mut truncated = vec![0u8; 6 + 16];
+        truncated[2] = 1;
+        truncated[4] = 1;
+        truncated[6] = 16;
+        truncated[7] = 16;
+        truncated[14] = 0xff;
+        truncated[15] = 0xff;
+        assert!(pick_ico_entry(&truncated, 16).is_none());
+    }
+}

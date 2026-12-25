@@ -86,6 +86,14 @@ fn main() {
     };
     let shutdown = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(Mutex::new(Handler::new(rime, Arc::clone(&shutdown))));
+    // 托盘线程独立于管道循环：图标跟随当前会话的样式与状态刷新。
+    if let Some(tray) = hrime_server::tray::TrayNotifier::start() {
+        let mut guard = match handler.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.set_tray(tray);
+    }
 
     while !shutdown.load(Ordering::SeqCst) {
         let Some(connection) = hrime_ipc::server::accept() else {

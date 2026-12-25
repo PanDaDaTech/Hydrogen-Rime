@@ -11,6 +11,8 @@
 //! `_ShowMessage`、`_LoadSchemaSpecificSettings` 的 schema 覆盖、托盘图标刷新。
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hrime_ipc::archive;
 use hrime_ipc::model::{CandidateInfo, PreeditType, Text, UIStyle};
@@ -79,6 +81,8 @@ pub struct Handler {
     /// 小写 exe 名 → 方案 id，来自 `app_schemas/<exe>`。
     app_schemas: HashMap<String, String>,
     last_schema_id: String,
+    /// 收到 `SHUTDOWN_SERVER` 置位，主循环据此退出。
+    shutdown: Arc<AtomicBool>,
 }
 
 fn base_ipc_id() -> u32 {
@@ -105,7 +109,7 @@ fn deployer_running() -> bool {
 }
 
 impl Handler {
-    pub fn new(rime: &'static Rime) -> Self {
+    pub fn new(rime: &'static Rime, shutdown: Arc<AtomicBool>) -> Self {
         let mut handler = Handler {
             rime,
             sessions: HashMap::new(),
@@ -118,6 +122,7 @@ impl Handler {
             app_options: HashMap::new(),
             app_schemas: HashMap::new(),
             last_schema_id: String::new(),
+            shutdown,
         };
         handler.initialize();
         handler
@@ -182,7 +187,10 @@ impl Handler {
                 let body = self.respond(ipc_id).unwrap_or_default();
                 (if handled { 1 } else { 0 }, body)
             }
-            HRIME_IPC_SHUTDOWN_SERVER => (0, String::new()),
+            HRIME_IPC_SHUTDOWN_SERVER => {
+                self.shutdown_server();
+                (0, String::new())
+            }
             HRIME_IPC_FOCUS_IN => {
                 self.focus_in(ipc_id);
                 (0, String::new())
@@ -226,9 +234,44 @@ impl Handler {
                 let body = self.respond(ipc_id).unwrap_or_default();
                 (if result { 1 } else { 0 }, body)
             }
-            HRIME_IPC_TRAY_COMMAND => (0, String::new()),
+            HRIME_IPC_TRAY_COMMAND => {
+                match request.w_param {
+                    hrime_ipc::TRAY_MENU_ENABLE_ASCII => {
+                        self.set_option(request.l_param, "ascii_mode", true)
+                    }
+                    hrime_ipc::TRAY_MENU_DISABLE_ASCII => {
+                        self.set_option(request.l_param, "ascii_mode", false)
+                    }
+                    _ => {}
+                }
+                (0, String::new())
+            }
             _ => (0, String::new()),
         }
+    }
+
+    /// 退出服务：销毁会话、结束 librime、置退出标志。主循环此时可能正阻塞在
+    /// `ConnectNamedPipe` 上，顺手连一条管道把它叫醒，主线程看到标志就收尾。
+    fn shutdown_server(&mut self) {
+        let sessions: Vec<usize> = self.sessions.values().map(|s| s.rime_session).collect();
+        for rime_session in sessions {
+            self.rime.destroy_session(rime_session);
+        }
+        self.sessions.clear();
+        self.active = 0;
+        self.rime.finalize();
+        self.disabled = true;
+        self.shutdown.store(true, Ordering::SeqCst);
+        // 主线程可能还没走到 `ConnectNamedPipe`（比如刚处理完上一条连接），
+        // 所以让一条小线程反复尝试连上来，直到把 accept 叫醒为止。
+        std::thread::spawn(|| {
+            for _ in 0..100 {
+                if hrime_ipc::Client::connect().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
     }
 
     fn find_session(&self, ipc_id: u32) -> bool {
@@ -291,10 +334,14 @@ impl Handler {
         let Some(rime_session) = self.session_rime(ipc_id) else {
             return;
         };
+        let mut app_inline: Option<bool> = None;
         if !app_name.is_empty() {
             self.rime.set_property(rime_session, "client_app", &app_name);
             if let Some(options) = self.app_options.get(&app_name).cloned() {
                 for (option, value) in options {
+                    if option == "inline_preedit" {
+                        app_inline = Some(value);
+                    }
                     self.rime.set_option(rime_session, &option, value);
                 }
             }
@@ -309,11 +356,23 @@ impl Handler {
                 }
             }
         }
-        let inline_preedit = self
-            .sessions
-            .get(&ipc_id)
-            .map(|session| session.style.inline_preedit)
-            .unwrap_or(false);
+        // 内联预编辑：按程序选项 > 当前 schema 的 style/inline_preedit > 基础样式。
+        let schema_id = self
+            .rime
+            .get_status(rime_session)
+            .map(|status| status.schema_id)
+            .unwrap_or_default();
+        let schema_inline = if schema_id.is_empty() {
+            None
+        } else {
+            self.rime
+                .schema_get_bool(&schema_id, "style/inline_preedit")
+        };
+        let inline_preedit =
+            resolve_inline_preedit(self.base_style.inline_preedit, app_inline, schema_inline);
+        if let Some(session) = self.sessions.get_mut(&ipc_id) {
+            session.style.inline_preedit = inline_preedit;
+        }
         self.rime
             .set_option(rime_session, "inline_preedit", inline_preedit);
         self.rime
@@ -686,5 +745,32 @@ fn append_preedit_all(
             utf16_len_prefix(&ctx.preedit, ctx.sel_end),
             utf16_len_prefix(&ctx.preedit, ctx.cursor_pos)
         ));
+    }
+}
+
+/// 内联预编辑取值的优先级，对应 C++ `_LoadAppInlinePreeditSet`：按程序选项
+/// 显式给了就用它（哪怕是 `false`），否则看当前 schema 的
+/// `style/inline_preedit`，都没有才回到基础样式。
+fn resolve_inline_preedit(
+    base: bool,
+    app_option: Option<bool>,
+    schema_option: Option<bool>,
+) -> bool {
+    app_option.or(schema_option).unwrap_or(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_inline_preedit;
+
+    #[test]
+    fn inline_preedit_precedence_matches_cpp() {
+        assert!(!resolve_inline_preedit(false, None, None));
+        assert!(resolve_inline_preedit(true, None, None));
+        assert!(resolve_inline_preedit(false, None, Some(true)));
+        assert!(!resolve_inline_preedit(true, None, Some(false)));
+        // 按程序选项优先于 schema，哪怕是否定的。
+        assert!(!resolve_inline_preedit(false, Some(false), Some(true)));
+        assert!(resolve_inline_preedit(false, Some(true), Some(false)));
     }
 }

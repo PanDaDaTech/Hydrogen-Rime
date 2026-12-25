@@ -283,6 +283,27 @@ impl Rime {
         }
     }
 
+    /// 从当前部署的 schema 配置（`schema_open`，已合并该方案的 custom patch）
+    /// 里读一个布尔项；schema 不存在或键缺失返回 `None`。
+    pub fn schema_get_bool(&self, schema_id: &str, key: &str) -> Option<bool> {
+        let api = self.api();
+        let open = api.schema_open?;
+        let close = api.config_close?;
+        let get = api.config_get_bool?;
+        let id = cstring(schema_id).ok()?;
+        let key = cstring(key).ok()?;
+        let mut config = ffi::RimeConfig {
+            ptr: std::ptr::null_mut(),
+        };
+        if unsafe { open(id.as_ptr(), &mut config) } == 0 {
+            return None;
+        }
+        let mut value: ffi::Bool = 0;
+        let ok = unsafe { get(&mut config, key.as_ptr(), &mut value) };
+        unsafe { close(&mut config) };
+        if ok != 0 { Some(value != 0) } else { None }
+    }
+
     /// 取会话状态（方案、开关、是否在组合输入中）。librime 侧的内存在这里释放。
     pub fn get_status(&self, session: ffi::RimeSessionId) -> Option<StatusSnapshot> {
         let api = self.api();

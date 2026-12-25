@@ -77,15 +77,20 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - 新的 `hrime-server.exe`：`Rime::get` 加载 `rime.dll`，`initialize_engine` 完成
   `initialize` + 必要时维护部署，然后循环 `accept` 命名管道连接（每条连接一个
   线程，请求用互斥锁串行处理）。
+- 命令行与生命周期对齐 C++ `HRimeServer.cpp`：`/userdir`、`/hrimedir` 开目录，
+  `/ascii` / `/nascii` 经 `TRAY_COMMAND` 切当前会话英文状态，`/q` / `/quit`
+  让运行中的服务退出；无参数启动时先让旧服务退出（最多重试 10 次）再接管。
+  `SHUTDOWN_SERVER` 会销毁会话、结束 librime 并叫醒 `accept` 循环。
 - `handler.rs` 迁自 `RimeWithHRimeHandler` 的会话与按键主路径：
   `AddSession`（解析 `session.client_app`、套 `app_options` 与 `app_schemas`、
+  内联预编辑按「按程序选项 > schema 的 `style/inline_preedit` > 基础样式」决定、
   设 `inline_preedit`/`soft_cursor`）、`ProcessKeyEvent`（含 vim_mode）、
   `_Respond`（commit / status / ctx / config / style 五段）、`_GetCandidateInfo`、
-  选择/高亮/翻页/提交/清空/焦点/维护模式。
+  选择/高亮/翻页/提交/清空/焦点/维护模式、托盘命令 `TRAY_MENU_ENABLE/DISABLE_ASCII`。
 - 响应里的 `ctx.cand=` 与 `style=` 由 `hrime-ipc::archive` 按 Boost 1.84
   （archive version 20）的文本归档格式写出，`ctx.preedit.cursor` 的下标按
-  UTF-16 码元计；尚未迁移：Windows 服务模式（`HRimeService`）、托盘图标、
-  `/q` 退出与单实例、schema 级样式覆盖、部署进度提示。
+  UTF-16 码元计；尚未迁移：托盘图标与菜单窗口、Windows 服务模式
+  （`HRimeService`）、schema 级完整样式与配色覆盖、部署进度提示。
 
 ## 候选窗（hrime-ui，迁移中）
 

@@ -1,12 +1,82 @@
 //! 轻韵 HRime 算法服务入口：加载 librime、初始化处理器，然后循环接受命名管道
 //! 连接。每条连接一个线程，处理请求时用互斥锁串行访问处理器（与 C++
 //! `HRimeServerImpl` 的 `g_api_mutex` 一致）。
+//!
+//! 命令行与 C++ `HRimeServer.cpp` 对齐：`/userdir` 打开用户目录，`/hrimedir`
+//! 打开程序目录，`/ascii` / `/nascii` 切英文状态，`/q` / `/quit` 退出正在运行
+//! 的服务；无参数启动时若已有服务在跑，先让它退出再接管。
 
+#![windows_subsystem = "windows"]
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use hrime_core::paths;
 use hrime_server::handler::Handler;
 
+fn open_folder(path: &Path) {
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
 fn main() {
+    let raw = std::env::args().nth(1).unwrap_or_default();
+    let command = raw.trim().trim_matches('"').to_ascii_lowercase();
+
+    match command.as_str() {
+        "/userdir" => {
+            let dir = paths::user_data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            open_folder(&dir);
+            return;
+        }
+        "/hrimedir" => {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    open_folder(dir);
+                }
+            }
+            return;
+        }
+        "/ascii" | "/nascii" => {
+            if let Some(client) = hrime_ipc::Client::connect() {
+                let menu = if command == "/ascii" {
+                    hrime_ipc::TRAY_MENU_ENABLE_ASCII
+                } else {
+                    hrime_ipc::TRAY_MENU_DISABLE_ASCII
+                };
+                client.tray_command(menu, 0);
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    let quit = command == "/q" || command == "/quit";
+    if let Some(client) = hrime_ipc::Client::connect() {
+        client.shutdown_server();
+        if quit {
+            return;
+        }
+        // 等旧服务让出管道：最多重试 10 次，每次 50ms。
+        let mut retry = 0;
+        while let Some(other) = hrime_ipc::Client::connect() {
+            other.shutdown_server();
+            retry += 1;
+            if retry >= 10 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    } else if quit {
+        return;
+    }
+
+    let user_dir = paths::user_data_dir();
+    let _ = std::fs::create_dir_all(&user_dir);
+
     let rime = match hrime_rime::Rime::get() {
         Ok(rime) => rime,
         Err(err) => {
@@ -14,13 +84,17 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let handler = Arc::new(Mutex::new(Handler::new(rime)));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let handler = Arc::new(Mutex::new(Handler::new(rime, Arc::clone(&shutdown))));
 
-    loop {
+    while !shutdown.load(Ordering::SeqCst) {
         let Some(connection) = hrime_ipc::server::accept() else {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        if shutdown.load(Ordering::SeqCst) {
+            break;
+        }
         let handler = Arc::clone(&handler);
         std::thread::spawn(move || {
             while let Some(request) = connection.read_request() {

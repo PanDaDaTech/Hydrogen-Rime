@@ -50,6 +50,13 @@ pub const HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE: u32 = 0x8000 + 14;
 pub const HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE: u32 = 0x8000 + 15;
 pub const HRIME_IPC_CHANGE_PAGE: u32 = 0x8000 + 16;
 
+/// 托盘菜单命令 ID，与 C++ `HRimeServer/resource.h` 一致（客户端 `/ascii`
+/// 等命令行通过 `HRIME_IPC_TRAY_COMMAND` 的 wParam 传这些值）。
+pub const TRAY_MENU_QUIT: u32 = 40001;
+pub const TRAY_MENU_DEPLOY: u32 = 40002;
+pub const TRAY_MENU_ENABLE_ASCII: u32 = 40013;
+pub const TRAY_MENU_DISABLE_ASCII: u32 = 40014;
+
 /// 与 C++ `HRimeDeployerMutex` 同名：部署与词典操作不能并行。
 const DEPLOYER_MUTEX: &str = "HRimeDeployerMutex";
 const PIPE_NAME: &str = "HRimeNamedPipe";
@@ -191,6 +198,13 @@ impl Client {
     pub fn shutdown_server(&self) -> bool {
         self.transact(HRIME_IPC_SHUTDOWN_SERVER, 0, 0).is_some()
     }
+
+    /// 托盘命令：`w_param` 是菜单 ID（`TRAY_MENU_*`），`l_param` 是会话 id
+    /// （命令行 `/ascii` 没有会话，传 0，服务端按「当前活动会话」处理）。
+    pub fn tray_command(&self, menu_id: u32, session_id: u32) -> bool {
+        self.transact(HRIME_IPC_TRAY_COMMAND, menu_id, session_id)
+            .is_some()
+    }
 }
 
 impl Drop for Client {
@@ -286,6 +300,14 @@ mod tests {
         assert_eq!(HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE, 0x800e);
         assert_eq!(HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE, 0x800f);
         assert_eq!(HRIME_IPC_CHANGE_PAGE, 0x8010);
+    }
+
+    #[test]
+    fn tray_menu_ids_match_resource_header() {
+        assert_eq!(TRAY_MENU_QUIT, 40001);
+        assert_eq!(TRAY_MENU_DEPLOY, 40002);
+        assert_eq!(TRAY_MENU_ENABLE_ASCII, 40013);
+        assert_eq!(TRAY_MENU_DISABLE_ASCII, 40014);
     }
 
     #[test]

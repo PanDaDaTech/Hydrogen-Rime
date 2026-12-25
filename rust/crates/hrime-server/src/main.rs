@@ -84,10 +84,17 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // 部署进度提示走 Windows 系统通知（托盘气泡），与 C++ 把它显示在候选窗里不同。
+    rime.set_notification_handler(
+        Some(hrime_server::notify::on_rime_notify),
+        std::ptr::null_mut(),
+    );
+
     let shutdown = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(Mutex::new(Handler::new(rime, Arc::clone(&shutdown))));
     // 托盘线程独立于管道循环：图标跟随当前会话的样式与状态刷新。
     if let Some(tray) = hrime_server::tray::TrayNotifier::start() {
+        hrime_server::notify::install(&tray);
         let mut guard = match handler.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),

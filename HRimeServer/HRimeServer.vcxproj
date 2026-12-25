@@ -492,7 +492,6 @@
     <ClCompile Include="SystemTraySDK.cpp" />
     <ClCompile Include="HRimeServer.cpp" />
     <ClCompile Include="HRimeServerApp.cpp" />
-    <ClCompile Include="HRimeService.cpp" />
     <ClCompile Include="HRimeTrayIcon.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -500,7 +499,6 @@
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="SystemTraySDK.h" />
     <ClInclude Include="HRimeServerApp.h" />
-    <ClInclude Include="HRimeService.h" />
     <ClInclude Include="HRimeTrayIcon.h" />
   </ItemGroup>
   <ItemGroup>

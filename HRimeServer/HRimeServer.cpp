@@ -4,7 +4,6 @@
 
 #include "stdafx.h"
 #include "resource.h"
-#include "HRimeService.h"
 #include <HRimeIPC.h>
 #include <HRimeUI.h>
 #include <RimeWithHRime.h>

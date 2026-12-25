@@ -9,7 +9,9 @@
 //! - `load_schema_style` ↔ `_LoadSchemaSpecificSettings` + `_LoadAppInlinePreeditSet`
 //! - `push_tray` ↔ `_RefreshTrayIcon` 触发的 `HRimeTrayIcon::RequestRefresh`
 //!
-//! 还没迁移的部分（需要候选窗窗口）：`_UpdateUI`、`_ShowMessage`。
+//! 部署进度通知（C++ `_ShowMessage` 的 `deploy` 分支）改由 `notify.rs` 走
+//! Windows 系统通知；还没迁移的部分（需要候选窗窗口）：`_UpdateUI`、
+//! `_ShowMessage` 的 schema / option 候选窗内提示。
 
 use std::collections::HashMap;
 use std::sync::Arc;

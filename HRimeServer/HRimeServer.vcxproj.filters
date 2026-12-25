@@ -21,9 +21,6 @@
     <ClCompile Include="HRimeServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="HRimeService.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="HRimeServerApp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -36,9 +33,6 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="stdafx.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="HRimeService.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="HRimeServerApp.h">

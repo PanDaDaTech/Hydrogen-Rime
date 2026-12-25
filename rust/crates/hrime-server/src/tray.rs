@@ -17,22 +17,34 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    Shell_NotifyIconW,
+    NOTIFYICONDATAW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    KillTimer, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu,
-    TranslateMessage, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, SM_CXSMICON,
+    SetTimer, TranslateMessage, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, SM_CXSMICON,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_POPUP,
+    WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_POPUP,
 };
 
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_NOTIFY: u32 = WM_APP + 100;
 const WM_TRAY_REFRESH: u32 = WM_APP + 101;
+const WM_TRAY_MESSAGE: u32 = WM_APP + 102;
+
+/// 气泡提示期间临时挂上的图标兜底定时器：专注助手等把气泡静默掉时收不到
+/// 气泡回调，到点后靠它把临时图标撤掉。
+const TEMP_ICON_TIMER: usize = 1;
+const TEMP_ICON_TIMEOUT_MS: u32 = 6000;
+
+// 老式（未 NIM_SETVERSION）气泡通知回调：lParam 直接是这几个值。
+const NIN_BALLOONHIDE: isize = 0x403;
+const NIN_BALLOONTIMEOUT: isize = 0x404;
+const NIN_BALLOONUSERCLICK: isize = 0x405;
 
 const ICO_ZH: &[u8] = include_bytes!("../../../../resource/zh.ico");
 const ICO_EN: &[u8] = include_bytes!("../../../../resource/en.ico");
@@ -66,6 +78,10 @@ struct Applied {
     ascii_icon: String,
     /// `HICON` 存成整数，让共享状态保持 `Send + Sync`。
     icon: isize,
+    /// 当前图标是为弹气泡临时挂的（托盘本来应该隐藏），气泡结束后要撤掉。
+    temp_icon: bool,
+    /// 最近一次应用的状态，临时图标撤掉后据此恢复常驻图标。
+    state: Option<TrayState>,
 }
 
 struct TrayShared {
@@ -73,6 +89,8 @@ struct TrayShared {
     hwnd: AtomicIsize,
     /// 待应用的最新状态，多次刷新只取最后一次。
     pending: Mutex<Option<TrayState>>,
+    /// 待弹出的系统通知文本。
+    message: Mutex<Option<String>>,
     applied: Mutex<Applied>,
 }
 
@@ -81,6 +99,7 @@ impl TrayShared {
         TrayShared {
             hwnd: AtomicIsize::new(0),
             pending: Mutex::new(None),
+            message: Mutex::new(None),
             applied: Mutex::new(Applied {
                 shown: false,
                 mode: Mode::Initial,
@@ -88,6 +107,8 @@ impl TrayShared {
                 zhung_icon: String::new(),
                 ascii_icon: String::new(),
                 icon: 0,
+                temp_icon: false,
+                state: None,
             }),
         }
     }
@@ -137,6 +158,19 @@ impl TrayNotifier {
             unsafe {
                 PostMessageW(hwnd as HWND, WM_TRAY_REFRESH, 0, 0);
             }
+        }
+    }
+
+    /// 弹一条 Windows 通知（托盘气泡）。任何线程都可以调用；部署进度提示
+    /// 走这里。没有托盘窗口时忽略。
+    pub fn notify_message(&self, text: &str) {
+        let hwnd = self.shared.hwnd.load(Ordering::SeqCst);
+        if hwnd == 0 {
+            return;
+        }
+        *lock(&self.shared.message) = Some(text.to_string());
+        unsafe {
+            PostMessageW(hwnd as HWND, WM_TRAY_MESSAGE, 0, 0);
         }
     }
 }
@@ -309,17 +343,104 @@ fn remove_icon(shared: &TrayShared, hwnd: HWND) {
     }
 }
 
+/// 在已有托盘图标上弹一条气泡通知（`NIF_INFO`）。
+fn shell_info(hwnd: HWND, icon: HICON, text: &str) -> bool {
+    unsafe {
+        let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = hwnd;
+        data.uID = TRAY_ICON_ID;
+        data.uFlags = NIF_INFO;
+        data.hIcon = icon;
+        data.dwInfoFlags = NIIF_INFO;
+        let body = wide(text);
+        let body_len = body.len().min(data.szInfo.len());
+        data.szInfo[..body_len].copy_from_slice(&body[..body_len]);
+        let title = wide(ime_name());
+        let title_len = title.len().min(data.szInfoTitle.len());
+        data.szInfoTitle[..title_len].copy_from_slice(&title[..title_len]);
+        Shell_NotifyIconW(NIM_MODIFY, &data) != 0
+    }
+}
+
+/// 弹系统通知。图标没显示（`display_tray_icon` 关闭且未在部署）时临时挂一个
+/// 默认图标把气泡带出来，气泡结束或兜底定时器到点后撤掉。
+fn show_balloon(shared: &TrayShared, hwnd: HWND, text: &str) {
+    let mut applied = lock(&shared.applied);
+    let icon = if applied.shown && applied.icon != 0 {
+        applied.icon as HICON
+    } else {
+        let dark = crate::style::is_user_dark_mode();
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let bytes = if dark { ICO_ZH_DARK } else { ICO_ZH };
+        let Some(icon) = icon_from_ico(bytes, size) else {
+            return;
+        };
+        if applied.icon != 0 {
+            unsafe {
+                DestroyIcon(applied.icon as HICON);
+            }
+        }
+        applied.icon = icon as isize;
+        applied.temp_icon = true;
+        applied.mode = Mode::Initial;
+        applied.zhung_icon.clear();
+        applied.ascii_icon.clear();
+        if shell_notify(hwnd, icon, ime_name(), NIM_ADD) {
+            applied.shown = true;
+        } else {
+            return;
+        }
+        unsafe {
+            SetTimer(hwnd, TEMP_ICON_TIMER, TEMP_ICON_TIMEOUT_MS, None);
+        }
+        icon
+    };
+    shell_info(hwnd, icon, text);
+}
+
+/// 气泡结束（超时/点击/兜底定时器）：撤掉临时图标，按最近状态恢复常驻图标。
+fn clear_temp_icon(shared: &TrayShared, hwnd: HWND) {
+    let state = {
+        let mut applied = lock(&shared.applied);
+        if !applied.temp_icon {
+            return;
+        }
+        unsafe {
+            KillTimer(hwnd, TEMP_ICON_TIMER);
+        }
+        applied.temp_icon = false;
+        if applied.shown {
+            shell_notify(hwnd, applied.icon as HICON, "", NIM_DELETE);
+            applied.shown = false;
+        }
+        applied.mode = Mode::Initial;
+        applied.state.clone()
+    };
+    if let Some(state) = state {
+        if state.display || state.disabled {
+            apply_state(shared, hwnd, state);
+        }
+    }
+}
+
 /// 对应 C++ `HRimeTrayIcon::Refresh`：按状态决定隐藏 / 显示哪种模式的图标。
 fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
     let dark = crate::style::is_user_dark_mode();
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
     let mut applied = lock(&shared.applied);
+    applied.state = Some(state.clone());
     if dark != applied.dark {
         applied.dark = dark;
         applied.mode = Mode::Initial;
     }
     if !state.display && !state.disabled {
-        if applied.mode != Mode::Initial {
+        // 气泡临时图标由气泡收尾逻辑撤，这里只记下「本该隐藏」。
+        if applied.temp_icon {
+            applied.mode = Mode::Initial;
+            return;
+        }
+        if applied.mode != Mode::Initial || applied.shown {
             if applied.shown {
                 shell_notify(hwnd, applied.icon as HICON, "", NIM_DELETE);
                 applied.shown = false;
@@ -354,6 +475,12 @@ fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
     applied.mode = mode;
     applied.zhung_icon = state.zhung_icon;
     applied.ascii_icon = state.ascii_icon;
+    if applied.temp_icon {
+        applied.temp_icon = false;
+        unsafe {
+            KillTimer(hwnd, TEMP_ICON_TIMER);
+        }
+    }
     let message = if applied.shown { NIM_MODIFY } else { NIM_ADD };
     if shell_notify(hwnd, icon, ime_name(), message) {
         applied.shown = true;
@@ -448,6 +575,13 @@ unsafe extern "system" fn wnd_proc(
     let shared = lock(&SHARED).clone();
     if let Some(shared) = shared {
         if message == WM_TRAY_NOTIFY {
+            if l_param == NIN_BALLOONTIMEOUT
+                || l_param == NIN_BALLOONUSERCLICK
+                || l_param == NIN_BALLOONHIDE
+            {
+                clear_temp_icon(&shared, hwnd);
+                return 0;
+            }
             let event = (l_param & 0xffff) as u32;
             if event == WM_RBUTTONUP {
                 show_menu(hwnd);
@@ -461,6 +595,17 @@ unsafe extern "system" fn wnd_proc(
             if let Some(state) = pending {
                 apply_state(&shared, hwnd, state);
             }
+            return 0;
+        }
+        if message == WM_TRAY_MESSAGE {
+            let text = lock(&shared.message).take();
+            if let Some(text) = text {
+                show_balloon(&shared, hwnd, &text);
+            }
+            return 0;
+        }
+        if message == WM_TIMER && w_param == TEMP_ICON_TIMER {
+            clear_temp_icon(&shared, hwnd);
             return 0;
         }
         if message == taskbar_created_message() {

@@ -13,7 +13,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-rime` | `HRimeDeployer/Configurator.cpp`、`RimeWithHRime/RimeWithHRime.cpp` 里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
 | `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口 |
 | `hrime-ui` | `HRimeUI`（候选窗） | 已在迁移：候选窗视图模型 + CPUI 绘制的演示窗口；未迁移：TSF 进程内桥接、D2D 级排版与交互 |
-| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作，部署与词典操作直接调 librime |
+| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作，部署与词典操作直接调 librime；支持 `/deploy`、`/sync`、`/dict`、`/install`、`/?` 命令行，启动前执行首次部署引导（旧配置迁移、按安装器选择写 default/方案 patch、补齐 Win11 主题） |
 
 ## 外观页目前接了什么
 
@@ -103,6 +103,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   Windows 系统通知（托盘气泡，`NIF_INFO`，Win10/11 进通知中心）：注册
   `set_notification_handler` 监听 librime 的 `deploy` 通知，`start` /
   `success` / `failure` 映射为「正在部署 Rime / 数据同步完成 / 有错误…」；
+  失败那条点击通知直接打开 `%TEMP%\rime.hrime` 日志目录；
   托盘图标按配置隐藏时临时挂默认图标弹气泡，气泡结束或兜底定时器到点后撤掉。
   尚未迁移：候选窗窗口（`_UpdateUI`、`_ShowMessage` 的 schema / option 窗内提示）。
 - C++ 侧原本未被入口调用的 `HRimeService`（Windows 服务模式）属于死代码，已删除。

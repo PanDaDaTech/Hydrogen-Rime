@@ -5,6 +5,7 @@
 //! librime 的部署通知来自 `rime_api->notify` 的 `deploy` 类型（值
 //! `start` / `success` / `failure`），回调可能跑在部署线程上，所以这里只做
 //! 文案映射再转发给托盘线程弹气泡，不碰处理器状态，避免与管道线程死锁。
+//! 失败那条通知自带动作：点一下直接打开 `%TEMP%\rime.hrime` 日志目录。
 
 use core::ffi::{c_char, c_void};
 use std::ffi::CStr;
@@ -13,7 +14,7 @@ use std::sync::OnceLock;
 use hrime_rime::ffi::RimeSessionId;
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
-use crate::tray::TrayNotifier;
+use crate::tray::{NotifyAction, TrayNotifier};
 
 static TRAY: OnceLock<TrayNotifier> = OnceLock::new();
 
@@ -27,24 +28,34 @@ fn chinese_ui() -> bool {
     (language & 0x3ff) == 0x04
 }
 
-/// 与 C++ `_ShowMessage` 的 `deploy` 分支文案一致。
-fn deploy_text(value: &str) -> Option<&'static str> {
+/// 文案沿用 C++ `_ShowMessage` 的 `deploy` 分支；失败一条改成提示点击打开
+/// 日志目录（点击动作见 [`NotifyAction::OpenLogDir`]）。
+fn deploy_text(value: &str) -> Option<(&'static str, NotifyAction)> {
     match value {
-        "start" => Some(if chinese_ui() {
-            "正在部署 Rime"
-        } else {
-            "Deploying RIME"
-        }),
-        "success" => Some(if chinese_ui() {
-            "数据同步完成"
-        } else {
-            "Deployed"
-        }),
-        "failure" => Some(if chinese_ui() {
-            "有错误，请查看日志 %TEMP%\\rime.hrime\\rime.hrime.*.INFO"
-        } else {
-            "There is an error, please check the logs %TEMP%\\rime.hrime\\rime.hrime.*.INFO"
-        }),
+        "start" => Some((
+            if chinese_ui() {
+                "正在部署 Rime"
+            } else {
+                "Deploying RIME"
+            },
+            NotifyAction::None,
+        )),
+        "success" => Some((
+            if chinese_ui() {
+                "数据同步完成"
+            } else {
+                "Deployed"
+            },
+            NotifyAction::None,
+        )),
+        "failure" => Some((
+            if chinese_ui() {
+                "有错误，点击打开日志目录 %TEMP%\\rime.hrime"
+            } else {
+                "There is an error, click to open logs %TEMP%\\rime.hrime"
+            },
+            NotifyAction::OpenLogDir,
+        )),
         _ => None,
     }
 }
@@ -66,24 +77,26 @@ pub unsafe extern "C" fn on_rime_notify(
         return;
     }
     let value = unsafe { CStr::from_ptr(message_value) }.to_string_lossy();
-    let Some(text) = deploy_text(&value) else {
+    let Some((text, action)) = deploy_text(&value) else {
         return;
     };
     if let Some(tray) = TRAY.get() {
-        tray.notify_message(text);
+        tray.notify_message(text, action);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::deploy_text;
+    use crate::tray::NotifyAction;
 
     #[test]
     fn maps_deploy_values_to_messages() {
-        assert!(deploy_text("start").is_some());
-        assert!(deploy_text("success").is_some());
-        let failure = deploy_text("failure").unwrap();
+        assert_eq!(deploy_text("start").unwrap().1, NotifyAction::None);
+        assert_eq!(deploy_text("success").unwrap().1, NotifyAction::None);
+        let (failure, action) = deploy_text("failure").unwrap();
         assert!(failure.contains("rime.hrime"));
+        assert_eq!(action, NotifyAction::OpenLogDir);
         assert!(deploy_text("unknown").is_none());
     }
 }

@@ -3,6 +3,7 @@
 //! 迁移统一用「hrime」命名，和 C++ 侧的 `HRime*` 对应。
 
 pub mod backup;
+pub mod bootstrap;
 pub mod color;
 pub mod config;
 pub mod custom_yaml;

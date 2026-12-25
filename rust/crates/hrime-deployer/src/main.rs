@@ -1607,11 +1607,103 @@ impl App for Deployer {
     }
 }
 
+/// 命令行帮助（`/?`、`/help`），文案对应 C++ `HRimeDeployer.cpp`。
+fn show_help() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONINFORMATION, MB_OK, MessageBoxW,
+        };
+        let wide = |text: &str| -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        let message = wide(
+            "用法：HRimeDeployer.exe [选项]\n             /? 或 /help\t- 显示本帮助\n             /deploy\t\t- 重新部署（更新工作区）\n             /dict\t\t- 管理用户词典\n             /sync\t\t- 同步用户数据\n             /install\t\t- 安装后首次部署",
+        );
+        let caption = wide("HRime 部署工具");
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                caption.as_ptr(),
+                MB_ICONINFORMATION | MB_OK,
+            );
+        }
+    }
+}
+
+fn show_message(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONINFORMATION, MB_OK, MessageBoxW,
+        };
+        let wide = |value: &str| -> Vec<u16> {
+            value.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        let message = wide(text);
+        let caption = wide(title);
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                caption.as_ptr(),
+                MB_ICONINFORMATION | MB_OK,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, text);
+    }
+}
+
 fn main() -> Result<(), cpui::Error> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().map(|arg| arg.to_ascii_lowercase());
+
+    // 安装器 / 托盘 / 快捷方式都按 C++ 版本的命令行约定调用；帮助与版本信息
+    // 不需要加载 librime，先处理。
+    if args.len() == 1 && matches!(first.as_deref(), Some("/?") | Some("/help")) {
+        show_help();
+        return Ok(());
+    }
+
+    // 与 C++ `Configurator` 构造函数一致：迁移旧配置、按安装器选择落首次部署
+    // 配置、补齐自带 Win11 主题。
+    let user_dir = paths::user_data_dir();
+    let _ = std::fs::create_dir_all(&user_dir);
+    hrime_core::bootstrap::prepare_user_dir(&user_dir);
+
+    let mut page = Page::Appearance;
+    match first.as_deref() {
+        Some("/deploy") if args.len() == 1 => {
+            let code = match system::deploy() {
+                Ok(()) => 0,
+                Err(_) => 1,
+            };
+            std::process::exit(code);
+        }
+        Some("/sync") if args.len() == 1 => {
+            // 对应 C++ `SyncUserData`：同步完弹结果提示。
+            match system::sync_user_data() {
+                Ok(()) => show_message("HRime 同步", "用户数据同步完成。"),
+                Err(err) => show_message("HRime 同步", &format!("同步失败：{err}")),
+            }
+            return Ok(());
+        }
+        Some("/dict") if args.len() == 1 => {
+            page = Page::UserDict;
+        }
+        _ => {}
+    }
+
+    let mut app = Deployer::load();
+    app.page = page;
     cpui::run(
         Options::new("轻韵 HRime 设置")
             .size(960, 640)
             .min_size(780, 520),
-        Deployer::load(),
+        app,
     )
 }

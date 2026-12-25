@@ -1,0 +1,275 @@
+//! 首次部署前的用户目录准备，对应 C++ `Configurator` 构造函数里的四步：
+//! `MigrateLegacyUserConfig`、`CreateDefaultCustomSettings`、
+//! `CreateSchemaCustomSettings`、`EnsureHRimeCustomSettings`。
+//!
+//! 安装器把「输入模式 / 词语联想」写进 `HKCU\Software\Rime\HRime`，首次部署时
+//! 由这里落成 `default.custom.yaml` 与各方案的 `translator/enable_*` patch；
+//! 同时把旧版 `weasel.custom.yaml` 搬成 `hrime.custom.yaml`，并保证自带 Win11
+//! 配色不被第三方皮肤覆盖。
+
+use std::path::Path;
+
+use crate::custom_yaml;
+use crate::paths;
+
+/// 安装器选择的输入模式（`InputMode` 注册表值）：`py` / `wb` / 其它当混输。
+const INPUT_MODE_PY: &str = "py";
+const INPUT_MODE_WB: &str = "wb";
+const PINYIN_SCHEMA: &str = "rime_mint";
+const WUBI_SCHEMA: &str = "wubi86_jidian";
+
+fn looks_like_hrime_data(dir: &Path) -> bool {
+    if dir.join("hrime.custom.yaml").is_file() {
+        return true;
+    }
+    std::fs::read_to_string(dir.join("installation.yaml"))
+        .map(|text| text.contains("HRime"))
+        .unwrap_or(false)
+}
+
+fn has_user_data(dir: &Path) -> bool {
+    for name in [
+        "installation.yaml",
+        "default.custom.yaml",
+        "user.yaml",
+        "hrime.custom.yaml",
+        "weasel.custom.yaml",
+    ] {
+        if dir.join(name).exists() {
+            return true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|ext| ext.to_str()) == Some("userdb") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 与 C++ `MigrateLegacyUserConfig` 一致：
+/// 1) 旧共享目录 `%APPDATA%\Rime` → `%APPDATA%\HRime`（仅默认用户目录、
+///    旧目录确实是 HRime 的数据、新目录还没有用户数据时）；
+/// 2) `weasel.custom.yaml` → `hrime.custom.yaml`，顺手把
+///    `Weasel::UIStyleSettings` 节点名改成 `HRime::UIStyleSettings`。
+pub fn migrate_legacy_user_config(user_dir: &Path) {
+    let default_dir = paths::default_user_data_dir();
+    if let Some(default_dir) = default_dir.as_deref() {
+        if user_dir == default_dir {
+            if let Some(parent) = user_dir.parent() {
+                let legacy_dir = parent.join("Rime");
+                if legacy_dir != user_dir
+                    && legacy_dir.is_dir()
+                    && looks_like_hrime_data(&legacy_dir)
+                    && !has_user_data(user_dir)
+                {
+                    // 安装包刚铺进去的预编译缓存要占这个目录，先让开。
+                    let _ = std::fs::remove_dir_all(user_dir);
+                    if std::fs::rename(&legacy_dir, user_dir).is_err() {
+                        // 跨卷或被占用：退化成整目录复制，旧目录保留不删。
+                        let _ = copy_dir_recursive(&legacy_dir, user_dir, true);
+                    }
+                }
+            }
+        }
+    }
+
+    let legacy_file = user_dir.join("weasel.custom.yaml");
+    let current_file = user_dir.join("hrime.custom.yaml");
+    if current_file.exists() || !legacy_file.is_file() {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&legacy_file) else {
+        return;
+    };
+    let content = content.replace("Weasel::UIStyleSettings", "HRime::UIStyleSettings");
+    if std::fs::write(&current_file, content).is_ok() && current_file.is_file() {
+        let _ = std::fs::remove_file(&legacy_file);
+    }
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path, skip_existing: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if source.is_dir() {
+            copy_dir_recursive(&source, &target, skip_existing)?;
+        } else if !(skip_existing && target.exists()) {
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// 首次部署按安装器选的输入模式写 `default.custom.yaml`（已存在则不动）。
+pub fn create_default_custom_settings(user_dir: &Path, input_mode: &str) {
+    let path = user_dir.join("default.custom.yaml");
+    if path.is_file() {
+        return;
+    }
+    let text = match input_mode {
+        INPUT_MODE_PY => format!(
+            "# Rime default settings\n# encoding: utf-8\n\npatch:\n  schema_list:\n    - schema: {PINYIN_SCHEMA}\n"
+        ),
+        INPUT_MODE_WB => format!(
+            "# Rime default settings\n# encoding: utf-8\n\npatch:\n  schema_list:\n    - schema: {WUBI_SCHEMA}\n"
+        ),
+        _ => format!(
+            "# Rime default settings\n# encoding: utf-8\n\npatch:\n  schema_list:\n    - schema: {WUBI_SCHEMA}\n    - schema: {PINYIN_SCHEMA}\n"
+        ),
+    };
+    let _ = std::fs::write(&path, text);
+}
+
+/// 词语联想：按输入模式给对应方案写 `enable_word_completion` /
+/// `enable_completion`（内容没变就不落盘，避免 mtime 让 rime 重编 prism）。
+pub fn create_schema_custom_settings(user_dir: &Path, input_mode: &str, word_assoc: bool) {
+    let schemas: &[&str] = match input_mode {
+        INPUT_MODE_PY => &[PINYIN_SCHEMA],
+        INPUT_MODE_WB => &[WUBI_SCHEMA],
+        _ => &[PINYIN_SCHEMA, WUBI_SCHEMA],
+    };
+    let value = if word_assoc { "true" } else { "false" };
+    let content = format!(
+        "# generated by the installer: word association (completion)\npatch:\n  translator/enable_word_completion: {value}\n  translator/enable_completion: {value}\n"
+    );
+    for schema in schemas {
+        let path = user_dir.join(format!("{schema}.custom.yaml"));
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        if existing == content {
+            continue;
+        }
+        let _ = std::fs::write(&path, &content);
+    }
+}
+
+/// 修正写坏的 `hrime.custom.yaml`；没有自带 Win11 主题（可能被第三方皮肤
+/// 覆盖）时写回默认的浅色 / 深色配色 patch。
+pub fn ensure_hrime_custom_settings(user_dir: &Path) {
+    let path = user_dir.join("hrime.custom.yaml");
+    let mut content = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(fixed) = custom_yaml::normalize_custom_yaml(&content) {
+        content = fixed;
+        let _ = std::fs::write(&path, &content);
+    }
+    if content.contains("win11light") {
+        return;
+    }
+    let text = "# HRime style overrides\n# encoding: utf-8\n\npatch:\n  style/color_scheme: win11light\n  style/color_scheme_dark: win11dark\n";
+    let _ = std::fs::write(&path, text);
+}
+
+/// 读安装器写的注册表值（`HKCU\Software\Rime\HRime`）。
+#[cfg(windows)]
+pub fn installer_setting(name: &str) -> Option<String> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey("Software\\Rime\\HRime")
+        .ok()?
+        .get_value::<String, _>(name)
+        .ok()
+}
+
+#[cfg(not(windows))]
+pub fn installer_setting(_name: &str) -> Option<String> {
+    None
+}
+
+/// 部署程序启动时调一次：先做迁移，再按安装器选择落首次部署配置。
+pub fn prepare_user_dir(user_dir: &Path) {
+    migrate_legacy_user_config(user_dir);
+    let input_mode = installer_setting("InputMode").unwrap_or_else(|| "hs".to_string());
+    let word_assoc = installer_setting("WordAssoc").unwrap_or_else(|| "1".to_string()) != "0";
+    create_default_custom_settings(user_dir, &input_mode);
+    create_schema_custom_settings(user_dir, &input_mode, word_assoc);
+    ensure_hrime_custom_settings(user_dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("hrime-core-bootstrap-test").join(tag);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn default_custom_follows_input_mode_and_keeps_existing() {
+        let dir = temp_dir("default-custom");
+        create_default_custom_settings(&dir, "py");
+        let text = std::fs::read_to_string(dir.join("default.custom.yaml")).unwrap();
+        assert!(text.contains("schema: rime_mint"));
+        assert!(!text.contains("wubi86_jidian"));
+        // 已存在就不再覆盖。
+        std::fs::write(dir.join("default.custom.yaml"), "mine").unwrap();
+        create_default_custom_settings(&dir, "wb");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("default.custom.yaml")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
+    fn schema_custom_written_for_selected_schemas_only() {
+        let dir = temp_dir("schema-custom");
+        create_schema_custom_settings(&dir, "hs", false);
+        let pinyin = std::fs::read_to_string(dir.join("rime_mint.custom.yaml")).unwrap();
+        let wubi = std::fs::read_to_string(dir.join("wubi86_jidian.custom.yaml")).unwrap();
+        assert!(pinyin.contains("enable_word_completion: false"));
+        assert!(wubi.contains("enable_completion: false"));
+        create_schema_custom_settings(&dir, "py", true);
+        assert!(dir.join("rime_mint.custom.yaml").is_file());
+        assert!(std::fs::read_to_string(dir.join("rime_mint.custom.yaml"))
+            .unwrap()
+            .contains("enable_word_completion: true"));
+    }
+
+    #[test]
+    fn ensure_custom_writes_theme_when_missing_and_normalizes_broken_keys() {
+        let dir = temp_dir("ensure");
+        std::fs::write(
+            dir.join("hrime.custom.yaml"),
+            "patch:\r\nstyle/font_point: 16\r\n",
+        )
+        .unwrap();
+        ensure_hrime_custom_settings(&dir);
+        let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
+        assert!(text.contains("win11light"));
+        assert!(text.contains("win11dark"));
+
+        // 已有主题时保留原内容，只修正缩进。
+        std::fs::write(
+            dir.join("hrime.custom.yaml"),
+            "patch:\nstyle/color_scheme: win11light\n",
+        )
+        .unwrap();
+        ensure_hrime_custom_settings(&dir);
+        let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
+        assert!(text.contains("  style/color_scheme: win11light"));
+        assert!(text.contains("win11light"));
+    }
+
+    #[test]
+    fn legacy_weasel_custom_is_migrated_with_node_rename() {
+        let dir = temp_dir("legacy-file");
+        std::fs::write(
+            dir.join("weasel.custom.yaml"),
+            "patch:\n  Weasel::UIStyleSettings/font_point: 16\n",
+        )
+        .unwrap();
+        migrate_legacy_user_config(&dir);
+        let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
+        assert!(text.contains("HRime::UIStyleSettings/font_point: 16"));
+        assert!(!dir.join("weasel.custom.yaml").exists());
+    }
+}

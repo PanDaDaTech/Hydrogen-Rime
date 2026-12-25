@@ -52,6 +52,14 @@ const ICO_ZH_DARK: &[u8] = include_bytes!("../../../../resource/zh_dark.ico");
 const ICO_EN_DARK: &[u8] = include_bytes!("../../../../resource/en_dark.ico");
 const ICO_RELOAD: &[u8] = include_bytes!("../../../../resource/reload.ico");
 
+/// 点击气泡通知时要执行的动作。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NotifyAction {
+    None,
+    /// 打开日志目录（`%TEMP%\rime.hrime`）。
+    OpenLogDir,
+}
+
 /// 托盘刷新用的状态快照，对应 C++ `HRimeTrayIconState`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayState {
@@ -89,8 +97,10 @@ struct TrayShared {
     hwnd: AtomicIsize,
     /// 待应用的最新状态，多次刷新只取最后一次。
     pending: Mutex<Option<TrayState>>,
-    /// 待弹出的系统通知文本。
-    message: Mutex<Option<String>>,
+    /// 待弹出的系统通知（文本 + 点击动作）。
+    message: Mutex<Option<(String, NotifyAction)>>,
+    /// 当前这条气泡被点击时执行的动作。
+    click_action: Mutex<NotifyAction>,
     applied: Mutex<Applied>,
 }
 
@@ -100,6 +110,7 @@ impl TrayShared {
             hwnd: AtomicIsize::new(0),
             pending: Mutex::new(None),
             message: Mutex::new(None),
+            click_action: Mutex::new(NotifyAction::None),
             applied: Mutex::new(Applied {
                 shown: false,
                 mode: Mode::Initial,
@@ -162,13 +173,13 @@ impl TrayNotifier {
     }
 
     /// 弹一条 Windows 通知（托盘气泡）。任何线程都可以调用；部署进度提示
-    /// 走这里。没有托盘窗口时忽略。
-    pub fn notify_message(&self, text: &str) {
+    /// 走这里。`action` 是用户点击这条通知时要执行的动作。
+    pub fn notify_message(&self, text: &str, action: NotifyAction) {
         let hwnd = self.shared.hwnd.load(Ordering::SeqCst);
         if hwnd == 0 {
             return;
         }
-        *lock(&self.shared.message) = Some(text.to_string());
+        *lock(&self.shared.message) = Some((text.to_string(), action));
         unsafe {
             PostMessageW(hwnd as HWND, WM_TRAY_MESSAGE, 0, 0);
         }
@@ -487,6 +498,21 @@ fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
     }
 }
 
+/// 在资源管理器里打开日志目录，没有就建出来。
+fn open_log_dir() {
+    let dir = hrime_core::paths::log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+}
+
+/// 用户点了气泡：执行这条通知带的动作（目前只有「打开日志目录」）。
+fn run_balloon_click(shared: &TrayShared) {
+    let action = *lock(&shared.click_action);
+    if action == NotifyAction::OpenLogDir {
+        open_log_dir();
+    }
+}
+
 fn launch_deployer(args: Option<&str>) {
     let Some(dir) = std::env::current_exe()
         .ok()
@@ -575,10 +601,12 @@ unsafe extern "system" fn wnd_proc(
     let shared = lock(&SHARED).clone();
     if let Some(shared) = shared {
         if message == WM_TRAY_NOTIFY {
-            if l_param == NIN_BALLOONTIMEOUT
-                || l_param == NIN_BALLOONUSERCLICK
-                || l_param == NIN_BALLOONHIDE
-            {
+            if l_param == NIN_BALLOONUSERCLICK {
+                run_balloon_click(&shared);
+                clear_temp_icon(&shared, hwnd);
+                return 0;
+            }
+            if l_param == NIN_BALLOONTIMEOUT || l_param == NIN_BALLOONHIDE {
                 clear_temp_icon(&shared, hwnd);
                 return 0;
             }
@@ -598,8 +626,9 @@ unsafe extern "system" fn wnd_proc(
             return 0;
         }
         if message == WM_TRAY_MESSAGE {
-            let text = lock(&shared.message).take();
-            if let Some(text) = text {
+            let pending = lock(&shared.message).take();
+            if let Some((text, action)) = pending {
+                *lock(&shared.click_action) = action;
                 show_balloon(&shared, hwnd, &text);
             }
             return 0;

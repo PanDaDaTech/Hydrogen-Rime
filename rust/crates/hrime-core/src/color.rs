@@ -142,7 +142,7 @@ impl Default for SchemeColors {
 
 /// 按 `RimeWithHRime.cpp` 里的顺序读一个配色方案，缺的键走回退链。
 pub fn load_scheme_colors(cfg: &crate::config::StyleConfig, scheme: &str) -> SchemeColors {
-    load_scheme_colors_with(scheme, &|key| cfg.get_string(key))
+    load_scheme_colors_with(scheme, &|key| cfg.get_hex_text(key))
 }
 
 /// 同 [`load_scheme_colors`]，但取值来源由 `get` 提供（schema 配置里的

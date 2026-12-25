@@ -68,6 +68,19 @@ impl StyleConfig {
         }
     }
 
+    /// 读配色这类十六进制字段的文本。YAML 会把 `0xRRGGBB` 解析成整数，
+    /// 直接 `get_string` 只剩十进制文本，`ParseColorValue` 会当成十进制、
+    /// 丢掉 6 位写法隐含的不透明 alpha；这里把整数还原成 `0x...` 形式，
+    /// 与 librime 把标量按原文当字符串给的语义保持一致。
+    pub fn get_hex_text(&self, path: &str) -> Option<String> {
+        match self.get(path)? {
+            Yaml::Integer(value) => Some(format!("0x{:x}", value)),
+            Yaml::String(text) => Some(text.clone()),
+            Yaml::Boolean(value) => Some(value.to_string()),
+            _ => None,
+        }
+    }
+
     pub fn get_int(&self, path: &str) -> Option<i64> {
         match self.get(path)? {
             Yaml::Integer(value) => Some(*value),
@@ -277,6 +290,26 @@ preset_color_schemes:
         assert_eq!(cfg.color_mode(), ColorMode::Light);
         assert!(cfg.color_schemes().is_empty());
         assert_eq!(cfg.get_int("style/layout/corner_radius"), None);
+    }
+
+    #[test]
+    fn hex_text_restores_integer_colors() {
+        let cfg = load(
+            "hex",
+            "preset_color_schemes:\n  light:\n    back_color: 0xffffff\n    shadow_color: '0x20000000'\n",
+            None,
+        );
+        assert_eq!(
+            cfg.get_hex_text("preset_color_schemes/light/back_color")
+                .as_deref(),
+            Some("0xffffff")
+        );
+        assert_eq!(
+            cfg.get_hex_text("preset_color_schemes/light/shadow_color")
+                .as_deref(),
+            Some("0x20000000")
+        );
+        assert_eq!(cfg.get_hex_text("preset_color_schemes/light/missing"), None);
     }
 
     #[test]

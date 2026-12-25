@@ -672,7 +672,8 @@ preset_color_schemes:
         assert_eq!(style.layout_type, LayoutType::LAYOUT_HORIZONTAL);
         assert_eq!(style.round_corner_ex, 12);
         assert_eq!(style.back_color as u32, 0xffff_ffff);
-        assert_eq!(style.text_color as u32, 0xff33_2211);
+        // ABGR：0x112233 是 B=11 G=22 R=33，补上不透明 alpha。
+        assert_eq!(style.text_color as u32, 0xff11_2233);
     }
 
     #[test]

@@ -218,9 +218,11 @@ mod tests {
             labels: vec![Text::new("1")],
         };
         let text = candidate_info(&info);
+        // 第二个 Text（注释）是空串：wstring 写出长度 0 后还带一个分隔空格，
+        // 与下一个 token 的空格叠成两个空格（Boost 文本归档就是这样）。
         assert_eq!(
             text,
-            "22 serialization::archive 20 0 0 0 1 0 1 1 0 0 0 0 0 1 你 0 0 1 0 0  0 0 1 0 1 1 0 0"
+            "22 serialization::archive 20 0 0 0 1 0 1 1 0 0 0 1 你 0 0 1 0 0  0 0 1 0 1 1 0 0"
         );
         let tokens: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(tokens[0..3], ["22", "serialization::archive", "20"]);
@@ -254,9 +256,17 @@ mod tests {
             ..CandidateInfo::default()
         };
         let text = candidate_info(&info);
+        // 类信息每个类型只在第一次出现时写：Text「0 0」、TextAttribute「0 0」、
+        // 内嵌的 TextRange 也有自己的「0 0」；第二个 Text 不再写类信息。
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        // 3 个头 + 2 个 CandidateInfo 类信息 + 4 个字段 + 2 个集合头
+        // + Text 类信息 2 + "a" 长度/内容 2 + attributes 集合头 2
+        // + TextAttribute 类信息 2 + TextRange 类信息 2 + start/end/cursor/type 4
+        // + "b" 长度/内容 2 + attributes/comments/labels 三个空集合各 2。
+        assert_eq!(tokens.len(), 3 + 2 + 4 + 2 + 2 + 2 + 2 + 2 + 2 + 4 + 2 + 6);
         assert_eq!(
             text,
-            "22 serialization::archive 20 0 0 0 0 0 0 2 0 0 0 1 a 1 0 0 0 0 0 0 1 2 1 0 0 1 b 0 0 0 0 0 0"
+            "22 serialization::archive 20 0 0 0 0 0 0 2 0 0 0 1 a 1 0 0 0 0 0 0 1 2 1 1 b 0 0 0 0 0 0"
         );
     }
 

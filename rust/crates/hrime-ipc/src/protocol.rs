@@ -68,16 +68,19 @@ impl Response {
     }
 
     /// 拼出最终响应文本：`action=...` 头 + 正文 + `.\n`。
+    ///
+    /// 正文为空时直接接终止行（与 C++ `_Respond` 一致，`action=noop\n.\n`），
+    /// 不要多补一个空行。
     pub fn finish(self) -> String {
         let header = if self.actions.is_empty() {
             "action=noop\n".to_string()
         } else {
             format!("action={}\n", self.actions.join(","))
         };
-        let mut out = String::with_capacity(header.len() + self.body.len() + 2);
+        let mut out = String::with_capacity(header.len() + self.body.len() + 3);
         out.push_str(&header);
         out.push_str(&self.body);
-        if !self.body.ends_with('\n') {
+        if !self.body.is_empty() && !self.body.ends_with('\n') {
             out.push('\n');
         }
         out.push_str(".\n");

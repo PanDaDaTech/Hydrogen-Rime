@@ -22,7 +22,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # rust-cpui 是 Rust + CPUI 迁移分支，不碰 C++：只跑 rust job，省 Actions 额度。
   lint:
+    if: ${{ github.ref != 'refs/heads/rust-cpui' }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout last commit
@@ -46,6 +48,7 @@ jobs:
 
   # Rust + CPUI 迁移（rust/ 工作区）。不进安装包，先只验证编译与单元测试。
   rust:
+    if: ${{ github.ref == 'refs/heads/rust-cpui' }}
     runs-on: windows-2022
     defaults:
       run:
@@ -72,10 +75,14 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
-      - name: Build binaries
+      # debug 的 cargo test 已经编译并测试所有二进制；release 构建很吃
+      # Actions 额度，平时跳过，手动触发或打 tag 时才出可执行文件。
+      - name: Build release binaries
+        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
         run: cargo build --release -p hrime-deployer -p hrime-server -p hrime-ui
 
       - name: Upload rust binaries
+        if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v6
         with:
           name: hrime-rust-binaries
@@ -87,6 +94,7 @@ jobs:
 
   build:
     needs: lint
+    if: ${{ github.ref != 'refs/heads/rust-cpui' }}
     runs-on: windows-2022
     env:
       boost_version: 1.84.0

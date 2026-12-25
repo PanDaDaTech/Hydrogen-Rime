@@ -33,6 +33,10 @@ pub struct Connection {
     handle: HANDLE,
 }
 
+// 管道句柄是内核对象，本身不绑定线程；每条连接只交给一个服务线程顺序读写，
+// 不会并发访问，所以可以安全地 move 进 `thread::spawn`。
+unsafe impl Send for Connection {}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }

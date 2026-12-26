@@ -15,8 +15,7 @@
 #include <cstdio>
 #include <vector>
 
-// 诊断日志：追加写 %TEMP%\hrime_tsf.log。TSF 跑在任意宿主进程里，出问题时
-// 靠它回答「这个进程有没有加载新代码、有没有连上服务、按键有没有被吃掉」。
+// 追加写 %TEMP%\hrime_tsf.log。
 void TSFLog(const char* fmt, ...) {
   char msg[512];
   va_list args;
@@ -33,8 +32,7 @@ void TSFLog(const char* fmt, ...) {
     return;
   if (n >= (int)sizeof(line))
     n = (int)sizeof(line) - 1;
-  // 句柄进程内常开复用：以前每打一条日志都要 open/append/close，在开了
-  // 实时防护的机器上会把每次激活/按键都拖慢；现在只在首次打开一次。
+  // 句柄常开复用。
   static SRWLOCK lock = SRWLOCK_INIT;
   static HANDLE handle = INVALID_HANDLE_VALUE;
   static bool opened = false;
@@ -66,10 +64,7 @@ static void error_message(const WCHAR* msg) {
   }
 }
 
-// Shared back-off state. Every pipe I/O call is time-bounded (see
-// PipeChannel), so a slow or hung HRimeServer can no longer freeze a UI
-// thread; the back-off additionally keeps repeated key presses / focus
-// changes from each paying the full timeout again while it is unreachable.
+// 服务不可达时的退避。
 static std::mutex g_connect_mutex;
 static std::chrono::steady_clock::time_point g_backoff_until{};
 
@@ -253,8 +248,6 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   if (InServerBackoff())
     return S_OK;
   if (!m_client.Echo()) {
-    // 只是本进程还没建会话（新激活/刚切过窗口）时，马上重连一次；只有
-    // 连不上服务才退避并尝试拉起服务，不能再让每次焦点变化都白等 2 秒。
     _Reconnect();
     if (!m_client.Echo()) {
       EnterServerBackoff(2);
@@ -349,10 +342,6 @@ void HRimeTSF::_EnsureServerRunning() {
     return;
   }
   last_attempt = now;
-  // A running-but-busy server cannot be helped by spawning another one
-  // (the server is single-instance anyway; the new process would shut the
-  // old one down and start from a cold dictionary cache, which feels like
-  // the IME is gone for several seconds). Only spawn when none is running.
   int servers = CountServerProcess();
   if (servers > 0) {
     TSFLog("ensure_server: %d HRimeServer process(es) exist but pipe unreachable; skip spawn",
@@ -370,8 +359,6 @@ void HRimeTSF::_EnsureServerRunning() {
   std::wstring dir = _GetRootDir();
   std::wstring exe = dir + L"\\HRimeServer.exe";
   TSFLog("ensure_server: spawning %ls", exe.c_str());
-  // 直接 CreateProcess 拉起服务，不再绕 start_service.bat（cmd.exe 启动明显
-  // 更慢，服务晚一秒可用，首个 TSF 进程就多卡一秒）。
   std::thread th([exe, dir]() {
     std::vector<wchar_t> cmd(exe.begin(), exe.end());
     cmd.push_back(0);
@@ -401,7 +388,6 @@ bool HRimeTSF::_EnsureServerConnected() {
     return true;
   }
 
-  // Server unreachable: back off briefly, then try to bring one up.
   TSFLog("ensure: unreachable after reconnect, backoff 2s");
   EnterServerBackoff(2);
   _EnsureServerRunning();

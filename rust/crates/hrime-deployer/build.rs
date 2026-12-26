@@ -1,5 +1,4 @@
-//! 给 HRimeDeployer.exe 嵌入轻韵品牌图标与版本资源：设置窗口的任务栏按钮、
-//! Alt+Tab 与任务管理器里显示轻韵图标和名称，而不是默认空白程序图标。
+//! 给 HRimeDeployer.exe 嵌入图标与版本资源。
 
 fn version_u64(v: &str) -> u64 {
     let mut parts = v.split('.').map(|p| p.parse::<u64>().unwrap_or(0));

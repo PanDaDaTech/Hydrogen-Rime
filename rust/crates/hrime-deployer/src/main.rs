@@ -1,12 +1,4 @@
-//! 轻韵 HRime 设置窗口（Rust + CPUI 迁移版）。
-//!
-//! 页面顺序沿用旧窗口；八页都已接上真实配置或动作。保存时只写本次改动过的键。
-//! 部署与用户词典读写通过 `hrime-rime` 动态加载 `rime.dll` 直接调 librime，
-//! 操作期间由 `hrime-ipc` 让算法服务切到维护模式；服务启停、文件夹、整机备份
-//! 还原与候选窗预览都是原生实现。
-//!
-//! 按 GUI 子系统构建（与 C++ `HRimeDeployer` 一致）：从托盘、快捷方式或安装器
-//! 启动时都不弹控制台黑窗；`/sync` 的结果改由算法服务弹 Windows 通知。
+//! 设置窗口。
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 

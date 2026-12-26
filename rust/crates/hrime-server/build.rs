@@ -1,5 +1,4 @@
 //! 给 HRimeServer.exe 嵌入轻韵品牌图标与版本资源：任务栏、通知头部的应用名
-//! 取自版本资源的 FileDescription，图标取自这里嵌入的 `hrime.ico`。
 
 fn version_u64(v: &str) -> u64 {
     let mut parts = v.split('.').map(|p| p.parse::<u64>().unwrap_or(0));

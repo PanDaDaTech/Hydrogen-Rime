@@ -70,8 +70,7 @@ build.bat hrime
 ### Install and try it live
 
 ```batch
-cd output
-install.bat
+output\archives\hrime-*-installer.exe
 ```
 
 ### Optional: play with Rime command line tools

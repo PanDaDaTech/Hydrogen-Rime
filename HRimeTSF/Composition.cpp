@@ -7,8 +7,6 @@
 #include <cstdio>
 
 namespace {
-// 组合启动/写入失败在部分宿主（Explorer 搜索框等）里会静默丢字；限流记一笔
-// 方便下次对照 hrime_tsf.log 判断是 TSF 组合被拒还是提交范围写失败。
 void LogCompositionFailure(const char* what, HRESULT hr) {
   static DWORD last = 0;
   const DWORD now = GetTickCount();
@@ -193,6 +191,25 @@ void LogTextExtFailure() {
   last = now;
   TSFLog("text_ext failed: keep previous position");
 }
+
+RECT PhysicalTextRect(ITfContextView* view, RECT rc) {
+  HWND wnd = NULL;
+  if (FAILED(view->GetWnd(&wnd)) || wnd == NULL)
+    return rc;
+  HWND root = ::GetAncestor(wnd, GA_ROOT);
+  if (root == NULL)
+    root = wnd;
+  POINT start = {rc.left, rc.top};
+  POINT end = {rc.right, rc.bottom};
+  if (!::LogicalToPhysicalPointForPerMonitorDPI(root, &start) ||
+      !::LogicalToPhysicalPointForPerMonitorDPI(root, &end))
+    return rc;
+  rc.left = start.x;
+  rc.top = start.y;
+  rc.right = end.x;
+  rc.bottom = end.y;
+  return rc;
+}
 }  // namespace
 
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
@@ -208,8 +225,6 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
 
   if (_pComposition != nullptr &&
       _pComposition->GetRange(&pRange) == S_OK && pRange != nullptr) {
-    // 宿主（尤其是长句/Explorer 搜索框）对空折叠范围经常拿不到 TextExt；
-    // 折叠到组合开头后再取 1 个字符的窄范围，和 weasel-rs 的做法一致。
     pRange->Collapse(ec, TF_ANCHOR_START);
     BOOL empty = TRUE;
     if (SUCCEEDED(pRange->IsEmpty(ec, &empty)) && !empty) {
@@ -217,7 +232,6 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
       pRange->ShiftEnd(ec, 1, &shifted, NULL);
     }
   } else {
-    // composition end: selection.range is always an empty range
     pRange = selectionRange;
   }
   if (pRange == nullptr) {
@@ -226,40 +240,51 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   }
 
   RECT rc = {0, 0, 0, 0};
-  BOOL fClipped = TRUE;
+  BOOL clipped = FALSE;
   if (_pContextView == nullptr ||
-      _pContextView->GetTextExt(ec, pRange, &rc, &fClipped) != S_OK) {
-    // 拿不到几何信息就让候选窗保持上一次位置，不能乱跳到前台窗口左上角；
-    // 待更新的界面仍要发布，否则长句输入时候选窗会停在旧内容甚至消失。
+      _pContextView->GetTextExt(ec, pRange, &rc, &clipped) != S_OK) {
     LogTextExtFailure();
     _pTextService->_FlushPendingUI();
     return S_OK;
   }
 
-  if (rc.right < rc.left)
-    rc.right = rc.left;
-  // 部分宿主（点状锚点）返回零高度矩形；补出一点高度，后续翻转判断才正常。
-  if (rc.bottom <= rc.top)
-    rc.bottom = rc.top + 24;
+  const bool point = !clipped && rc.left == rc.right && rc.top == rc.bottom;
+  if (point) {
+    RECT doc = {0, 0, 0, 0};
+    const bool valid =
+        SUCCEEDED(_pContextView->GetScreenExt(&doc)) && doc.right > doc.left &&
+        doc.bottom > doc.top && rc.left >= doc.left && rc.left < doc.right &&
+        rc.top >= doc.top && rc.top < doc.bottom;
+    if (!valid) {
+      LogTextExtFailure();
+      _pTextService->_FlushPendingUI();
+      return S_OK;
+    }
+  }
+  rc = PhysicalTextRect(_pContextView, rc);
+  if (point) {
+    rc.bottom = rc.top + 1;
+  } else {
+    if (rc.right < rc.left)
+      rc.right = rc.left;
+    if (rc.bottom <= rc.top)
+      rc.bottom = rc.top + 24;
+  }
 
   if (_enhancedPosition) {
     const HWND hwnd = ::GetForegroundWindow();
-    RECT rcForegroundWindow = {0};
-    if (hwnd != NULL && ::GetWindowRect(hwnd, &rcForegroundWindow)) {
-      if (rc.left < rcForegroundWindow.left ||
-          rc.left > rcForegroundWindow.right ||
-          rc.top < rcForegroundWindow.top ||
-          rc.top > rcForegroundWindow.bottom) {
+    RECT fg = {0};
+    if (hwnd != NULL && ::GetWindowRect(hwnd, &fg)) {
+      if (rc.left < fg.left || rc.left > fg.right || rc.top < fg.top ||
+          rc.top > fg.bottom) {
         POINT pt = {0, 0};
         const bool hasCaret = ::GetCaretPos(&pt) != FALSE;
-        const int offsetx =
-            rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
-        const int offsety =
-            rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
-        rc.left += offsetx;
-        rc.right += offsetx;
-        rc.top += offsety;
-        rc.bottom += offsety;
+        const int dx = fg.left - rc.left + (hasCaret ? pt.x : 0);
+        const int dy = fg.top - rc.top + (hasCaret ? pt.y : 0);
+        rc.left += dx;
+        rc.right += dx;
+        rc.top += dy;
+        rc.bottom += dy;
       }
     }
   }

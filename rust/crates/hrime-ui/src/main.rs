@@ -1,9 +1,4 @@
-//! 候选窗的 CPUI 演示程序：读当前用户的样式配置与配色，把一份示例上下文画成
-//! 候选窗的样子，用来在接入 TSF 之前直观看排版和配色。
-//!
-//! 正式接入后，这个窗口会由 `hrime::UI` 的 C ABI 驱动（数据来自服务端回传的
-//! `Context` / `UIStyle`），渲染层（`CandidateView` + 下面这块 CPUI 绘制）
-//! 保持不变。
+//! 候选窗演示程序。
 
 use cpui::{App, Color, Options, Ui};
 use hrime_core::color::{self, SchemeColors};

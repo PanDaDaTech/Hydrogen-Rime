@@ -1,15 +1,4 @@
-//! 从用户配置（`hrime.yaml` + `hrime.custom.yaml`）与 schema 配置生成本地
-//! `UIStyle`，行为对齐 C++ `LoadHRimeUIStyle` 与 `_LoadSchemaSpecificSettings`。
-//!
-//! - [`load_style`]：基础样式（`initialize = true`），等价于 C++ 服务启动时对
-//!   `hrime` 配置调 `LoadHRimeUIStyle`。
-//! - [`apply_schema_style`]：在某方案（schema）上叠一层覆盖，等价于 C++
-//!   `_LoadSchemaSpecificSettings`：先 `schema_open` 拿到该方案配置，再在基础
-//!   样式上只改 schema 里写了的键，最后按 schema 指定的配色 / 图标替换。
-//!
-//! 两根路径共用 [`load_style_from`]，其中「hilite_padding 撑开 spacing /
-//! candidate_spacing / margin」这套派生规则也跟 C++ 一致，不再只是把 YAML
-//! 里的数原样搬进结构体。
+//! 样式配置加载。
 
 use std::path::Path;
 

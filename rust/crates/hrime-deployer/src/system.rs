@@ -1,5 +1,4 @@
 //! 设置窗口用到的系统操作：打开文件夹/网页、启动算法服务、librime 部署与
-//! 词典操作（hrime-rime + hrime-ipc 维护会话）、文件与文件夹选择框、本地时间戳。
 
 use std::path::{Path, PathBuf};
 

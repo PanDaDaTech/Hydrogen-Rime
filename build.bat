@@ -379,7 +379,6 @@ rem ---------------------------------------------------------------------------
   set oh_my_rime=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime
   if exist "%oh_my_rime%\dicts" xcopy /e /i /y /q "%oh_my_rime%\dicts" "output\data\dicts" >nul
   if exist "%oh_my_rime%\lua" xcopy /e /i /y /q "%oh_my_rime%\lua" "output\data\lua" >nul
-  if exist "%oh_my_rime%\rime.lua" copy /y "%oh_my_rime%\rime.lua" output\data\rime.lua >nul
   rem 仅打包薄荷拼音与五笔86，其余方案全部移除
   del /q output\data\double_pinyin.schema.yaml output\data\double_pinyin_abc.schema.yaml output\data\double_pinyin_flypy.schema.yaml output\data\double_pinyin_mspy.schema.yaml output\data\double_pinyin_sogou.schema.yaml output\data\double_pinyin_ziguang.schema.yaml 2>nul
   del /q output\data\t9.schema.yaml 2>nul
@@ -434,9 +433,8 @@ rem ---------------------------------------------------------------------------
     if errorlevel 1 goto error
   )
   cd %HRIME_ROOT%
-  if not exist output\data\opencc mkdir output\data\opencc
-  rem 只复制方案引用到的表：s2t.json 需要 STCharacters/STPhrases，emoji 需要三份文本表。
-  rem 日本/港台等其他转换表不打包（trim_data.ps1 也会清理 output\data\opencc 里的旧文件）。
+  if exist output\data\opencc rd /s /q output\data\opencc
+  mkdir output\data\opencc
   for %%f in (s2t.json emoji.json emoji.txt spoken.txt others.txt STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" output\data\opencc\ >nul
   if errorlevel 1 exit /b 1
   if errorlevel 1 goto error

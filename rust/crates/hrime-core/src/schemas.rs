@@ -1,8 +1,4 @@
 //! 输入方案（`schema_list`）的读写：对应 `default.custom.yaml` 里
-//! `patch: schema_list:` 这一块。
-//!
-//! 旧窗口走 librime levers 的 switcher_settings 接口读写；Rust 这边不依赖
-//! librime，直接按行改 YAML：只替换 `schema_list` 块，文件里别的键、注释原样保留。
 
 use crate::config::parse_first_document;
 use crate::custom_yaml::{join_crlf, patch_section, split_lines};

@@ -1,8 +1,4 @@
 //! 服务端回给 TSF 的文本响应协议，对应 C++ `RimeWithHRimeHandler::_Respond`。
-//!
-//! 响应是一段 UTF-16 文本：先写 `action=commit,status,ctx,config,style` 头声明
-//! 本次包含哪些段，再逐行写 `key=value`，最后一行单独一个 `.` 结束（TSF 侧
-//! `ResponseParser` 的读法）。
 
 /// 转义文本里的 `\`、换行、制表符，对应 C++ `escape_string`。
 pub fn escape(input: &str) -> String {

@@ -114,15 +114,7 @@ typedef int (*ime_register_func)(const std::wstring& ime_path,
                                  const std::wstring& profile,
                                  bool silent);
 
-static LANGID profile_to_lang_id(const std::wstring& profile) {
-  if (profile == L"hant")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL);
-  if (profile == L"hongkong")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG);
-  if (profile == L"macau")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU);
-  if (profile == L"singapore")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE);
+static LANGID profile_to_lang_id(const std::wstring&) {
   return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
 }
 
@@ -522,13 +514,6 @@ int install(const std::wstring& profile, bool silent) {
                           IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
     return 1;
   }
-  ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Hant",
-                       (profile == L"hant" ? 1 : 0), REG_DWORD);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_HANT,
-                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-    return 1;
-  }
 
   if (retval == 0) {
     const auto language_result = update_user_language_profile(profile, false);
@@ -571,28 +556,7 @@ int uninstall(bool silent) {
   // 注销输入法
   int retval = 0;
 
-  const WCHAR KEY[] = L"Software\\Rime\\HRime";
-  HKEY hKey;
-  std::wstring profile = L"hans";
-  LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
-  if (ret == ERROR_SUCCESS) {
-    DWORD type = 0;
-    DWORD data = 0;
-    WCHAR value[MAX_PATH] = {0};
-    DWORD len = sizeof(value);
-    ret = RegQueryValueEx(hKey, L"Profile", NULL, &type, (LPBYTE)value, &len);
-    if (ret == ERROR_SUCCESS && type == REG_SZ && value[0] != L'\0') {
-      profile = value;
-    } else {
-      len = sizeof(data);
-      ret = RegQueryValueEx(hKey, L"Hant", NULL, &type, (LPBYTE)&data, &len);
-      if (ret == ERROR_SUCCESS && type == REG_DWORD) {
-        profile = (data != 0) ? L"hant" : L"hans";
-      }
-    }
-
-    RegCloseKey(hKey);
-  }
+  const std::wstring profile = L"hans";
 
   if (update_user_language_profile(profile, true) ==
       user_language_profile_result::updated) {

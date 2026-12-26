@@ -1,11 +1,4 @@
-//! 首次部署前的用户目录准备，对应 C++ `Configurator` 构造函数里的四步：
-//! `MigrateLegacyUserConfig`、`CreateDefaultCustomSettings`、
-//! `CreateSchemaCustomSettings`、`EnsureHRimeCustomSettings`。
-//!
-//! 安装器把「输入模式 / 词语联想」写进 `HKCU\Software\Rime\HRime`，首次部署时
-//! 由这里落成 `default.custom.yaml` 与各方案的 `translator/enable_*` patch；
-//! 同时把旧版 `weasel.custom.yaml` 搬成 `hrime.custom.yaml`，并保证自带 Win11
-//! 配色不被第三方皮肤覆盖。
+//! 首次部署前的用户目录准备。
 
 use std::path::Path;
 

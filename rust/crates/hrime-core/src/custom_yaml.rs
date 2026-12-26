@@ -1,13 +1,4 @@
 //! `hrime.custom.yaml` 的行级读写。
-//!
-//! 用户的 `hrime.custom.yaml` 是他自己用记事本 / 旧版本改出来的：可能有 BOM、
-//! CRLF、注释、缩进习惯。整份 YAML 解析再重写会把这些全冲掉，所以这里跟 C++ 侧
-//! `Configurator.cpp` 的 `NormalizeCustomYaml` 一样只做行级修正：
-//!
-//! 有的编辑器或旧版本会把 `patch:` 下面的路径键写成顶格、行尾写成裸 CR。那样
-//! rime 读到的 patch 是空节点，整份自定义（配色、字号、按程序设置）一条都不
-//! 生效，而界面照样显示「已保存」。这里只把 `patch:` 之后、还是顶格、且带路径
-//! 分隔符的键缩进两格，其它行原样保留。
 
 /// 与 `Configurator.cpp:NormalizeCustomYaml` 行为一致。
 ///

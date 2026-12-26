@@ -1,7 +1,4 @@
 //! rime 配色值的解析与配色回退，行为对齐 `include/HRimeStyleColor.h` 与
-//! `RimeWithHRime.cpp` 的 `ParseColorValue` / `blend_colors` / 配色读取顺序。
-//!
-//! 内部统一用 ABGR 打包（与 C++ 的 `COLORREF` 一致）：高字节 A，然后是 B、G、R。
 
 /// 把配置里的颜色文本解析成 ABGR。`format` 是方案里的 `color_format`：
 /// `"abgr"`（默认）/ `"argb"` / `"rgba"`。

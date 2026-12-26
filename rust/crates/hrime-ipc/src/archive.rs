@@ -1,20 +1,4 @@
 //! Boost 文本归档（`boost::archive::text_woarchive`）的最小输出端。
-//!
-//! 服务端给 TSF 回传的 `ctx.cand=`（`CandidateInfo`）和 `style=`（`UIStyle`）
-//! 是 Boost 序列化文本，TSF 侧用 `boost::archive::text_wiarchive` 读。归档格式
-//! 按 Boost 1.84（`BOOST_ARCHIVE_VERSION() == 20`）推出：
-//!
-//! - 头：`22 serialization::archive 20`（签名的长度 + 空格 + 签名 + 版本）
-//! - 值类型对象第一次出现时带类信息：`0 0` = 不跟踪（tracking 0）+ 类版本 0；
-//!   文本归档不写出可选 class id，所以只剩这两个数字
-//! - `std::wstring`：先写 UTF-16 code unit 个数，一个空格，再原样写宽字符
-//! - 集合（`std::vector<T>`）本身是类类型：每种元素类型的 vector 第一次出现时
-//!   写 `0 0` 类信息，再写元素个数、item_version（恒为 0）、各元素
-//! - `bool` 写成 `0` / `1`，枚举按底层整数写
-//!
-//! 所有 token 之间用一个空格分隔，与 `text_woarchive` 的 `newtoken()` 一致。
-//! C++ 读入端用 `std::wistream >>` 和固定长度 `read` 解析，空白数量宽容，
-//! 但字符串前的分隔符必须恰好是一个空格。
 
 use crate::model::{CandidateInfo, Text, UIStyle};
 

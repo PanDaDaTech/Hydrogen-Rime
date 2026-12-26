@@ -1,13 +1,4 @@
-//! 候选窗布局：把一次状态快照排成绘制用的几何信息。
-//!
-//! 只做纯计算，文字宽度经由调用方给的 `measure` 回调（真实窗口里是 CPUI 的
-//! `FontSystem`，单测里是估算），因此可以独立验证。坐标单位都是 CPUI 的
-//! 逻辑像素，间距、边距、字号换算沿用 C++ `UIStyle` 的语义：
-//!
-//! - 字号：`point * 4 / 3`（96 DPI 下磅转像素；高 DPI 交给 CPUI 缩放）
-//! - `real_margin_x = max(|margin_x|, hilite_padding_x)`（y 同理）
-//! - 阴影与边框在四周留出 `offset_x / offset_y` 的空白，背景从 `offset` 起画
-//! - 候选高亮框在候选内容外再扩 `hilite_padding_x / hilite_padding_y`
+//! 候选窗布局计算。
 
 use hrime_ipc::model::{LayoutAlignType, LayoutType, UIStyle};
 use hrime_ipc::model::Context;

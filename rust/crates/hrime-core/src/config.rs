@@ -1,8 +1,4 @@
 //! 生效样式配置：读 `hrime.yaml` 基础配置，再把用户 `hrime.custom.yaml`
-//! 里 `patch:` 下的键（`style/layout/corner_radius` 这种斜杠路径）盖上去。
-//!
-//! C++ 侧这些值是通过 librime 的 RimeConfig 读的；Rust 这边直接解析两个
-//! YAML 文件，语义对齐 rime 的「基础 + patch」。
 
 use std::path::Path;
 

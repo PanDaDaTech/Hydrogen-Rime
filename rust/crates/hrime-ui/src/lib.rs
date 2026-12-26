@@ -1,16 +1,4 @@
-//! 轻韵 HRime 候选窗（Rust + CPUI 迁移版）。
-//!
-//! - `protocol.rs`：C++ 薄胶水交来的 `Context + Status + UIStyle` 二进制状态。
-//! - `layout.rs`：纯布局计算（候选、预编辑、注释、分页、阴影/边框留白）。
-//! - `window.rs`：CPUI 窗口线程、输入交互、绘制与超时隐藏。
-//! - `view.rs`：候选视图模型（演示程序 `main.rs` 共用）。
-//!
-//! 对 C++ 侧导出 `hrime_ui_*` 的 C ABI，`HRimeUI/HRimeUI.cpp` 只负责把
-//! `hrime::UI` 调用转发到这里。C++ 那边的 `UICallbackFunc` 由
-//! [`window::CB_SELECT`] 等回调事件驱动。
-//!
-//! 还没做到的（旧 C++ 实现有、这里暂时简化）：竖排文字逐字旋转（按竖排处理）、
-//! 自定义字体族（使用 CPUI 的界面字体）、全屏输入法布局、预览窗拖拽。
+//! 轻韵 HRime 候选窗导出接口。
 
 #![cfg(windows)]
 
@@ -25,9 +13,7 @@ use crate::window::UiHandle;
 
 type UiCallback = Option<extern "C" fn(*mut c_void, i32, i32)>;
 
-/// 候选窗诊断日志（追加写 `%TEMP%\hrime_ui.log`，与 C++ 胶水同一份文件）。
-/// 只记创建、owner 变化、首次显示和位置来源，量很小；Explorer 搜索栏这类
-/// 宿主里窗口不显示时能直接看出是 owner 还是坐标问题。
+/// 追加写 `%TEMP%\hrime_ui.log`。
 pub(crate) fn log_ui(message: &str) {
     use std::io::Write;
     let Some(temp) = std::env::var_os("TEMP").or_else(|| std::env::var_os("TMP")) else {
@@ -44,8 +30,7 @@ pub(crate) fn log_ui(message: &str) {
     let _ = writeln!(file, "[rust:{}] {}", std::process::id(), message);
 }
 
-/// 创建候选窗句柄（内部起 CPUI 线程）；`preview_mode` 非 0 表示设置页预览；
-/// `parent` 是宿主活动窗口，作为候选窗 owner 以保持与宿主同进退。
+/// 创建候选窗句柄；`parent` 为宿主窗口。
 #[unsafe(no_mangle)]
 pub extern "C" fn hrime_ui_create(parent: *mut c_void, preview_mode: i32) -> *mut UiHandle {
     log_ui(&format!(
@@ -55,8 +40,7 @@ pub extern "C" fn hrime_ui_create(parent: *mut c_void, preview_mode: i32) -> *mu
     Box::into_raw(UiHandle::spawn(preview_mode != 0, parent as isize))
 }
 
-/// 更新候选窗 owner（每次组合开始时 C++ 胶水把当前活动窗口传进来，对旧
-/// `HRimePanel::Create(parent, ...)` 每次按新宿主重建窗口的效果）。
+/// 更新候选窗 owner。
 ///
 /// # Safety
 /// `handle` 必须有效。
@@ -68,9 +52,6 @@ pub unsafe extern "C" fn hrime_ui_set_owner(handle: *mut UiHandle, owner: *mut c
             .owner
             .swap(owner as isize, std::sync::atomic::Ordering::SeqCst);
         if previous != owner as isize {
-            // 换了宿主窗口就把上一个窗口的光标矩形作废：新宿主（比如 Explorer
-            // 搜索框）还没给出几何时，宁可按新 owner 兜底定位，也不要留在旧
-            // 程序的光标位置。
             ui.shared.lock().input_phys = None;
             log_ui(&format!("set_owner 0x{:x} -> 0x{:x}", previous as usize, owner as usize));
         }
@@ -78,15 +59,10 @@ pub unsafe extern "C" fn hrime_ui_set_owner(handle: *mut UiHandle, owner: *mut c
     }
 }
 
-/// 销毁句柄；`full` 非 0 关闭窗口并回收线程，否则只隐藏窗口留着复用。
-///
-/// `full == 0` 必须保留 `handle`：C++ 胶水在 `UI::Destroy(false)` 时不清空
-/// `handle_`，下一次 `Create`/`Update`/`Show` 还会传回同一个指针；如果这里
-/// 把 `Box` 释放掉就会变成悬空指针（提交候选后 Edge 崩溃、窗口每次重建）。
+/// 销毁句柄；`full == 0` 只隐藏并保留句柄复用。
 ///
 /// # Safety
-/// `handle` 必须是 [`hrime_ui_create`] 返回且尚未销毁的指针；`full != 0`
-/// 之后调用方不能再使用该指针。
+/// `handle` 必须有效。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hrime_ui_destroy(handle: *mut UiHandle, full: i32) {
     let Some(ui) = (unsafe { handle.as_ref() }) else {

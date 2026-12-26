@@ -1,13 +1,4 @@
 //! librime 的运行时绑定。
-//!
-//! 设置程序需要 librime 的三件事：部署（`deploy` + `deploy_config_file`）、
-//! 用户数据同步（`sync_user_data`）和用户词典的备份 / 恢复 / 导入导出
-//! （levers 模块）。这里在运行期 `LoadLibrary` `rime.dll` 再取 `rime_get_api`，
-//! 不静态链接 `rime.lib`，所以编译 Rust 时不需要先编出 librime。
-//!
-//! 初始化参数与 C++ `Configurator::Initialize()` 对齐：共享目录取程序目录的
-//! `data\`，用户目录走 `hrime-core::paths`（注册表 `RimeUserDir`，否则
-//! `%APPDATA%\HRime`），`app_name = "rime.hrime"`，日志目录 `%TEMP%\rime.hrime`。
 
 #![cfg(windows)]
 
@@ -733,15 +724,13 @@ unsafe fn resolve_api(module: ModuleHandle) -> Result<*const RimeApi, String> {
     Ok(api)
 }
 
-/// 与 C++ `get_hrime_ime_name()` 一致：简体 / 繁体 / 香港 / 新加坡 / 澳门中文
-/// 界面叫「轻韵」，其它语言界面叫「HRime」。
 fn distribution_name() -> &'static str {
     use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
-    let lang = unsafe { GetUserDefaultUILanguage() };
-    match lang {
-        0x0404 | 0x0804 | 0x0C04 | 0x1004 | 0x1404 => "轻韵",
-        _ => "HRime",
+    if unsafe { GetUserDefaultUILanguage() } == 0x0804 {
+        "轻韵"
+    } else {
+        "HRime"
     }
 }
 

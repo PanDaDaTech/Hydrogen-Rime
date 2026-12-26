@@ -1,12 +1,4 @@
-//! 部署进度提示：改用 Windows 系统通知（托盘气泡，Win10/11 进通知中心），
-//! 不再像 C++ `_ShowMessage` 那样把「正在部署 Rime / 数据同步完成 / 有错误」
-//! 塞进候选窗的辅助字符串里。
-//!
-//! librime 的部署通知来自 `rime_api->notify` 的 `deploy` 类型（值
-//! `start` / `success` / `failure`），回调可能跑在部署线程上，所以这里只做
-//! 文案映射再转发给托盘线程弹气泡，不碰处理器状态，避免与管道线程死锁。
-//! 通知头部的应用名和图标来自 exe 的版本资源 / 品牌图标（轻韵）；失败那条
-//! 自带动作：点一下直接打开 `%TEMP%\rime.hrime` 日志目录。
+//! 部署与同步的系统通知。
 
 use core::ffi::{c_char, c_void};
 use std::ffi::CStr;
@@ -25,8 +17,7 @@ pub fn install(tray: &TrayNotifier) {
 }
 
 fn chinese_ui() -> bool {
-    let language = unsafe { GetUserDefaultUILanguage() };
-    (language & 0x3ff) == 0x04
+    unsafe { GetUserDefaultUILanguage() == 0x0804 }
 }
 
 /// 用户数据同步完成（部署程序 `/sync` 通过 IPC 让服务端弹的系统通知）：

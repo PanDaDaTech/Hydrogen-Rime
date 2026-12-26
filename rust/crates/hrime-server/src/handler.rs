@@ -1,17 +1,4 @@
-//! 服务端请求处理器：迁移自 C++ `RimeWithHRimeHandler` 的会话与按键主路径。
-//!
-//! 与 C++ 的对应关系：
-//! - `initialize` ↔ `RimeWithHRimeHandler::Initialize`
-//! - `read_client_info` ↔ `_ReadClientInfo`（按程序选项、按程序固定方案、内联预编辑）
-//! - `process_key_event` ↔ `ProcessKeyEvent`（含 vim_mode 退回英文）
-//! - `respond` ↔ `_Respond`（commit / status / ctx / config / style 五段）
-//! - `build_candidate_info` ↔ `_GetCandidateInfo`
-//! - `load_schema_style` ↔ `_LoadSchemaSpecificSettings` + `_LoadAppInlinePreeditSet`
-//! - `push_tray` ↔ `_RefreshTrayIcon` 触发的 `HRimeTrayIcon::RequestRefresh`
-//!
-//! 部署进度通知（C++ `_ShowMessage` 的 `deploy` 分支）改由 `notify.rs` 走
-//! Windows 系统通知；还没迁移的部分（需要候选窗窗口）：`_UpdateUI`、
-//! `_ShowMessage` 的 schema / option 候选窗内提示。
+//! 服务端请求处理器。
 
 use std::collections::HashMap;
 use std::sync::Arc;

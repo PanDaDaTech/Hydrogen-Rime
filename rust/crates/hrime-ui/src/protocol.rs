@@ -1,12 +1,4 @@
-//! C++ 薄胶水与 Rust 候选窗之间的二进制状态协议（`HRui` v1）。
-//!
-//! 每次 `_ui->Update(ctx, status)` 或样式变更时，C++ 侧把 `Context` +
-//! `Status` + `UIStyle` 按这里约定的顺序写成小端二进制交给 `hrime_ui_update`。
-//! 所有字符串都是 `u32` 个 UTF-16 码元 + 等长 `u16` 小端序列（C++ 侧就是
-//! `std::wstring` 的原始字节）；布尔是 1 字节；整数是 `i32` 小端。
-//!
-//! C++ 侧的写出实现在 `HRimeUI/HRimeUI.cpp` 的 `WriteState`，两边字段顺序必须
-//! 完全一致；[`encode`] 只用于测试往返与本文件内自检。
+//! C++ 胶水与候选窗之间的状态协议。
 
 use hrime_ipc::model::{
     AntiAliasMode, CandidateInfo, Context, HoverType, IconType, LayoutAlignType, LayoutType,

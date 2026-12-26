@@ -1,14 +1,4 @@
-//! 托盘图标与右键菜单，对应 C++ `HRimeServer/HRimeTrayIcon.cpp` 与
-//! `SystemTraySDK.cpp` 里实际用到的部分。
-//!
-//! 托盘线程独占一个隐藏的顶层窗口：接收 `Shell_NotifyIconW` 的回调消息并弹出
-//! 菜单。刷新状态由管道线程写进共享槽后 `PostMessageW(WM_TRAY_REFRESH)` 唤醒，
-//! `Shell_NotifyIconW` 只在托盘线程里调（避免 C++ 注释里说的「任务栏 UI 线程
-//! 等管道、服务端等任务栏线程」那种死锁）。
-//!
-//! 图标资源统一用品牌图标 `resource/hrime.ico` 编译期嵌入，运行时不依赖安装
-//! 目录里有 ico 文件；schema 自定义图标（`schema/icon` 等解析出来的文件路径）
-//! 优先于默认图标。
+//! 托盘图标与右键菜单。
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -46,8 +36,10 @@ const NIN_BALLOONHIDE: isize = 0x403;
 const NIN_BALLOONTIMEOUT: isize = 0x404;
 const NIN_BALLOONUSERCLICK: isize = 0x405;
 
-/// 轻韵品牌图标（托盘、气泡通知、部署中统一使用，不再显示中/英字形或沙漏）。
-const ICO_HRIME: &[u8] = include_bytes!("../../../../resource/hrime.ico");
+const ICO_ZH: &[u8] = include_bytes!("../../../../resource/zh.ico");
+const ICO_EN: &[u8] = include_bytes!("../../../../resource/en.ico");
+const ICO_ZH_DARK: &[u8] = include_bytes!("../../../../resource/zh_dark.ico");
+const ICO_EN_DARK: &[u8] = include_bytes!("../../../../resource/en_dark.ico");
 
 /// 点击气泡通知时要执行的动作。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -222,8 +214,7 @@ fn wide(text: &str) -> Vec<u16> {
 /// 托盘提示与窗口标题：中文系统叫「轻韵」，其它叫「HRime」，与 C++
 /// `get_hrime_ime_name()` 一致。
 fn ime_name() -> &'static str {
-    let language = unsafe { GetUserDefaultUILanguage() };
-    if (language & 0x3ff) == 0x04 {
+    if unsafe { GetUserDefaultUILanguage() } == 0x0804 {
         "轻韵"
     } else {
         "HRime"
@@ -331,9 +322,7 @@ fn icon_from_file(path: &str, size: i32) -> Option<HICON> {
     }
 }
 
-/// 选图标：schema 指定了当前模式的图标文件就先用它，否则统一用内嵌的轻韵
-/// 品牌图标（中/英字形不再作为托盘图标，避免与系统输入指示器重复）。
-fn select_icon(mode: Mode, state: &TrayState, size: i32) -> Option<HICON> {
+fn select_icon(mode: Mode, dark: bool, state: &TrayState, size: i32) -> Option<HICON> {
     let file_path = match mode {
         Mode::Ascii => state.ascii_icon.as_str(),
         Mode::Zhung => state.zhung_icon.as_str(),
@@ -342,7 +331,18 @@ fn select_icon(mode: Mode, state: &TrayState, size: i32) -> Option<HICON> {
     if let Some(icon) = icon_from_file(file_path, size) {
         return Some(icon);
     }
-    icon_from_ico(ICO_HRIME, size)
+    let ascii = match mode {
+        Mode::Ascii => true,
+        Mode::Disabled => state.ascii_mode,
+        _ => false,
+    };
+    let bytes = match (ascii, dark) {
+        (false, false) => ICO_ZH,
+        (false, true) => ICO_ZH_DARK,
+        (true, false) => ICO_EN,
+        (true, true) => ICO_EN_DARK,
+    };
+    icon_from_ico(bytes, size)
 }
 
 /// `NOTIFYICONDATAW` 在 32 位 Windows 上按 1 字节对齐打包，不能对它的定长
@@ -416,7 +416,15 @@ fn show_balloon(shared: &TrayShared, hwnd: HWND, title: &str, body: &str) {
         applied.icon as HICON
     } else {
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-        let Some(icon) = icon_from_ico(ICO_HRIME, size) else {
+        let dark = crate::style::is_taskbar_dark_mode();
+        let chinese = unsafe { GetUserDefaultUILanguage() == 0x0804 };
+        let bytes = match (chinese, dark) {
+            (true, false) => ICO_ZH,
+            (true, true) => ICO_ZH_DARK,
+            (false, false) => ICO_EN,
+            (false, true) => ICO_EN_DARK,
+        };
+        let Some(icon) = icon_from_ico(bytes, size) else {
             return;
         };
         if applied.icon != 0 {
@@ -506,7 +514,7 @@ fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
     {
         return;
     }
-    let Some(icon) = select_icon(mode, &state, size) else {
+    let Some(icon) = select_icon(mode, dark, &state, size) else {
         return;
     };
     if applied.icon != 0 {
@@ -724,14 +732,14 @@ fn run_message_loop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_ico_entry, ICO_HRIME};
+    use super::{pick_ico_entry, ICO_ZH};
 
     #[test]
     fn picks_an_entry_from_embedded_icons() {
         for size in [16, 20, 24, 32] {
-            let (offset, length, width, height) = pick_ico_entry(ICO_HRIME, size).unwrap();
+            let (offset, length, width, height) = pick_ico_entry(ICO_ZH, size).unwrap();
             assert!(width >= size && height >= size);
-            assert!(offset + length <= ICO_HRIME.len());
+            assert!(offset + length <= ICO_ZH.len());
             assert!(length > 0);
         }
     }

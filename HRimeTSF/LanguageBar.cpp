@@ -105,7 +105,9 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
   pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                    TF_LBI_STYLE_SHOWNINTRAY;
   pInfo->ulSort = 1;
-  lstrcpyW(pInfo->szDescription, L"HRime 输入法");
+  lstrcpyW(pInfo->szDescription, get_language_id() == TEXTSERVICE_LANGID_HANS
+                                    ? L"HRime 中/英输入模式"
+                                    : L"HRime Chinese/English mode");
   return S_OK;
 }
 
@@ -135,14 +137,13 @@ static LANGID GetActiveProfileLangId() {
 }
 
 STDMETHODIMP CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
-  LANGID langid = get_language_id();
-  if (langid == TEXTSERVICE_LANGID_HANS) {
-    *pbstrToolTip = SysAllocString(L"左键切换模式，右键打开菜单");
-  } else {
-    *pbstrToolTip = SysAllocString(
-        L"Left-click to switch modes\n\nRight-click for more options");
-  }
-
+  const bool chinese = get_language_id() == TEXTSERVICE_LANGID_HANS;
+  const wchar_t* text;
+  if (chinese)
+    text = ascii_mode ? L"英文模式" : L"中文模式";
+  else
+    text = ascii_mode ? L"English mode" : L"Chinese mode";
+  *pbstrToolTip = SysAllocString(text);
   return (*pbstrToolTip == NULL) ? E_OUTOFMEMORY : S_OK;
 }
 
@@ -154,7 +155,8 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
         ascii_mode ? ID_HRIMETRAY_DISABLE_ASCII : ID_HRIMETRAY_ENABLE_ASCII);
     ascii_mode = !ascii_mode;
     if (_pLangBarItemSink) {
-      _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
+      _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON | TF_LBI_TEXT |
+                                  TF_LBI_TOOLTIP);
     }
   } else if (click == TF_LBI_CLK_RIGHT) {
     /* Open menu */
@@ -192,23 +194,27 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
-  // 接口图标统一用轻韵品牌图标（中/英字形不再显示在托盘），
-  // schema 自定义图标仍然优先。
+  const int cx = GetSystemMetrics(SM_CXSMICON);
+  const int cy = GetSystemMetrics(SM_CYSMICON);
   const std::wstring& custom =
       ascii_mode ? _style.current_ascii_icon : _style.current_zhung_icon;
-  if (custom.empty())
-    *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_HRIME),
-                                IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-                                GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-  else
-    *phIcon = (HICON)LoadImageW(NULL, custom.c_str(), IMAGE_ICON,
-                                GetSystemMetrics(SM_CXSMICON),
-                                GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+  if (!custom.empty()) {
+    *phIcon = (HICON)LoadImageW(NULL, custom.c_str(), IMAGE_ICON, cx, cy,
+                                LR_LOADFROMFILE);
+  } else {
+    UINT id;
+    if (ascii_mode)
+      id = IsTaskbarDarkMode() ? IDI_EN_DARK : IDI_EN;
+    else
+      id = IsTaskbarDarkMode() ? IDI_ZH_DARK : IDI_ZH;
+    *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(id), IMAGE_ICON, cx,
+                                cy, 0);
+  }
   return (*phIcon == NULL) ? E_FAIL : S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
-  *pbstrText = SysAllocString(L"HRime 输入法");
+  *pbstrText = SysAllocString(ascii_mode ? L"英" : L"中");
   return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
 }
 
@@ -247,7 +253,8 @@ void CLangBarItemButton::UpdateHRimeStatus(hrime::Status stat) {
     _current_schema_ascii_icon = _style.current_ascii_icon;
   }
   if (_pLangBarItemSink) {
-    _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
+    _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON | TF_LBI_TEXT |
+                                TF_LBI_TOOLTIP);
   }
 }
 

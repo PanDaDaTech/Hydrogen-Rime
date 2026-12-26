@@ -284,13 +284,6 @@ static int CustomInstall(bool installing) {
     return 1;
   }
 
-  ret = SetRegKeyValue(HKEY_CURRENT_USER, KEY, L"Hant",
-                       (profile == L"hant" ? 1 : 0), REG_DWORD, false);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_BY_IDS(IDS_STR_ERR_WRITE_HANT, IDS_STR_INSTALL_FAILED,
-               MB_ICONERROR | MB_OK);
-    return 1;
-  }
   // When the installer drives this run (/i), it restarts HRimeServer and
   // runs HRimeDeployer /deploy itself right after; spawning a second
   // (racing) deployment here would double the slowest install step. Only

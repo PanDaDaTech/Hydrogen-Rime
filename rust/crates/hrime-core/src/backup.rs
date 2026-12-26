@@ -1,8 +1,4 @@
 //! 整机备份与还原：整个用户目录（`build` 缓存、旧的留底与旧备份除外）。
-//! 对应 C++ `SettingsActions.cpp` 的 `ExportBackup` / `RestoreBackup`。
-//!
-//! 还原只做覆盖写入，不删备份里没有的文件；覆盖前先把当前状态留一份到
-//! 用户目录下的 `_before_restore_<时间>`。
 
 use std::path::{Path, PathBuf};
 

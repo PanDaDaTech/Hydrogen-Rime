@@ -1,8 +1,4 @@
 //! 与 C++ `include/HRimeIPCData.h` 对齐的运行时数据模型。
-//!
-//! `CandidateInfo` 与 `UIStyle` 会用 Boost 文本归档发回 TSF（见 `archive.rs`），
-//! 字段名与声明顺序和 C++ 结构体一致，方便对照；字符串在 Rust 侧用 UTF-8 的
-//! `String`，归档时按 UTF-16 code unit 计数和输出（C++ 是 `std::wstring`）。
 
 /// 文本高亮属性类型，值对应 C++ `TextAttributeType`。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

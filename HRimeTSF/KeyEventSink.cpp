@@ -8,6 +8,15 @@ static hrime::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
 
+static bool IsContextWritable(ITfContext* context) {
+  if (!context)
+    return false;
+  TF_STATUS status = {};
+  if (FAILED(context->GetStatus(&status)))
+    return false;
+  return (status.dwDynamicFlags & TF_SD_READONLY) == 0;
+}
+
 // 按键诊断日志限流：每个宿主进程最多每 2 秒记一条。
 static void LogKeyEvent(WPARAM wParam, int state) {
   static DWORD last_log = 0;
@@ -101,6 +110,10 @@ STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
                                      LPARAM lParam,
                                      BOOL* pfEaten) {
   _fTestKeyUpPending = FALSE;
+  if (!IsContextWritable(pContext)) {
+    *pfEaten = FALSE;
+    return S_OK;
+  }
   if (_fTestKeyDownPending) {
     *pfEaten = TRUE;
     return S_OK;
@@ -117,6 +130,11 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
                                  LPARAM lParam,
                                  BOOL* pfEaten) {
   _fTestKeyUpPending = FALSE;
+  if (!IsContextWritable(pContext)) {
+    _fTestKeyDownPending = FALSE;
+    *pfEaten = FALSE;
+    return S_OK;
+  }
   if (_fTestKeyDownPending) {
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
@@ -132,6 +150,10 @@ STDMETHODIMP HRimeTSF::OnTestKeyUp(ITfContext* pContext,
                                    LPARAM lParam,
                                    BOOL* pfEaten) {
   _fTestKeyDownPending = FALSE;
+  if (!IsContextWritable(pContext)) {
+    *pfEaten = FALSE;
+    return S_OK;
+  }
   if (_fTestKeyUpPending) {
     *pfEaten = TRUE;
     return S_OK;
@@ -148,6 +170,11 @@ STDMETHODIMP HRimeTSF::OnKeyUp(ITfContext* pContext,
                                LPARAM lParam,
                                BOOL* pfEaten) {
   _fTestKeyDownPending = FALSE;
+  if (!IsContextWritable(pContext)) {
+    _fTestKeyUpPending = FALSE;
+    *pfEaten = FALSE;
+    return S_OK;
+  }
   if (_fTestKeyUpPending) {
     _fTestKeyUpPending = FALSE;
     *pfEaten = TRUE;

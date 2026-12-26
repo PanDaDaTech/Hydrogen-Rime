@@ -1,15 +1,4 @@
 //! HRime 命名管道 IPC 的协议层：管道名、命令号、客户端与共享的消息模型。
-//!
-//! 对齐 C++ `include/HRimeIPC.h` 与 `HRimeIPC/PipeChannel.cpp`：客户端往
-//! `\\.\pipe\<用户名>\HRimeNamedPipe` 写一条 12 字节的
-//! `PipeMessage { msg, wParam, lParam }`，服务端回一个 4 字节 DWORD
-//! （带数据时后面跟 UTF-16 正文）。
-//!
-//! 模块划分：
-//! - `lib`：管道名、命令号、命名互斥量、客户端 `Client` 与维护会话 `Session`
-//! - `server`：服务端 `accept` / 收消息 / 回消息
-//! - `protocol`：响应文本（`action=` 头 + `key=value` 行 + `.`）
-//! - `model` / `archive`：候选窗数据模型与 Boost 文本归档输出
 
 #![cfg(windows)]
 

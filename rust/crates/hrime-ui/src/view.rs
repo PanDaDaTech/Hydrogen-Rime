@@ -1,5 +1,4 @@
-//! 候选窗视图模型：把 `hrime_ipc::model::Context` 与 `UIStyle` 整理成渲染层
-//! 需要的候选项，字段含义与 C++ `Layout` / `HRimePanel` 消费的数据一致。
+//! 候选窗视图模型。
 
 use hrime_ipc::model::{Context, LayoutType, UIStyle};
 

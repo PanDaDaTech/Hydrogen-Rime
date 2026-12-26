@@ -1,12 +1,4 @@
-//! CPUI 候选窗窗口：状态共享、事件循环与绘制。
-//!
-//! 每个 `hrime::UI` 实例对应一个 [`UiHandle`]：它起一个独立线程跑 CPUI 的
-//! 窗口循环（`cpui::run` 的窗口带 `focused(false)` / `skip_taskbar`，不抢
-//! 焦点、不进任务栏），TSF 线程通过共享状态与 [`Waker`] 驱动它。
-//!
-//! 鼠标交互（点击选词、滚轮翻页、悬停高亮）在 CPUI 线程判定后经 C 回调交回
-//! C++ 薄胶水，后者用 `PostMessage` 转到 TSF 线程再调原来的 `UICallbackFunc`，
-//! 保持与旧版窗口同线程回调的语义。
+//! CPUI 候选窗窗口、交互与绘制。
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};

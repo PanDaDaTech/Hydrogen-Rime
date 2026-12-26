@@ -1,17 +1,4 @@
-﻿# Trim the bundled oh-my-rime data to the components Hydrogen-Rime ships.
-#
-# Hydrogen-Rime bundles the 白霜拼音 word lists (via the rime_mint schema id)
-# plus Wubi 86. oh-my-rime's schemas still reference parts we do not ship:
-#   - radical_pinyin / wubi98_mint / stroke  (reverse lookup)
-#   - melt_eng / cn_en                       (English and mixed input)
-# Those references have to go as well; otherwise Rime logs missing-dependency
-# errors on every deploy and the leftover keys open empty candidate lists.
-#
-# Also narrows default.yaml's schema_list to the schemes that actually exist,
-# so a fresh deployment does not advertise removed schemes.
-#
-# Usage: powershell -ExecutionPolicy Bypass -File trim_data.ps1 <data-dir>
-
+﻿# Trim oh-my-rime data to the bundled schemas and remove unused files.
 param(
   [Parameter(Mandatory = $true)][string]$DataDir
 )
@@ -143,3 +130,23 @@ if (Test-Path -LiteralPath $openccPath) {
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
   Write-Output 'trimmed opencc files'
 }
+
+# ---- unused data files ----------------------------------------------------
+$junk = @(
+  'ibus_rime.yaml',
+  'squirrel.yaml',
+  'key_bindings.yaml',
+  'punctuation.yaml',
+  'rime.lua',
+  'dicts/rime_mint.artists.dict.yaml',
+  'dicts/rime_mint.famous.dict.yaml',
+  'lua/autocap_filter.lua',
+  'lua/aux_code_filter.lua',
+  'lua/reduce_english_filter.lua',
+  'lua/tag_user_dict.lua'
+)
+foreach ($rel in $junk) {
+  Remove-Item -LiteralPath (Join-Path $DataDir $rel) -Force -ErrorAction SilentlyContinue
+}
+Remove-Item -LiteralPath (Join-Path $DataDir 'lua/aux_code') -Recurse -Force -ErrorAction SilentlyContinue
+Write-Output 'removed unused data files'

@@ -1,12 +1,4 @@
 //! librime 的 C ABI 声明。
-//!
-//! 只声明设置程序会用到的函数，但 `RimeApi` / `RimeLeversApi` 两个函数表
-//! 按 librime 子模块（`1c23358`）的 `src/rime_api.h` 与
-//! `src/rime_levers_api.h` 完整、按原顺序列出：C 结构体的字段靠偏移定位，
-//! 漏一个或顺序错了后面全错位。`lib.rs` 的布局测试把关键字段的偏移写死，
-//! 抄错会直接测试失败。
-//!
-//! 运行期通过 `GetProcAddress` 拿 `rime_get_api`，不静态链接 `rime.lib`。
 
 #![allow(non_camel_case_types)]
 

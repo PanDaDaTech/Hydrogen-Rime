@@ -1,10 +1,4 @@
-//! 轻韵 HRime 算法服务入口：加载 librime、初始化处理器，然后循环接受命名管道
-//! 连接。每条连接一个线程，处理请求时用互斥锁串行访问处理器（与 C++
-//! `HRimeServerImpl` 的 `g_api_mutex` 一致）。
-//!
-//! 命令行与 C++ `HRimeServer.cpp` 对齐：`/userdir` 打开用户目录，`/hrimedir`
-//! 打开程序目录，`/ascii` / `/nascii` 切英文状态，`/q` / `/quit` 退出正在运行
-//! 的服务；无参数启动时若已有服务在跑，先让它退出再接管。
+//! 算法服务入口。
 
 #![windows_subsystem = "windows"]
 

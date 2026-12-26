@@ -24,21 +24,23 @@ use crate::pipe_name;
 
 const BUFFER_SIZE: u32 = 64 * 1024;
 const MESSAGE_SIZE: usize = 12;
-/// winbase.h 的 `PIPE_REJECT_REMOTE_CLIENTS`：管道只允许本机会话连接。
+/// winbase.h 的 `PIPE_REJECT_REMOTE_CLIENTS`：只允许本机会话连接。
+/// 注意它是 **dwPipeMode** 的标志（第三参数），不是 dwOpenMode；放进 dwOpenMode
+/// 会让 CreateNamedPipeW 直接报 ERROR_INVALID_PARAMETER，服务就再也建不出管道。
 const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
 
 /// 给命名管道一个显式安全描述符。
 ///
-/// `CreateNamedPipeW` 用默认描述符时，管道只对 Administrators / SYSTEM 开放；
-/// 而安装器是提权运行的，它拉起的服务进程创建出来的管道属主是
-/// Administrators，普通权限的 TSF 客户端（Explorer、Edge 等）连
-/// `CreateFileW` 都会被拒访——表现为安装后要注销、等开机自启的普通权限服务
-/// 起来才能打字 / 打开设置。这里显式允许 Everyone 读写，服务即使在提权上下文
-/// 里跑，普通进程也能连上。
+/// 两个问题叠在一起会让提权上下文里的服务「普通权限客户端连不上」：
+/// 1. 默认 DACL 只对 Administrators / SYSTEM 开放，属主又是 Administrators；
+/// 2. 高完整性进程创建的管道带 High 强制完整性标签，普通权限（Medium）客户端
+///    受 Mandatory Integrity Control 限制不能写。
+/// 这里给 Everyone 读写，并把强制完整性标签降到 Low（允许向低/同级写入），
+/// 服务即使在提权上下文里跑，Explorer / Edge 里的 TSF 也能立刻连上。
 fn pipe_security() -> SECURITY_ATTRIBUTES {
     static DESCRIPTOR: OnceLock<usize> = OnceLock::new();
     let descriptor = *DESCRIPTOR.get_or_init(|| {
-        let sddl = wide("D:(A;;GRGW;;;WD)");
+        let sddl = wide("D:(A;;GRGW;;;WD)S:(ML;;NW;;;LW)");
         let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -121,8 +123,11 @@ pub fn accept() -> Option<Connection> {
     let handle = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
-            PIPE_ACCESS_DUPLEX | PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_MESSAGE
+                | PIPE_READMODE_MESSAGE
+                | PIPE_WAIT
+                | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             BUFFER_SIZE,
             BUFFER_SIZE,
@@ -238,5 +243,34 @@ mod tests {
     #[test]
     fn rejects_short_frame() {
         assert!(parse_request(&[0u8; 8]).is_none());
+    }
+
+    #[test]
+    fn pipe_attributes_are_accepted_by_windows() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Pipes::CreateNamedPipeW;
+
+        let name = wide(r"\\.\pipe\HRimePipeSelfTest");
+        let sa = pipe_security();
+        assert!(!sa.lpSecurityDescriptor.is_null());
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_MESSAGE
+                    | PIPE_READMODE_MESSAGE
+                    | PIPE_WAIT
+                    | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                BUFFER_SIZE,
+                BUFFER_SIZE,
+                0,
+                &sa,
+            )
+        };
+        assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
+        unsafe {
+            CloseHandle(handle);
+        }
     }
 }

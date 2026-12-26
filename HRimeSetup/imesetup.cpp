@@ -324,7 +324,9 @@ int uninstall_ime_file(const std::wstring& ext,
   GetSystemDirectoryW(path, _countof(path));
   std::wstring imePath(path);
   imePath += L"\\hrime" + ext;
-  if (func)
+  // 按架构拆包的安装包只会放部分文件：不存在的文件不再尝试反注册，
+  // 否则系统组件注册工具会因找不到 DLL 返回失败，把整个卸载顶成退出码 1。
+  if (func && file_exists(imePath))
     retval += func(imePath, false, false, false, profile, silent);
   delete_file(imePath);
   if (is_wow64()) {
@@ -335,13 +337,13 @@ int uninstall_ime_file(const std::wstring& ext,
       return 1;
     }
 
-    if (func)
+    if (func && file_exists(imePath))
       retval += func(imePath, false, true, false, profile, silent);
     if (is_arm64_machine()) {
       WCHAR sysarm32[MAX_PATH];
       if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
         std::wstring imePathARM32 = std::wstring(sysarm32) + L"\\hrime" + ext;
-        if (func)
+        if (func && file_exists(imePathARM32))
           retval += func(imePathARM32, false, true, true, profile, silent);
         delete_file(imePathARM32);
       }

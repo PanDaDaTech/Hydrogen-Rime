@@ -49,8 +49,10 @@ HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
       // callback on a UI thread) forever.
       _ThrowCode(ERROR_PIPE_BUSY);
     }
-    ::WaitNamedPipe(name, 500);
-    waited += 500;
+    // 轮询间隔调短：服务端每次只放一个管道实例，多个进程同时激活 TSF 时
+    // 每 500ms 才看一眼会白等最多半秒；50ms 粒度仍受 1s 总超时约束。
+    ::WaitNamedPipe(name, 50);
+    waited += 50;
   }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {

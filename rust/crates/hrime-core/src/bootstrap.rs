@@ -126,7 +126,9 @@ pub fn create_default_custom_settings(user_dir: &Path, input_mode: &str) {
 }
 
 /// 词语联想：按输入模式给对应方案写 `enable_word_completion` /
-/// `enable_completion`（内容没变就不落盘，避免 mtime 让 rime 重编 prism）。
+/// `enable_completion`。只在文件不存在/为空时落默认值：用户之后在设置页改过
+/// 这里就不再覆盖（以前每次打开设置页都会把用户选择改回安装器默认值，还会
+/// 刷新文件时间让下次启动重编方案）。
 pub fn create_schema_custom_settings(user_dir: &Path, input_mode: &str, word_assoc: bool) {
     let schemas: &[&str] = match input_mode {
         INPUT_MODE_PY => &[PINYIN_SCHEMA],
@@ -140,7 +142,7 @@ pub fn create_schema_custom_settings(user_dir: &Path, input_mode: &str, word_ass
     for schema in schemas {
         let path = user_dir.join(format!("{schema}.custom.yaml"));
         let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        if existing == content {
+        if !existing.trim().is_empty() {
             continue;
         }
         let _ = std::fs::write(&path, &content);
@@ -227,11 +229,12 @@ mod tests {
         let wubi = std::fs::read_to_string(dir.join("wubi86_jidian.custom.yaml")).unwrap();
         assert!(pinyin.contains("enable_word_completion: false"));
         assert!(wubi.contains("enable_completion: false"));
+        // 已存在的自定义（用户在设置页里改过的）不再被安装器默认值覆盖。
         create_schema_custom_settings(&dir, "py", true);
-        assert!(dir.join("rime_mint.custom.yaml").is_file());
         assert!(std::fs::read_to_string(dir.join("rime_mint.custom.yaml"))
             .unwrap()
-            .contains("enable_word_completion: true"));
+            .contains("enable_word_completion: false"));
+        assert!(dir.join("rime_mint.custom.yaml").is_file());
     }
 
     #[test]

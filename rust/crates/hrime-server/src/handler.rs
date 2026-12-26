@@ -175,6 +175,24 @@ impl Handler {
         self.push_tray();
     }
 
+    /// 服务启动后在后台预热一次 librime：创建临时会话并读一遍状态/上下文，
+    /// 让首个 TSF 客户端不必在激活时同步等方案词典（五笔混输要加载 19MB 的
+    /// 白霜词表）加载完。失败或维护中都直接跳过。
+    pub fn prewarm(&mut self) {
+        if self.disabled {
+            return;
+        }
+        let session = self.rime.create_session();
+        if session == 0 {
+            crate::log_line!("prewarm: create_session failed");
+            return;
+        }
+        let _ = self.rime.get_status(session);
+        let _ = self.rime.get_context(session);
+        self.rime.destroy_session(session);
+        crate::log_line!("prewarm: done");
+    }
+
     /// 把当前活动会话（没有会话就用基础样式）的托盘相关状态推给托盘线程。
     /// 与 `HRimeTrayIconState::From(style, status)` 取同一组字段。
     fn push_tray(&self) {
@@ -210,46 +228,13 @@ impl Handler {
         self.sessions.get(&ipc_id).map(|s| s.rime_session)
     }
 
-    /// 处理一条管道消息，返回（响应首部 DWORD，响应正文）；同时记录请求日志，
-    /// 下次排查「TSF 连上了但没反应」时能直接看到请求有没有到这里。
+    /// 处理一条管道消息，返回（响应首部 DWORD，响应正文）。
+    ///
+    /// 这里不再逐条写诊断日志：按键、焦点、光标位置都会经过这条热路径，而且
+    /// 处理期间还握着全局 handler 锁；在开了实时防护的机器上每次写日志都会
+    /// 把整条输入/菜单链路拖慢。启动、部署、托盘菜单、退出等低频事件仍记。
     pub fn handle(&mut self, request: &Request) -> (u32, String) {
-        let (result, body) = self.handle_inner(request);
-        if request.msg != HRIME_IPC_ECHO {
-            let name = match request.msg {
-                HRIME_IPC_START_SESSION => "start_session",
-                HRIME_IPC_END_SESSION => "end_session",
-                HRIME_IPC_PROCESS_KEY_EVENT => "key",
-                HRIME_IPC_SHUTDOWN_SERVER => "shutdown",
-                HRIME_IPC_FOCUS_IN => "focus_in",
-                HRIME_IPC_FOCUS_OUT => "focus_out",
-                HRIME_IPC_UPDATE_INPUT_POS => "input_pos",
-                HRIME_IPC_START_MAINTENANCE => "start_maintenance",
-                HRIME_IPC_END_MAINTENANCE => "end_maintenance",
-                HRIME_IPC_COMMIT_COMPOSITION => "commit",
-                HRIME_IPC_CLEAR_COMPOSITION => "clear",
-                HRIME_IPC_TRAY_COMMAND => "tray_command",
-                HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE => "select_candidate",
-                HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE => "highlight_candidate",
-                HRIME_IPC_CHANGE_PAGE => "change_page",
-                HRIME_IPC_NOTIFY_SYNC_DONE => "notify_sync_done",
-                _ => "unknown",
-            };
-            crate::log_line!(
-                "req {} msg=0x{:x} w={} l={} -> {} body={}B{}",
-                name,
-                request.msg,
-                request.w_param,
-                request.l_param,
-                result,
-                body.len(),
-                if request.msg == HRIME_IPC_START_SESSION {
-                    format!(" client={}", request.body.trim().replace('\n', " | "))
-                } else {
-                    String::new()
-                }
-            );
-        }
-        (result, body)
+        self.handle_inner(request)
     }
 
     fn handle_inner(&mut self, request: &Request) -> (u32, String) {
@@ -326,10 +311,10 @@ impl Handler {
                     hrime_ipc::TRAY_MENU_DISABLE_ASCII => {
                         self.set_option(request.l_param, "ascii_mode", false);
                     }
-                    hrime_ipc::TRAY_MENU_SETTINGS => launch_deployer(None),
-                    hrime_ipc::TRAY_MENU_DICT_MANAGEMENT => launch_deployer(Some("/dict")),
-                    hrime_ipc::TRAY_MENU_SYNC => launch_deployer(Some("/sync")),
-                    hrime_ipc::TRAY_MENU_DEPLOY => launch_deployer(Some("/deploy")),
+                    hrime_ipc::TRAY_MENU_SETTINGS => crate::launcher::launch_deployer(None),
+                    hrime_ipc::TRAY_MENU_DICT_MANAGEMENT => crate::launcher::launch_deployer(Some("/dict")),
+                    hrime_ipc::TRAY_MENU_SYNC => crate::launcher::launch_deployer(Some("/sync")),
+                    hrime_ipc::TRAY_MENU_DEPLOY => crate::launcher::launch_deployer(Some("/deploy")),
                     hrime_ipc::TRAY_MENU_QUIT => self.shutdown_server(),
                     _ => {}
                 }
@@ -812,22 +797,6 @@ impl Handler {
         self.push_tray();
         Some(body)
     }
-}
-
-/// 拉起安装目录里的 `HRimeDeployer.exe`（与 C++ `HRimeServerApp` 的菜单处理器一致）：
-/// 无参数打开设置窗口，`/deploy` 重新部署，`/dict` 用户词典页，`/sync` 同步。
-fn launch_deployer(args: Option<&str>) {
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
-    else {
-        return;
-    };
-    let mut command = std::process::Command::new(dir.join("HRimeDeployer.exe"));
-    if let Some(args) = args {
-        command.arg(args);
-    }
-    let _ = command.spawn();
 }
 
 fn build_candidate_info(style: &UIStyle, ctx: &ContextSnapshot) -> CandidateInfo {

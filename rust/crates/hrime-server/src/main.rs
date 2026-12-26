@@ -308,6 +308,17 @@ fn main() {
     }
 
     hrime_server::log_line!("pipe listening");
+    // 后台预热默认方案的词典/引擎，避免首个 TSF 进程激活时同步等待加载。
+    {
+        let warm_handler = Arc::clone(&handler);
+        std::thread::spawn(move || {
+            let mut guard = match warm_handler.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.prewarm();
+        });
+    }
     while !shutdown.load(Ordering::SeqCst) {
         let Some(connection) = hrime_ipc::server::accept() else {
             std::thread::sleep(Duration::from_millis(50));

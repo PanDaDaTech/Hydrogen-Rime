@@ -1747,6 +1747,7 @@ fn focus_existing_settings() {
 }
 
 fn main() -> Result<(), cpui::Error> {
+    let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(|arg| arg.to_ascii_lowercase());
     crate::log_line!("start args={:?}", args);
@@ -1763,6 +1764,7 @@ fn main() -> Result<(), cpui::Error> {
     let user_dir = paths::user_data_dir();
     let _ = std::fs::create_dir_all(&user_dir);
     hrime_core::bootstrap::prepare_user_dir(&user_dir);
+    crate::log_line!("user dir ready in {}ms", started.elapsed().as_millis());
 
     let mut page = Page::Appearance;
     match first.as_deref() {
@@ -1817,9 +1819,14 @@ fn main() -> Result<(), cpui::Error> {
         }
     }
 
+    let loaded = std::time::Instant::now();
     let mut app = Deployer::load();
     app.page = page;
-    crate::log_line!("creating settings window");
+    crate::log_line!(
+        "settings loaded in {}ms, creating window (total {}ms)",
+        loaded.elapsed().as_millis(),
+        started.elapsed().as_millis()
+    );
     cpui::run(
         Options::new("轻韵 HRime 设置")
             .size(960, 640)

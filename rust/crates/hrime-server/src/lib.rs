@@ -9,6 +9,7 @@
 #![cfg(windows)]
 
 pub mod handler;
+pub mod launcher;
 pub mod logging;
 pub mod notify;
 pub mod style;

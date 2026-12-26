@@ -13,6 +13,7 @@
 #include "ResponseParser.h"
 #include <cstdarg>
 #include <cstdio>
+#include <vector>
 
 // 诊断日志：追加写 %TEMP%\hrime_tsf.log。TSF 跑在任意宿主进程里，出问题时
 // 靠它回答「这个进程有没有加载新代码、有没有连上服务、按键有没有被吃掉」。
@@ -32,21 +33,28 @@ void TSFLog(const char* fmt, ...) {
     return;
   if (n >= (int)sizeof(line))
     n = (int)sizeof(line) - 1;
-  static wchar_t path[MAX_PATH] = {0};
-  if (path[0] == 0) {
+  // 句柄进程内常开复用：以前每打一条日志都要 open/append/close，在开了
+  // 实时防护的机器上会把每次激活/按键都拖慢；现在只在首次打开一次。
+  static SRWLOCK lock = SRWLOCK_INIT;
+  static HANDLE handle = INVALID_HANDLE_VALUE;
+  static bool opened = false;
+  AcquireSRWLockExclusive(&lock);
+  if (!opened) {
+    opened = true;
     wchar_t temp[MAX_PATH] = {0};
-    if (GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH) == 0)
-      return;
-    swprintf(path, MAX_PATH, L"%ls\\hrime_tsf.log", temp);
+    if (GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH) != 0) {
+      wchar_t path[MAX_PATH] = {0};
+      swprintf(path, MAX_PATH, L"%ls\\hrime_tsf.log", temp);
+      handle = CreateFileW(path, FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
   }
-  HANDLE h = CreateFileW(path, FILE_APPEND_DATA,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, NULL);
-  if (h == INVALID_HANDLE_VALUE)
-    return;
-  DWORD written = 0;
-  WriteFile(h, line, (DWORD)n, &written, NULL);
-  CloseHandle(h);
+  if (handle != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    WriteFile(handle, line, (DWORD)n, &written, NULL);
+  }
+  ReleaseSRWLockExclusive(&lock);
 }
 
 static void error_message(const WCHAR* msg) {
@@ -242,11 +250,14 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   if (InServerBackoff())
     return S_OK;
   if (!m_client.Echo()) {
-    // Server unreachable: back off and try to bring one up, instead of
-    // stalling this (UI) thread on every focus change.
-    EnterServerBackoff(2);
-    _EnsureServerRunning();
-    return S_OK;
+    // 只是本进程还没建会话（新激活/刚切过窗口）时，马上重连一次；只有
+    // 连不上服务才退避并尝试拉起服务，不能再让每次焦点变化都白等 2 秒。
+    _Reconnect();
+    if (!m_client.Echo()) {
+      EnterServerBackoff(2);
+      _EnsureServerRunning();
+      return S_OK;
+    }
   }
   m_client.ProcessKeyEvent(0);
   hrime::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
@@ -336,17 +347,15 @@ void HRimeTSF::_EnsureServerRunning() {
   }
   last_attempt = now;
   // A running-but-busy server cannot be helped by spawning another one
-  // (the server is single-instance anyway). 连续两次发现「有进程但管道连不上」
-  // 时还是再拉一次：服务启动时会让旧实例退出，旧进程真的卡死时也能接管。
-  static int unreachable_attempts = 0;
+  // (the server is single-instance anyway; the new process would shut the
+  // old one down and start from a cold dictionary cache, which feels like
+  // the IME is gone for several seconds). Only spawn when none is running.
   int servers = CountServerProcess();
-  if (servers > 0 && unreachable_attempts == 0) {
-    unreachable_attempts++;
-    TSFLog("ensure_server: %d HRimeServer process(es) exist but pipe unreachable; retry later",
+  if (servers > 0) {
+    TSFLog("ensure_server: %d HRimeServer process(es) exist but pipe unreachable; skip spawn",
            servers);
     return;
   }
-  unreachable_attempts++;
   HANDLE hMutex = CreateMutex(NULL, TRUE, L"HRimeDeployerExclusiveMutex");
   bool deployer_running = (GetLastError() == ERROR_ALREADY_EXISTS);
   if (hMutex)
@@ -356,10 +365,23 @@ void HRimeTSF::_EnsureServerRunning() {
     return;
   }
   std::wstring dir = _GetRootDir();
-  TSFLog("ensure_server: spawning server from dir=%ls servers=%d", dir.c_str(), servers);
-  std::thread th([dir]() {
-    ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(), NULL,
-                  dir.c_str(), SW_HIDE);
+  std::wstring exe = dir + L"\\HRimeServer.exe";
+  TSFLog("ensure_server: spawning %ls", exe.c_str());
+  // 直接 CreateProcess 拉起服务，不再绕 start_service.bat（cmd.exe 启动明显
+  // 更慢，服务晚一秒可用，首个 TSF 进程就多卡一秒）。
+  std::thread th([exe, dir]() {
+    std::vector<wchar_t> cmd(exe.begin(), exe.end());
+    cmd.push_back(0);
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {0};
+    if (CreateProcessW(exe.c_str(), cmd.data(), NULL, NULL, FALSE, 0, NULL,
+                       dir.c_str(), &si, &pi)) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
   });
   th.detach();
 }

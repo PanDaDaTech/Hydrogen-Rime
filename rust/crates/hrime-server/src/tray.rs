@@ -545,20 +545,6 @@ fn run_balloon_click(shared: &TrayShared) {
     }
 }
 
-fn launch_deployer(args: Option<&str>) {
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
-    else {
-        return;
-    };
-    let mut command = std::process::Command::new(dir.join("HRimeDeployer.exe"));
-    if let Some(args) = args {
-        command.arg(args);
-    }
-    let _ = command.spawn();
-}
-
 /// 与 C++ `HRimeServerApp::SetupMenuHandlers` 一致：托盘里只有设置、部署、退出
 /// 三项，且都直接动作（不经过 librime）。
 fn run_menu_command(id: u32) {
@@ -569,8 +555,8 @@ fn run_menu_command(id: u32) {
                 client.shutdown_server();
             }
         }
-        hrime_ipc::TRAY_MENU_SETTINGS => launch_deployer(None),
-        hrime_ipc::TRAY_MENU_DEPLOY => launch_deployer(Some("/deploy")),
+        hrime_ipc::TRAY_MENU_SETTINGS => crate::launcher::launch_deployer(None),
+        hrime_ipc::TRAY_MENU_DEPLOY => crate::launcher::launch_deployer(Some("/deploy")),
         _ => {}
     }
 }

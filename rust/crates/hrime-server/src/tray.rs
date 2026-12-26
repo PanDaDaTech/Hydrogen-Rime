@@ -330,6 +330,20 @@ fn select_icon(mode: Mode, dark: bool, state: &TrayState, size: i32) -> Option<H
     icon_from_ico(bytes, size)
 }
 
+/// `NOTIFYICONDATAW` 在 32 位 Windows 上按 1 字节对齐打包，不能对它的定长
+/// 字符数组取引用（E0793），统一走裸指针复制。
+///
+/// # Safety
+/// `dst` 必须指向至少 `cap` 个可写的 `u16`。
+unsafe fn copy_wide(dst: *mut u16, cap: usize, src: &[u16]) {
+    let len = src.len().min(cap);
+    if len > 0 {
+        unsafe {
+            std::ptr::copy_nonoverlapping(src.as_ptr(), dst, len);
+        }
+    }
+}
+
 fn shell_notify(hwnd: HWND, icon: HICON, tip: &str, message: u32) -> bool {
     unsafe {
         let mut data: NOTIFYICONDATAW = std::mem::zeroed();
@@ -340,8 +354,8 @@ fn shell_notify(hwnd: HWND, icon: HICON, tip: &str, message: u32) -> bool {
         data.uCallbackMessage = WM_TRAY_NOTIFY;
         data.hIcon = icon;
         let tip_wide = wide(tip);
-        let len = tip_wide.len().min(data.szTip.len());
-        data.szTip[..len].copy_from_slice(&tip_wide[..len]);
+        // szTip 容量 128（含结尾 NUL）
+        copy_wide(std::ptr::addr_of_mut!(data.szTip).cast::<u16>(), 128, &tip_wide);
         Shell_NotifyIconW(message, &data) != 0
     }
 }
@@ -365,11 +379,14 @@ fn shell_info(hwnd: HWND, icon: HICON, text: &str) -> bool {
         data.hIcon = icon;
         data.dwInfoFlags = NIIF_INFO;
         let body = wide(text);
-        let body_len = body.len().min(data.szInfo.len());
-        data.szInfo[..body_len].copy_from_slice(&body[..body_len]);
+        // szInfo 容量 256、szInfoTitle 容量 64（均含结尾 NUL）
+        copy_wide(std::ptr::addr_of_mut!(data.szInfo).cast::<u16>(), 256, &body);
         let title = wide(ime_name());
-        let title_len = title.len().min(data.szInfoTitle.len());
-        data.szInfoTitle[..title_len].copy_from_slice(&title[..title_len]);
+        copy_wide(
+            std::ptr::addr_of_mut!(data.szInfoTitle).cast::<u16>(),
+            64,
+            &title,
+        );
         Shell_NotifyIconW(NIM_MODIFY, &data) != 0
     }
 }

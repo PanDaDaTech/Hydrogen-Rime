@@ -11,8 +11,8 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` / `SettingsActions.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
 | `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/`、`HRimeIPCServer/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
 | `hrime-rime` | `HRimeDeployer/Configurator.cpp`、`RimeWithHRime/RimeWithHRime.cpp` 里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
-| `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口 |
-| `hrime-ui` | `HRimeUI`（候选窗） | 已在迁移：候选窗视图模型 + CPUI 绘制的演示窗口；未迁移：TSF 进程内桥接、D2D 级排版与交互 |
+| `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
+| `hrime-ui` | `HRimeUI`（候选窗） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
 | `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作，部署与词典操作直接调 librime；支持 `/deploy`、`/sync`、`/dict`、`/install`、`/?` 命令行，启动前执行首次部署引导（旧配置迁移、按安装器选择写 default/方案 patch、补齐 Win11 主题） |
 
 ## 外观页目前接了什么
@@ -108,15 +108,29 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   尚未迁移：候选窗窗口（`_UpdateUI`、`_ShowMessage` 的 schema / option 窗内提示）。
 - C++ 侧原本未被入口调用的 `HRimeService`（Windows 服务模式）属于死代码，已删除。
 
-## 候选窗（hrime-ui，迁移中）
+## 候选窗（hrime-ui）
 
-- `view.rs`：`CandidateView::from_context(&Context, &UIStyle)` 生成候选项
-  （序号/候选词/注释/高亮，`show_comment` 关闭时注释为空），方向按
-  `layout_type` 归为横排/竖排/竖排文字。
-- `main.rs`：CPUI 演示窗口，读用户当前配色与字号画一份示例上下文，用来先看
-  排版和配色；窗口无边框、置顶、不抢焦点、不进任务栏。
-- 尚未迁移：TSF 进程内以 C ABI 接入（`hrime::UI` → Rust 静态库）、鼠标点选与
-  滚轮翻页、D2D 级排版细节与亚克力/阴影边缘效果。
+- `protocol.rs`：C++ 薄胶水交来的 `Context + Status + UIStyle` 二进制状态
+  （`HRUI` v1，UTF-16 字符串 + 小端整数），带编解码往返单测。
+- `layout.rs`：纯布局计算（横排换行、竖排注释列对齐、预编辑/辅助行、分页
+  指示符、阴影/边框留白、`hilite_padding` 高亮框），可在单测里用假测量函数验证。
+- `window.rs`：每个 `hrime::UI` 一个 CPUI 线程跑无边框透明候选窗；
+  `canvas` 自绘背景/圆角/阴影/文字/高亮/分页；鼠标点击、悬停（HILITE 回调 /
+  SEMI_HILITE 本地）、滚轮翻页、点分页经 C 回调交回；`ShowWithTimeout` 自动
+  隐藏；按光标矩形避让屏幕工作区、下方放不下时翻到上方并上报 `IsReposition`。
+- `lib.rs`：导出 `hrime_ui_*` C ABI；C++ `HRimeUI/HRimeUI.cpp` 只做状态序列化、
+  DLL 加载（按进程架构找 `hrime_ui_x64.dll` / `hrime_ui_ARM64.dll` /
+  `hrime_ui.dll`）与消息窗口回调转发。
+- `main.rs`：保留的演示窗口（读当前配色画示例上下文）。
+- 与旧实现的差异：竖排文字暂按竖排处理（未逐字旋转）、字体使用 CPUI 界面
+  字体（不按 `font_face` 切换）、全屏输入法布局与预览窗拖拽未做。
+
+## 安装包
+
+`install.nsi` 按 `HRIME_ARCH=x64|x86|arm64` 分别产出带架构后缀的三个安装包；
+CI 的 `build` job 编译对应目标的 Rust 三件套到 `output\rust\<arch>\`
+（`HRimeServer.exe`、`HRimeDeployer.exe`、`hrime_ui.dll`），再由安装脚本打进去。
+候选窗 DLL 由安装脚本放进系统目录，TSF 按自身架构加载。
 
 ## 构建
 

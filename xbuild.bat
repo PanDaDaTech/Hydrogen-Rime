@@ -207,14 +207,31 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
 )
 if %build_installer% == 1 (
+  rem 安装包里的 Rust 三件套由 CI 事先放到 output\rust\<arch>\；
+  rem 没有就跳过，避免 xmake 变体在本地裸编时直接失败。
+  if exist output\rust\x64\HRimeServer.exe (
+    call :make_installer x64
+    if errorlevel 1 goto error
+    if not defined HRIME_X64_ONLY (
+      call :make_installer x86
+      if errorlevel 1 goto error
+      call :make_installer arm64
+      if errorlevel 1 goto error
+    )
+  ) else (
+    echo [installer] rust binaries not staged, skip installer
+  )
+)
+goto end
+
+:make_installer
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DHRIME_VERSION=%HRIME_VERSION% ^
   /DHRIME_BUILD=%HRIME_BUILD% ^
   /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  /DHRIME_ARCH=%1 ^
   output\install.nsi
-  if errorlevel 1 goto error
-)
-goto end
+  exit /b %errorlevel%
 
 :clean
   if exist build (

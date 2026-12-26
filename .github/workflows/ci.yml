@@ -90,19 +90,22 @@ jobs:
             rust/target/release/hrime-deployer.exe
             rust/target/release/hrime-server.exe
             rust/target/release/hrime-ui.exe
+            rust/target/release/hrime_ui.dll
           if-no-files-found: error
 
   build:
     needs: lint
-    if: ${{ github.ref != 'refs/heads/rust-cpui' }}
+    # rust-cpui 分支上 lint 被跳过；!cancelled() 让本 job 不因 needs 被跳过而
+    # 一起跳过，用来验证 C++ 薄胶水与安装包。
+    if: ${{ !cancelled() }}
     runs-on: windows-2022
     env:
       boost_version: 1.84.0
       BOOST_ROOT: ${{ github.workspace }}\deps\boost_1_84_0
       SDKVER: 10.0.19041.0
-      # 日常 push 只编 x64（约省一半编译量）；打 tag 时才是全量 + 安装包。
-      # 安装包要打包 Win32\ 产物，所以 x64-only 时也不能编它。
-      HRIME_X64_ONLY: ${{ github.ref_type != 'tag' && '1' || '' }}
+      # 日常 push 只编 x64（约省一半编译量）；打 tag 或手动触发时才出全量
+      # 三个架构的安装包（X64 / X86 / Arm64）。
+      HRIME_X64_ONLY: ${{ github.ref_type != 'tag' && !(github.ref == 'refs/heads/rust-cpui' && github.event_name == 'workflow_dispatch') && '1' || '' }}
     strategy:
       matrix:
         variant: [msbuild, xmake]
@@ -202,6 +205,60 @@ jobs:
         if: matrix.variant == 'xmake'
         uses: xmake-io/github-action-setup-xmake@v1
 
+      # 安装包里的算法服务 / 部署器 / 候选窗 DLL 三件套：按需编 x64，全量时再编
+      # x86 与 arm64，并暂存到 output\rust\<arch>\ 供 install.nsi 打包。
+      - name: Install Rust
+        if: matrix.variant == 'msbuild'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc, aarch64-pc-windows-msvc
+
+      - name: Cache cargo (installer)
+        if: matrix.variant == 'msbuild'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-cargo-installer-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build Rust components
+        if: matrix.variant == 'msbuild'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location rust
+          $targets = @('x86_64-pc-windows-msvc')
+          if (-not $env:HRIME_X64_ONLY) {
+            $targets += @('i686-pc-windows-msvc', 'aarch64-pc-windows-msvc')
+          }
+          foreach ($t in $targets) {
+            cargo build --release -p hrime-server -p hrime-deployer -p hrime-ui --target $t
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed for $t" }
+          }
+          $arch = @{
+            'x86_64-pc-windows-msvc' = 'x64'
+            'i686-pc-windows-msvc' = 'x86'
+            'aarch64-pc-windows-msvc' = 'arm64'
+          }
+          foreach ($t in $targets) {
+            $src = Join-Path 'target' "$t\release"
+            $dst = Join-Path '..\output\rust' $arch[$t]
+            New-Item -ItemType Directory -Force -Path $dst | Out-Null
+            Copy-Item (Join-Path $src 'hrime-server.exe') (Join-Path $dst 'HRimeServer.exe') -Force
+            Copy-Item (Join-Path $src 'hrime-deployer.exe') (Join-Path $dst 'HRimeDeployer.exe') -Force
+            Copy-Item (Join-Path $src 'hrime_ui.dll') (Join-Path $dst 'hrime_ui.dll') -Force
+            if ($t -eq 'x86_64-pc-windows-msvc') {
+              # ARM64 系统里 x64 的 TSF 也要加载对应架构的候选窗 DLL
+              Copy-Item (Join-Path $src 'hrime_ui.dll') (Join-Path $dst 'hrime_ui_x64.dll') -Force
+            }
+          }
+          Pop-Location
+
       - name: Build HRime
         shell: pwsh
         id: build_hrime
@@ -236,17 +293,36 @@ jobs:
         shell: powershell
         timeout-minutes: 5
         run: |
-          $installer = Get-Item .\output\archives\hrime*-installer.exe
+          $installer = Get-ChildItem .\output\archives\hrime*-X64-installer.exe | Select-Object -First 1
           .\test\TestHRimeUpgrade.ps1 -Installer $installer.FullName
 
-      - name: Upload artifacts
+      # 安装包产物按 X64 → X86 → Arm64 分别上传，各自只含对应架构。
+      - name: Upload artifact X64
         if: matrix.variant == 'msbuild'
         uses: actions/upload-artifact@v6
         with:
-          name: hrime-artifact-${{ env.git_ref_name }}
+          name: hrime-${{ env.git_ref_name }}-X64
           if-no-files-found: error
           path: |
-            .\output\archives\hrime*.exe
+            .\output\archives\hrime*-X64-installer.exe
+
+      - name: Upload artifact X86
+        if: matrix.variant == 'msbuild' && env.HRIME_X64_ONLY == ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: hrime-${{ env.git_ref_name }}-X86
+          if-no-files-found: error
+          path: |
+            .\output\archives\hrime*-X86-installer.exe
+
+      - name: Upload artifact Arm64
+        if: matrix.variant == 'msbuild' && env.HRIME_X64_ONLY == ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: hrime-${{ env.git_ref_name }}-Arm64
+          if-no-files-found: error
+          path: |
+            .\output\archives\hrime*-Arm64-installer.exe
 
       # Release-only steps (run on tags or master)
       - name: Extract changelog

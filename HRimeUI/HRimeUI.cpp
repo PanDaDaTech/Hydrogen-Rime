@@ -24,6 +24,16 @@ typedef void* (*HwndFn)(UiHandle);
 const UINT kCallbackMessage = WM_APP + 0x4A1;
 
 HMODULE LoadUiModule() {
+  // 系统目录里可能同时有多个架构的候选窗 DLL（ARM64 的 System32 里还放着
+  // x64 的 hrime_ui_x64.dll），先按当前进程架构挑带后缀的名字再退回通用名。
+#if defined(_M_X64)
+  const wchar_t* const variant = L"hrime_ui_x64.dll";
+#elif defined(_M_ARM64)
+  const wchar_t* const variant = L"hrime_ui_ARM64.dll";
+#else
+  const wchar_t* const variant = nullptr;
+#endif
+  std::wstring directory;
   HMODULE self = nullptr;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -35,12 +45,23 @@ HMODULE LoadUiModule() {
       std::wstring full(path, length);
       const size_t pos = full.find_last_of(L"\\/");
       if (pos != std::wstring::npos) {
-        const std::wstring candidate =
-            full.substr(0, pos + 1) + L"hrime_ui.dll";
-        if (HMODULE module = LoadLibraryW(candidate.c_str())) {
-          return module;
-        }
+        directory = full.substr(0, pos + 1);
       }
+    }
+  }
+  if (variant) {
+    if (!directory.empty()) {
+      if (HMODULE module = LoadLibraryW((directory + variant).c_str())) {
+        return module;
+      }
+    }
+    if (HMODULE module = LoadLibraryW(variant)) {
+      return module;
+    }
+  }
+  if (!directory.empty()) {
+    if (HMODULE module = LoadLibraryW((directory + L"hrime_ui.dll").c_str())) {
+      return module;
     }
   }
   return LoadLibraryW(L"hrime_ui.dll");

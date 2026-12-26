@@ -253,12 +253,14 @@ if %build_arm64% == 1 (
 
 if %build_installer% == 1 (
   call :prebuilt_deploy
-  "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
-  /DHRIME_VERSION=%HRIME_VERSION% ^
-  /DHRIME_BUILD=%HRIME_BUILD% ^
-  /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
-  output\install.nsi
+  call :make_installer x64
   if errorlevel 1 goto error
+  if not defined HRIME_X64_ONLY (
+    call :make_installer x86
+    if errorlevel 1 goto error
+    call :make_installer arm64
+    if errorlevel 1 goto error
+  )
 )
 
 goto end
@@ -299,6 +301,17 @@ rem 失败不影响出包（拿不到缓存就是回到老样子）。
     rd /s /q "%PREBUILT_DIR%" 2>nul
   )
   goto :eof
+
+rem -------------------------------------------------------------------------
+rem 按架构出安装包：install.nsi 用 HRIME_ARCH 决定打包哪套组件
+:make_installer
+  "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
+  /DHRIME_VERSION=%HRIME_VERSION% ^
+  /DHRIME_BUILD=%HRIME_BUILD% ^
+  /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  /DHRIME_ARCH=%1 ^
+  output\install.nsi
+  exit /b %errorlevel%
 
 rem -------------------------------------------------------------------------
 rem build boost

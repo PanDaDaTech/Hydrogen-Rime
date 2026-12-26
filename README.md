@@ -20,12 +20,13 @@
 
 | 模式 | 方案 |
 | :--- | :--- |
-| 纯拼音 | 薄荷拼音 `rime_mint`（默认主方案） |
-| 纯五笔 | 五笔 86 `wubi86_jidian` |
-| 混输（默认） | 五笔 86 + 薄荷拼音，五笔方案内可直接用拼音反查、混打 |
+| 纯拼音 | 白霜拼音 `rime_mint`（默认主方案，词库来自 rime-frost） |
+| 纯五笔 | 五笔 86 `wubi86_jidian`（极点五笔码表） |
+| 混输（默认） | 五笔混输：五笔 86 + 白霜拼音，五笔方案内可直接用拼音反查、混打 |
 
-- 词库使用 [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice) 的字表与基础词库，体积更小。
-- 只内置薄荷拼音与五笔 86；小鹤双拼、五笔 98、部件拼音、地球拼音、九宫格均已移除，薄荷方案里对它们的反查引用也一并裁掉。
+- 拼音词库参考 [清风输入法](https://github.com/huanfeng/WindInput) 的取用：使用 [白霜拼音 rime-frost](https://github.com/gaboolic/rime-frost) 的 `8105`、`41448`、`base`、`ext`、`others`、`corrections` 词表；五笔 86 码表来自 [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)（极点五笔）。
+- 方案标识沿用 `rime_mint` 以兼容已有用户配置，方案菜单显示名改为「白霜拼音」。
+- 只内置白霜拼音与五笔 86；小鹤双拼、五笔 98、部件拼音、地球拼音、九宫格均已移除，方案里对它们的反查引用也一并裁掉。
 - **不内置英文方案**（`melt_eng`）与中英混输：需要输入英文时直接用系统的英文键盘或 `Shift` 切换即可，候选窗不会再混进英文词条。
 - 「词语联想」可在安装时勾选，也可安装后重新运行安装选项修改。
 
@@ -39,7 +40,7 @@
 
 - 服务端不再拒绝 `SYSTEM` 用户，PE 的 SYSTEM 桌面可以直接运行算法服务。
 - `cmd.exe` / `conhost.exe` 默认不再强制英文模式，命令行里也能直接打中文。
-- 安装器不再结束 `ctfmon.exe` / `explorer.exe`，安装后不会强制重启外壳；需要让新 TSF DLL 立刻生效时，注销或重启一次即可。
+- 安装器不再结束 `ctfmon.exe`；交互安装结束时会重启 `explorer.exe`，让已加载旧 TSF DLL 的资源管理器立刻换上新版（静默安装不碰桌面，便于写进 PE 启动脚本）。
 - 安装器提供静默参数，便于写进 PE 启动脚本。
 
 ### 稳定性
@@ -105,7 +106,9 @@ build.bat arm64 installer
 ## 致谢
 
 - [Rime](https://rime.im/) / [小狼毫](https://github.com/rime/weasel)：输入法引擎与 Windows 前端。
-- [雾凇拼音](https://github.com/iDvel/rime-ice)、[薄荷拼音](https://github.com/Mintimate/oh-my-rime)：词库与方案。
+- [白霜拼音 rime-frost](https://github.com/gaboolic/rime-frost)：拼音词库；[极点五笔 rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)：五笔 86 码表。
+- [薄荷拼音 oh-my-rime](https://github.com/Mintimate/oh-my-rime)：方案配置与 Lua 扩展。
+- [清风输入法 WindInput](https://github.com/huanfeng/WindInput)：词库取用参考。
 - 上游作者佛振（式恕堂）及所有 Rime 贡献者。
 
 ## 许可

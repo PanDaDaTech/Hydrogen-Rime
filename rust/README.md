@@ -38,7 +38,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - 样式键表迁自 `include/HRimeStyleKeys.h`（除配色外 19 项）：布尔 → `switch`，
   枚举 → `segmented`，整数 → `slider`（范围与旧窗口 `RangeForKey` 一致），
   文本（`label_format` / `mark_text`）→ `text_input`；基础配置缺键时按表里的默认值。
-- 输入页：方案三选一（拼音 / 五笔 86 / 混输）写 `default.custom.yaml` 的
+- 输入页：方案三选一（拼音 / 五笔 86 / 五笔混输）写 `default.custom.yaml` 的
   `schema_list`（混输强制五笔在前）；词语联想写两个方案的
   `translator/enable_word_completion` + `enable_completion`；用户词频写两个方案的
   `translator/enable_user_dict`；标点配对、编码显示、内联编码、悬停、托盘等样式键。

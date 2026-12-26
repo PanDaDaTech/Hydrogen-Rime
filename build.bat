@@ -392,19 +392,19 @@ rem ---------------------------------------------------------------------------
   del /q output\data\melt_eng.schema.yaml output\data\melt_eng.dict.yaml 2>nul
   del /q output\data\dicts\rime_ice.en.dict.yaml output\data\dicts\rime_ice.en_ext.dict.yaml 2>nul
   del /q output\data\dicts\rime_ice.cn_en*.txt 2>nul
-  rem replace the mint pinyin dictionaries with rime-ice's (smaller) word lists
-  if exist rime-ice-src rmdir /s /q rime-ice-src
-  git clone --depth 1 https://github.com/iDvel/rime-ice rime-ice-src
+  rem replace the mint pinyin dictionaries with 白霜拼音 (rime-frost) core word
+  rem lists: 8105 / 41448 / base / ext / others / corrections（与清风输入法取用一致）
+  if exist rime-frost-src rmdir /s /q rime-frost-src
+  git clone --depth 1 https://github.com/gaboolic/rime-frost rime-frost-src
   if errorlevel 1 goto error
   if not exist output\data\cn_dicts mkdir output\data\cn_dicts
-  copy /y rime-ice-src\cn_dicts\8105.dict.yaml output\data\cn_dicts\ >nul
-  copy /y rime-ice-src\cn_dicts\base.dict.yaml output\data\cn_dicts\ >nul
-  copy /y rime-ice-src\cn_dicts\others.dict.yaml output\data\cn_dicts\ >nul
+  del /q output\data\cn_dicts\*.* 2>nul
+  for %%f in (8105 41448 base ext others corrections) do copy /y rime-frost-src\cn_dicts\%%f.dict.yaml output\data\cn_dicts\ >nul
   copy /y "%HRIME_ROOT%\resource\rime_mint.dict.yaml" output\data\rime_mint.dict.yaml >nul
-  rmdir /s /q rime-ice-src
+  rmdir /s /q rime-frost-src
   rem drop the big mint/wanxiang and unused dictionaries
   del /q output\data\dicts\rime_mint.chars.dict.yaml output\data\dicts\rime_mint.base.dict.yaml output\data\dicts\rime_mint.correlation.dict.yaml output\data\dicts\rime_mint.compatible.dict.yaml output\data\dicts\rime_mint.places.dict.yaml output\data\dicts\rime_mint.ext.dict.yaml 2>nul
-  del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt 2>nul
+  del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt output\data\dicts\rime_ice.others.dict.yaml 2>nul
   del /q output\data\dicts\wubi98_base.dict.yaml 2>nul
   rem enable wubi <-> pinyin mixed input: let abc_segmentor also tag rime_mint
   if exist output\data\wubi86_jidian.schema.yaml (
@@ -415,7 +415,7 @@ rem ---------------------------------------------------------------------------
       echo     - rime_mint
     )
   )
-  rem 上游 rime-ice 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
+  rem 上游 oh-my-rime 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
   rem 只读 hrime.yaml，那份留着没人读、还容易被当成有效配置去改，直接删掉。
   if exist output\data\weasel.yaml del /q output\data\weasel.yaml
   copy /y "%HRIME_ROOT%\resource\hrime.yaml" output\data\hrime.yaml >nul

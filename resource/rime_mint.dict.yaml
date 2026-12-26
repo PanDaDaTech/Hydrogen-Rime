@@ -1,19 +1,21 @@
 # Rime dictionary
 # encoding: utf-8
 #
-# rime_mint dictionary, backed by the rime-ice (雾凇拼音) word lists.
-# Kept under the name rime_mint because the oh-my-rime wubi schemas use it for
-# their built-in Pinyin mixed input.
+# rime_mint dictionary, backed by the 白霜拼音 (rime-frost) word lists.
+# Kept under the name rime_mint because the oh-my-rime schemas (and existing
+# user profiles) use it for Pinyin candidates and Wubi-Pinyin mixed input.
 ---
 name: rime_mint
-version: "2026-01-26"
+version: "2026-12-26"
 sort: by_weight
 use_preset_vocabulary: false
 import_tables:
-  - cn_dicts/8105     # 字表
-  - cn_dicts/base     # 基础词库
-  - cn_dicts/others   # 杂项
+  - cn_dicts/8105        # 通用规范汉字表
+  - cn_dicts/41448       # 大字表（生僻字扩展）
+  - cn_dicts/base        # 基础词库
+  - cn_dicts/ext         # 扩展词库
+  - cn_dicts/others      # 容错词（多音字异读）
+  - cn_dicts/corrections # 错音词
   - dicts/custom_simple
   - dicts/other_kaomoji
-  - dicts/rime_ice.others
 ...

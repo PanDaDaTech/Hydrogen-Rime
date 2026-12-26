@@ -781,13 +781,13 @@ impl Deployer {
                         let changed = ui.segmented(&mut self.schema_mode).children(|group| {
                             group.item(SchemaMode::Pinyin, "拼音");
                             group.item(SchemaMode::Wubi, "五笔 86");
-                            group.item(SchemaMode::Mixed, "混输");
+                            group.item(SchemaMode::Mixed, "五笔混输");
                         });
                         if changed {
                             self.status = "方案已选，点「保存」写入".to_string();
                         }
                     });
-                    ui.text("混输时五笔为主方案，拼音走反查，两种编码都能直接打").muted();
+                    ui.text("五笔混输以五笔为主方案，拼音（白霜词库）走反查，两种编码都能直接打").muted();
                     ui.row().gap(12).items_center().children(|ui| {
                         ui.text("临时切换");
                         ui.text("Ctrl + `").muted();
@@ -1421,11 +1421,11 @@ fn app_schema_options(current: &str) -> Vec<(String, String)> {
     let mut options = vec![
         (
             schemas::PINYIN_SCHEMA.to_string(),
-            "拼音 (rime_mint)".to_string(),
+            "拼音 · 白霜词库 (rime_mint)".to_string(),
         ),
         (
             schemas::WUBI_SCHEMA.to_string(),
-            "五笔 86 (wubi86_jidian)".to_string(),
+            "五笔 86 · 极点词库 (wubi86_jidian)".to_string(),
         ),
     ];
     if !current.is_empty() && !options.iter().any(|(value, _)| value == current) {

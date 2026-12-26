@@ -1,7 +1,7 @@
-# Trim the bundled oh-my-rime data to the components Hydrogen-Rime ships.
+﻿# Trim the bundled oh-my-rime data to the components Hydrogen-Rime ships.
 #
-# Hydrogen-Rime only bundles the Mint pinyin scheme plus Wubi 86. oh-my-rime's
-# schemas still reference parts we do not ship:
+# Hydrogen-Rime bundles the 白霜拼音 word lists (via the rime_mint schema id)
+# plus Wubi 86. oh-my-rime's schemas still reference parts we do not ship:
 #   - radical_pinyin / wubi98_mint / stroke  (reverse lookup)
 #   - melt_eng / cn_en                       (English and mixed input)
 # Those references have to go as well; otherwise Rime logs missing-dependency
@@ -44,6 +44,12 @@ foreach ($name in $schemas) {
     exit 1
   }
   $text = Read-Text $schemaPath
+
+  # 方案标识沿用 rime_mint 以兼容已有用户配置，显示名换成白霜拼音。
+  if ($name -eq 'rime_mint.schema.yaml') {
+    $text = $text.Replace('name: 薄荷拼音-全拼输入', 'name: 白霜拼音')
+    $text = $text.Replace('Mintimate的薄荷拼音方案。', '白霜拼音词库（rime-frost），方案标识沿用 rime_mint 以兼容旧配置。')
+  }
 
   # Drop whole top-level blocks (definition + its indented body).
   # Keep it line-based: a dotall match would swallow the rest of the file.

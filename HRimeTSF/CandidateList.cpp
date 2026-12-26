@@ -263,6 +263,10 @@ HWND CCandidateList::_GetActiveWnd() {
 
   if (w == NULL)
     w = ::GetFocus();
+  // XAML / UWP 宿主的 ITfContextView::GetWnd 常返回空，TSF 线程 GetFocus
+  // 也可能拿不到；退到前台窗口，至少让候选窗挂到宿主窗口而不是完全无主。
+  if (w == NULL)
+    w = ::GetForegroundWindow();
   return w;
 }
 

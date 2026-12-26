@@ -195,9 +195,6 @@ struct UiApp {
     hover_local: Option<usize>,
     last_pointer: Option<(f32, f32)>,
     pressed_item: Option<usize>,
-    /// 每次由隐藏切到显示时重新把窗口顶到最上层（某些宿主里仅靠创建时的
-    /// always_on_top 不够，Explorer 搜索栏的候选窗会被压在下面）。
-    topmost_pending: bool,
     logged_show: bool,
 }
 
@@ -214,7 +211,6 @@ impl UiApp {
             hover_local: None,
             last_pointer: None,
             pressed_item: None,
-            topmost_pending: false,
             logged_show: false,
         }
     }
@@ -441,18 +437,15 @@ impl App for UiApp {
             if self.shown {
                 app.hide_window(Window::MAIN);
                 self.shown = false;
-                self.topmost_pending = false;
             }
             return;
         }
         if visible && !self.shown {
             app.show_window(Window::MAIN);
             self.shown = true;
-            self.topmost_pending = true;
         } else if !visible && self.shown {
             app.hide_window(Window::MAIN);
             self.shown = false;
-            self.topmost_pending = false;
         }
     }
 
@@ -568,6 +561,14 @@ impl App for UiApp {
                 }
             }
         }
+        if !preview && cursor_phys.is_none() {
+            // 既没有光标矩形也没有可用 owner（罕见宿主）时，至少落在主屏
+            // 工作区里，不能留在屏幕外 (-10000,-10000) 让人以为没显示。
+            if let Some(monitor) = ui.window_monitor() {
+                want_x = monitor.work_area.x + 120.0;
+                want_y = monitor.work_area.y + 120.0;
+            }
+        }
         if !self.logged_show {
             self.logged_show = true;
             crate::log_ui(&format!(
@@ -594,10 +595,12 @@ impl App for UiApp {
             ui.set_window_size(plan_w, plan_h);
             self.last_size = Some((plan_w, plan_h));
         }
-        if self.native_hwnd != 0 && self.topmost_pending {
+        // 宿主（Explorer 搜索框的搜索建议弹层等）可能在我们之后弹出新的置顶
+        // 窗口；原 C++ 每次跟随光标都重新 SetWindowPos(HWND_TOPMOST)，这里同样
+        // 每帧都顶一次（不激活、不改位置和大小）。
+        if self.native_hwnd != 0 {
             #[cfg(windows)]
             bring_to_top(self.native_hwnd);
-            self.topmost_pending = false;
         }
         {
             let mut inner = self.shared.lock();
@@ -822,21 +825,25 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
     let outer_radius = style.round_corner_ex.max(0) as f32;
     let radius = style.round_corner.max(0) as f32;
 
-    // 阴影：C++ 用 D2D 模糊，这里没有模糊 API，用多层递减的同心圆角叠加
-    // 近似出边缘渐淡的软阴影；只铺单块不透明阴影会像多出来一圈灰边。
+    // 阴影：C++ 用 D2D 高斯模糊（标准差 = shadow_radius，向外约 2σ 渐隐）。
+    // 这里没有模糊 API，用 16 层由外向内缩进的同心圆角叠加：外层先铺、越靠
+    // 内容层数越多，形成向外渐淡的软阴影，范围覆盖布局预留的 shadow 边距。
     if style.shadow_radius > 0 {
         let shadow = to_color(style.shadow_color);
         if shadow.a > 0.0 {
             let blur = style.shadow_radius as f32;
-            let base_x = plan.content.x + style.shadow_offset_x as f32 - blur * 0.5;
-            let base_y = plan.content.y + style.shadow_offset_y as f32 - blur * 0.5;
-            let base_w = plan.content.w + blur;
-            let base_h = plan.content.h + blur;
-            let steps = 8usize;
+            // 布局给的阴影留白约 1.5 * shadow_radius + 偏移；铺太宽会被窗口边界
+            // 硬裁出一条边，取 1.5 倍正好落在预留范围内。
+            let spread = blur * 1.5;
+            let base_x = plan.content.x + style.shadow_offset_x as f32 - spread;
+            let base_y = plan.content.y + style.shadow_offset_y as f32 - spread;
+            let base_w = plan.content.w + spread * 2.0;
+            let base_h = plan.content.h + spread * 2.0;
+            let steps = 16usize;
             let layer_alpha = shadow.a / steps as f32;
             for step in 0..steps {
                 let t = step as f32 / (steps - 1) as f32;
-                let inset = blur * 0.5 * t;
+                let inset = spread * t;
                 let w = (base_w - inset * 2.0).max(0.0);
                 let h = (base_h - inset * 2.0).max(0.0);
                 let layer = Color {
@@ -847,7 +854,7 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
                 };
                 p.rounded(
                     Rect::new(base_x + inset, base_y + inset, w, h),
-                    (outer_radius + blur * 0.5 - inset).max(0.0),
+                    (outer_radius + spread - inset).max(0.0),
                     layer,
                 );
             }

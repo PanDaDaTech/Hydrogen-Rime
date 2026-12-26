@@ -192,8 +192,11 @@ STDMETHODIMP HRimeTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
                                   DWORD dwFlags) {
   {
     wchar_t mod[MAX_PATH] = {0};
+    wchar_t exe[MAX_PATH] = {0};
     GetModuleFileNameW(g_hInst, mod, MAX_PATH);
-    TSFLog("activate tsfdiag1 flags=%lu module=%ls", (unsigned long)dwFlags, mod);
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    TSFLog("activate tsfdiag1 flags=%lu module=%ls exe=%ls",
+           (unsigned long)dwFlags, mod, exe);
   }
   LoadHRimeLogLevelFromRegistry();
   com_ptr<ITfDocumentMgr> pDocMgrFocus;

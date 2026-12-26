@@ -68,6 +68,10 @@ pub unsafe extern "C" fn hrime_ui_set_owner(handle: *mut UiHandle, owner: *mut c
             .owner
             .swap(owner as isize, std::sync::atomic::Ordering::SeqCst);
         if previous != owner as isize {
+            // 换了宿主窗口就把上一个窗口的光标矩形作废：新宿主（比如 Explorer
+            // 搜索框）还没给出几何时，宁可按新 owner 兜底定位，也不要留在旧
+            // 程序的光标位置。
+            ui.shared.lock().input_phys = None;
             log_ui(&format!("set_owner 0x{:x} -> 0x{:x}", previous as usize, owner as usize));
         }
         ui.shared.wake();

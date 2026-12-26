@@ -4,6 +4,21 @@
 #include "ResponseParser.h"
 #include "CandidateList.h"
 
+#include <cstdio>
+
+namespace {
+// 组合启动/写入失败在部分宿主（Explorer 搜索框等）里会静默丢字；限流记一笔
+// 方便下次对照 hrime_tsf.log 判断是 TSF 组合被拒还是提交范围写失败。
+void LogCompositionFailure(const char* what, HRESULT hr) {
+  static DWORD last = 0;
+  const DWORD now = GetTickCount();
+  if (last != 0 && now - last < 2000)
+    return;
+  last = now;
+  TSFLog("%s failed hr=0x%08lx", what, (unsigned long)hr);
+}
+}  // namespace
+
 /* Start Composition */
 class CStartCompositionEditSession : public CEditSession {
  public:
@@ -25,21 +40,34 @@ STDMETHODIMP CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
   HRESULT hr = E_FAIL;
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
-  if (_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                (LPVOID*)&pInsertAtSelection) != S_OK)
+  hr = _pContext->QueryInterface(IID_ITfInsertAtSelection,
+                                 (LPVOID*)&pInsertAtSelection);
+  if (hr != S_OK) {
+    LogCompositionFailure("start: ITfInsertAtSelection", hr);
     return hr;
-  if (pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0,
-                                                &pRangeComposition) != S_OK)
+  }
+  hr = pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0,
+                                                &pRangeComposition);
+  if (hr != S_OK) {
+    LogCompositionFailure("start: InsertTextAtSelection", hr);
     return hr;
+  }
 
   com_ptr<ITfContextComposition> pContextComposition;
   com_ptr<ITfComposition> pComposition;
-  if (_pContext->QueryInterface(IID_ITfContextComposition,
-                                (LPVOID*)&pContextComposition) != S_OK)
+  hr = _pContext->QueryInterface(IID_ITfContextComposition,
+                                 (LPVOID*)&pContextComposition);
+  if (hr != S_OK) {
+    LogCompositionFailure("start: ITfContextComposition", hr);
     return hr;
-  if ((pContextComposition->StartComposition(
-           ec, pRangeComposition, _pTextService, &pComposition) == S_OK) &&
-      (pComposition != NULL)) {
+  }
+  hr = pContextComposition->StartComposition(ec, pRangeComposition,
+                                             _pTextService, &pComposition);
+  if (hr != S_OK || pComposition == NULL) {
+    LogCompositionFailure("start: StartComposition", hr);
+    return hr;
+  }
+  {
     _pTextService->_SetComposition(pComposition);
 
     /* set selection */
@@ -156,90 +184,96 @@ class CGetTextExtentEditSession : public CEditSession {
   bool _enhancedPosition;
 };
 
-STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
-  com_ptr<ITfInsertAtSelection> pInsertAtSelection;
-  com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
-  RECT rc;
-  BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+namespace {
+void LogTextExtFailure() {
+  static DWORD last = 0;
+  const DWORD now = GetTickCount();
+  if (last != 0 && now - last < 2000)
+    return;
+  last = now;
+  TSFLog("text_ext failed: keep previous position");
+}
+}  // namespace
 
-  if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                       (LPVOID*)&pInsertAtSelection)))
-    return E_FAIL;
+STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
+  com_ptr<ITfRange> pRange;
+  TF_SELECTION selection = {};
+  ULONG nSelection = 0;
   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
                                      &nSelection)))
     return E_FAIL;
+  com_ptr<ITfRange> selectionRange;
+  if (selection.range != nullptr)
+    selectionRange.Attach(selection.range);
 
-  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
+  if (_pComposition != nullptr &&
+      _pComposition->GetRange(&pRange) == S_OK && pRange != nullptr) {
+    // 宿主（尤其是长句/Explorer 搜索框）对空折叠范围经常拿不到 TextExt；
+    // 折叠到组合开头后再取 1 个字符的窄范围，和 weasel-rs 的做法一致。
     pRange->Collapse(ec, TF_ANCHOR_START);
-  } else {
-    // composition end
-    // note: selection.range is always an empty range
-    pRange = selection.range;
-  }
-
-  bool from_text_ext = false;
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
-      (rc.left != 0 || rc.top != 0)) {
-    from_text_ext = true;
-  } else {
-    // 有些宿主（例如 Explorer 搜索框）拿不到 TextExt 或返回全零矩形；
-    // 这时退回视图窗口的位置，至少让候选窗贴着宿主显示，而不是留在屏幕外。
-    HWND view = NULL;
-    RECT wr = {0};
-    if (_pContextView->GetWnd(&view) == S_OK && view != NULL &&
-        ::GetWindowRect(view, &wr)) {
-      rc.left = wr.left + 16;
-      rc.right = rc.left + 2;
-      rc.top = wr.bottom - 2;
-      rc.bottom = rc.top + 24;
-    } else {
-      HWND foreground = ::GetForegroundWindow();
-      if (foreground != NULL && ::GetWindowRect(foreground, &wr)) {
-        rc.left = wr.left + 80;
-        rc.right = rc.left + 2;
-        rc.top = wr.top + 96;
-        rc.bottom = rc.top + 24;
-      }
+    BOOL empty = TRUE;
+    if (SUCCEEDED(pRange->IsEmpty(ec, &empty)) && !empty) {
+      LONG shifted = 0;
+      pRange->ShiftEnd(ec, 1, &shifted, NULL);
     }
-    TSFLog("text_ext fallback view=%p rc=%ld,%ld,%ld,%ld", view, rc.left,
-           rc.top, rc.right, rc.bottom);
+  } else {
+    // composition end: selection.range is always an empty range
+    pRange = selectionRange;
   }
-  if (rc.right != rc.left || rc.bottom != rc.top) {
-    // get the foreground window pos and check if rc from GetTextExt is out of
-    // window
-    if (from_text_ext && _enhancedPosition) {
-      HWND hwnd;
-      RECT rcForegroundWindow;
-      hwnd = GetForegroundWindow();
-      ::GetWindowRect(hwnd, &rcForegroundWindow);
+  if (pRange == nullptr) {
+    _pTextService->_FlushPendingUI();
+    return S_OK;
+  }
 
+  RECT rc = {0, 0, 0, 0};
+  BOOL fClipped = TRUE;
+  if (_pContextView == nullptr ||
+      _pContextView->GetTextExt(ec, pRange, &rc, &fClipped) != S_OK) {
+    // 拿不到几何信息就让候选窗保持上一次位置，不能乱跳到前台窗口左上角；
+    // 待更新的界面仍要发布，否则长句输入时候选窗会停在旧内容甚至消失。
+    LogTextExtFailure();
+    _pTextService->_FlushPendingUI();
+    return S_OK;
+  }
+
+  if (rc.right < rc.left)
+    rc.right = rc.left;
+  // 部分宿主（点状锚点）返回零高度矩形；补出一点高度，后续翻转判断才正常。
+  if (rc.bottom <= rc.top)
+    rc.bottom = rc.top + 24;
+
+  if (_enhancedPosition) {
+    const HWND hwnd = ::GetForegroundWindow();
+    RECT rcForegroundWindow = {0};
+    if (hwnd != NULL && ::GetWindowRect(hwnd, &rcForegroundWindow)) {
       if (rc.left < rcForegroundWindow.left ||
           rc.left > rcForegroundWindow.right ||
           rc.top < rcForegroundWindow.top ||
           rc.top > rcForegroundWindow.bottom) {
-        POINT pt;
-        bool hasCaret = ::GetCaretPos(&pt);
-        int offsetx = rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
-        int offsety = rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
+        POINT pt = {0, 0};
+        const bool hasCaret = ::GetCaretPos(&pt) != FALSE;
+        const int offsetx =
+            rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
+        const int offsety =
+            rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
         rc.left += offsetx;
         rc.right += offsetx;
         rc.top += offsety;
         rc.bottom += offsety;
       }
     }
-    _pTextService->_SetCompositionPosition(rc);
   }
+  _pTextService->_SetCompositionPosition(rc);
   return S_OK;
 }
 
 /* Composition Window Handling */
 BOOL HRimeTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   com_ptr<ITfContextView> pContextView;
-  if (pContext->GetActiveView(&pContextView) != S_OK)
+  if (pContext->GetActiveView(&pContextView) != S_OK) {
+    _FlushPendingUI();
     return FALSE;
+  }
   com_ptr<CGetTextExtentEditSession> pEditSession;
   pEditSession.Attach(
       new CGetTextExtentEditSession(this, pContext, pContextView, _pComposition,
@@ -254,19 +288,13 @@ BOOL HRimeTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
 }
 
 void HRimeTSF::_SetCompositionPosition(const RECT& rc) {
-  /* Test if rect is valid.
-   * If it is invalid during CUAS test, we need to apply CUAS workaround */
   if (!_fCUASWorkaroundTested) {
     _fCUASWorkaroundTested = TRUE;
-    if (rc.top == rc.bottom) {
+    if (rc.top == rc.bottom)
       _fCUASWorkaroundEnabled = TRUE;
-      return;
-    }
   }
-  RECT _rc;
-  _rc.left = _rc.right = rc.left;
-  _rc.top = _rc.bottom = rc.bottom;
-  m_client.UpdateInputPosition(rc);
+  // 候选窗现在在 TSF 进程内由 hrime_ui 绘制，位置只需交给本地窗口；
+  // 不再每帧同步发 UPDATE_INPUT_POS 给算法服务（那会卡住 TSF 回调线程）。
   _cand->UpdateInputPosition(rc);
   _FlushPendingUI();
 }
@@ -303,14 +331,22 @@ STDMETHODIMP CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
   std::wstring preedit = _context->preedit.str;
 
   com_ptr<ITfRange> pRangeComposition;
-  if (_pComposition == nullptr)
+  if (_pComposition == nullptr) {
+    LogCompositionFailure("preedit: no composition", E_FAIL);
     return E_FAIL;
-  if ((_pComposition->GetRange(&pRangeComposition)) != S_OK)
+  }
+  HRESULT range_hr = _pComposition->GetRange(&pRangeComposition);
+  if (range_hr != S_OK) {
+    LogCompositionFailure("preedit: GetRange", range_hr);
     return E_FAIL;
+  }
 
-  if ((pRangeComposition->SetText(ec, 0, preedit.c_str(),
-                                  static_cast<LONG>(preedit.length()))) != S_OK)
+  HRESULT set_hr = pRangeComposition->SetText(
+      ec, 0, preedit.c_str(), static_cast<LONG>(preedit.length()));
+  if (set_hr != S_OK) {
+    LogCompositionFailure("preedit: SetText", set_hr);
     return E_FAIL;
+  }
 
   /* TODO: Check the availability and correctness of these values */
   int sel_cursor = -1;
@@ -449,8 +485,10 @@ STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
 
   if (_pComposition == nullptr)
     return E_FAIL;
-  if (FAILED(_pComposition->GetRange(&pRange)))
+  if (FAILED(_pComposition->GetRange(&pRange))) {
+    LogCompositionFailure("commit: GetRange", E_FAIL);
     return E_FAIL;
+  }
 
   std::wstring text = _text;
   bool caret_between = false;  // 光标要停在补出来的这一对中间
@@ -479,9 +517,12 @@ STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
     _pTextService->_ClearAutoPairPending();
 
   if (!text.empty()) {
-    if (FAILED(pRange->SetText(ec, 0, text.c_str(),
-                               static_cast<LONG>(text.length()))))
+    const HRESULT set_hr = pRange->SetText(ec, 0, text.c_str(),
+                                           static_cast<LONG>(text.length()));
+    if (FAILED(set_hr)) {
+      LogCompositionFailure("commit: SetText", set_hr);
       return E_FAIL;
+    }
   }
 
   if (caret_between) {
@@ -603,6 +644,7 @@ STDMETHODIMP HRimeTSF::OnCompositionTerminated(TfEditCookie ecWrite,
   // closed. Only an active, matching composition is an external termination.
   if (!_IsCurrentComposition(pComposition))
     return S_OK;
+  TSFLog("composition terminated by host composing=%d", _status.composing ? 1 : 0);
 
   // A host may terminate the empty TSF composition used for a non-inline
   // preedit. Keep Rime's composing state; the next key will create a fresh

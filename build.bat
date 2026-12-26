@@ -189,7 +189,7 @@ if %build_hrime% == 1 (
   if not exist output\data\essay.txt (
     set build_data=1
   )
-  if not exist output\data\opencc\TSCharacters.ocd* (
+  if not exist output\data\opencc\STCharacters.ocd2 (
     set build_opencc=1
   )
 )
@@ -435,7 +435,10 @@ rem ---------------------------------------------------------------------------
   )
   cd %HRIME_ROOT%
   if not exist output\data\opencc mkdir output\data\opencc
-  copy %HRIME_ROOT%\librime\share\opencc\*.* output\data\opencc\
+  rem 只复制方案引用到的表：s2t.json 需要 STCharacters/STPhrases，emoji 需要三份文本表。
+  rem 日本/港台等其他转换表不打包（trim_data.ps1 也会清理 output\data\opencc 里的旧文件）。
+  for %%f in (s2t.json emoji.json emoji.txt spoken.txt others.txt STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" output\data\opencc\ >nul
+  if errorlevel 1 exit /b 1
   if errorlevel 1 goto error
   exit /b
 

@@ -632,11 +632,14 @@ pub fn compute(
 
     let window_w = (content_w + mx * 2.0 + offset_x * 2.0).max(1.0);
     let window_h = (content_h + my * 2.0 + offset_y * 2.0).max(1.0);
+    // 背景（含边距留白）从 offset 起铺满整个可见卡片：C++ `_contentRect` 是
+    // `_contentSize` 四周各内缩 `offsetX/y`，候选/预编辑则再内缩
+    // `real_margin_x/y`，所以卡片四周要有 margin 留白，不能贴着第一项。
     let content = RectF::new(
-        offset_x + mx,
-        offset_y + my,
-        content_w.max(0.0),
-        content_h.max(0.0),
+        offset_x,
+        offset_y,
+        content_w.max(0.0) + mx * 2.0,
+        content_h.max(0.0) + my * 2.0,
     );
 
     LayoutPlan {

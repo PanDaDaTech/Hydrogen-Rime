@@ -76,6 +76,31 @@ foreach ($name in $schemas) {
   # only produce empty candidate pages; let them pass through to the app.
   $text = [regex]::Replace($text, '(?m)^([ \t]*alphabet:[ \t]*)zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA[ \t]*\r?\n', '${1}zyxwvutsrqponmlkjihgfedcba' + "`r`n")
 
+  if ($name -eq 'wubi86_jidian.schema.yaml') {
+    # 五笔混输：原先的 reverse_lookup_translator@rime_mint 只对单音节拼音有效，
+    # 多音节长句会直接没有候选（候选窗在 inline_preedit 下随之消失）。改用
+    # script_translator@rime_mint，直接复用白霜拼音的整句切词引擎。
+    $text = $text.Replace('- reverse_lookup_translator@rime_mint', '- script_translator@rime_mint')
+    $block = [regex]::Match($text, '(?ms)^rime_mint:\r?\n(?:[ \t]+[^\r\n]*\r?\n)*')
+    if (-not $block.Success) {
+      Write-Error 'missing rime_mint block in wubi86_jidian.schema.yaml'
+      exit 1
+    }
+    $replacement = "rime_mint:`r`n" +
+      "  tag: rime_mint`r`n" +
+      "  dictionary: rime_mint`r`n" +
+      "  prism: rime_mint`r`n" +
+      "  enable_user_dict: false`r`n" +
+      "  enable_completion: true`r`n" +
+      "  enable_sentence: true`r`n" +
+      "  enable_word_completion: true`r`n" +
+      "  initial_quality: 1.0`r`n" +
+      "  spelling_hints: 0`r`n" +
+      "  prefix: `"Up`"`r`n" +
+      "  tips: 〔拼音〕`r`n"
+    $text = $text.Remove($block.Index, $block.Length).Insert($block.Index, $replacement)
+  }
+
   Write-Text $schemaPath $text
   Write-Output "trimmed $name"
 }
@@ -104,4 +129,17 @@ if (Test-Path -LiteralPath $defaultPath) {
   }
   Write-Text $defaultPath ($out -join "`r`n")
   Write-Output "trimmed default.yaml schema_list"
+}
+
+# ---- opencc ---------------------------------------------------------------
+# 只保留当前方案实际引用的简体->繁体与 emoji 所需表；日本/港台等转换表是
+# 旧数据包留下的无用文件，不再随安装包分发。
+$openccPath = Join-Path $DataDir 'opencc'
+if (Test-Path -LiteralPath $openccPath) {
+  $keepOpencc = @('s2t.json', 'emoji.json', 'emoji.txt', 'spoken.txt',
+                  'others.txt', 'STCharacters.ocd2', 'STPhrases.ocd2')
+  Get-ChildItem -LiteralPath $openccPath -File |
+    Where-Object { $keepOpencc -notcontains $_.Name } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+  Write-Output 'trimmed opencc files'
 }

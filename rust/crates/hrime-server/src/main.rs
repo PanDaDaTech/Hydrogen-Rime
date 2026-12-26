@@ -17,6 +17,152 @@ use std::time::Duration;
 use hrime_core::paths;
 use hrime_server::handler::Handler;
 
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(windows)]
+use windows_sys::Win32::Security::{
+    DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenElevation, TokenPrimary,
+    TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken, LOGON_WITH_PROFILE,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+};
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+#[cfg(windows)]
+fn token_elevated(token: HANDLE) -> bool {
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut size = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            std::ptr::addr_of_mut!(elevation).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+    };
+    ok != 0 && elevation.TokenIsElevated != 0
+}
+
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    let mut token: HANDLE = std::ptr::null_mut();
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if ok == 0 {
+        return false;
+    }
+    let elevated = token_elevated(token);
+    unsafe {
+        CloseHandle(token);
+    }
+    elevated
+}
+
+/// 用桌面 shell（explorer.exe）的令牌重启自己成普通权限，成功返回 true。
+///
+/// 安装器是提权运行的，直接 `Exec HRimeServer.exe` 会让服务也带着管理员令牌；
+/// 这样一来命名管道、托盘图标、候选窗都处在高完整性级别，普通权限的 TSF
+/// 客户端（Explorer、Edge）连不上管道，右键设置也发不过来，只能注销等开机
+/// 自启的普通权限服务——所以服务发现自己在提权上下文时主动降权重启。
+#[cfg(windows)]
+fn relaunch_as_shell_user() -> bool {
+    if !is_elevated() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(shell, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let mut shell_token: HANDLE = std::ptr::null_mut();
+        let ok = OpenProcessToken(
+            process,
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+            &mut shell_token,
+        );
+        CloseHandle(process);
+        if ok == 0 {
+            return false;
+        }
+        // 桌面 shell 自己也是提权进程时不再降权，避免反复拉起自己。
+        if token_elevated(shell_token) {
+            CloseHandle(shell_token);
+            return false;
+        }
+        let mut primary: HANDLE = std::ptr::null_mut();
+        let ok = DuplicateTokenEx(
+            shell_token,
+            TOKEN_ALL_ACCESS,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        );
+        CloseHandle(shell_token);
+        if ok == 0 {
+            return false;
+        }
+        let exe_wide: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut cmdline: Vec<u16> = std::iter::once(b'"' as u16)
+            .chain(exe.as_os_str().encode_wide())
+            .chain(std::iter::once(b'"' as u16))
+            .chain(std::iter::once(0))
+            .collect();
+        let workdir_wide: Option<Vec<u16>> = exe.parent().map(|dir| {
+            dir.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut info: PROCESS_INFORMATION = std::mem::zeroed();
+        let workdir_ptr = workdir_wide
+            .as_ref()
+            .map_or(std::ptr::null(), |dir| dir.as_ptr());
+        let ok = CreateProcessWithTokenW(
+            primary,
+            LOGON_WITH_PROFILE,
+            exe_wide.as_ptr(),
+            cmdline.as_mut_ptr(),
+            0,
+            std::ptr::null(),
+            workdir_ptr,
+            &startup,
+            &mut info,
+        );
+        CloseHandle(primary);
+        if ok == 0 {
+            return false;
+        }
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        true
+    }
+}
+
 fn open_folder(path: &Path) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
 }
@@ -52,6 +198,17 @@ fn main() {
             return;
         }
         _ => {}
+    }
+
+    // 安装器（提权）拉起服务时，用 shell 令牌降权重启自己；`/quit` 等带参数的
+    // 命令仍留在当前权限执行，方便安装器给提权运行的旧服务收尾。
+    if command.is_empty() {
+        #[cfg(windows)]
+        {
+            if relaunch_as_shell_user() {
+                return;
+            }
+        }
     }
 
     let quit = command == "/q" || command == "/quit";

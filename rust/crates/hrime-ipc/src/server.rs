@@ -5,9 +5,15 @@
 //! UTF-16 正文接在结果后面作为同一条消息写出——客户端先读 4 字节，遇到
 //! `ERROR_MORE_DATA` 再把剩余部分读进自己的缓冲区。
 
+use std::sync::OnceLock;
+
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
@@ -18,6 +24,42 @@ use crate::pipe_name;
 
 const BUFFER_SIZE: u32 = 64 * 1024;
 const MESSAGE_SIZE: usize = 12;
+/// winbase.h 的 `PIPE_REJECT_REMOTE_CLIENTS`：管道只允许本机会话连接。
+const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+
+/// 给命名管道一个显式安全描述符。
+///
+/// `CreateNamedPipeW` 用默认描述符时，管道只对 Administrators / SYSTEM 开放；
+/// 而安装器是提权运行的，它拉起的服务进程创建出来的管道属主是
+/// Administrators，普通权限的 TSF 客户端（Explorer、Edge 等）连
+/// `CreateFileW` 都会被拒访——表现为安装后要注销、等开机自启的普通权限服务
+/// 起来才能打字 / 打开设置。这里显式允许 Everyone 读写，服务即使在提权上下文
+/// 里跑，普通进程也能连上。
+fn pipe_security() -> SECURITY_ATTRIBUTES {
+    static DESCRIPTOR: OnceLock<usize> = OnceLock::new();
+    let descriptor = *DESCRIPTOR.get_or_init(|| {
+        let sddl = wide("D:(A;;GRGW;;;WD)");
+        let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            0
+        } else {
+            sd as usize
+        }
+    });
+    SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor as *mut std::ffi::c_void,
+        bInheritHandle: 0,
+    }
+}
 
 /// 客户端发来的一条消息：`PipeMessage`（msg / wParam / lParam）加可选正文。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,16 +112,22 @@ pub fn parse_request(bytes: &[u8]) -> Option<Request> {
 /// 创建管道实例并阻塞等待客户端连接，对应 `PipeServer::Listen` 的一次循环。
 pub fn accept() -> Option<Connection> {
     let name = wide(&pipe_name());
+    let sa = pipe_security();
+    let sa_ptr: *const SECURITY_ATTRIBUTES = if sa.lpSecurityDescriptor.is_null() {
+        std::ptr::null()
+    } else {
+        &sa
+    };
     let handle = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
-            PIPE_ACCESS_DUPLEX,
+            PIPE_ACCESS_DUPLEX | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES,
             BUFFER_SIZE,
             BUFFER_SIZE,
             0,
-            std::ptr::null(),
+            sa_ptr,
         )
     };
     if handle == INVALID_HANDLE_VALUE || handle.is_null() {

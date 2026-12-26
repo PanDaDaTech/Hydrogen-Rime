@@ -457,10 +457,35 @@ int register_text_service(const std::wstring& tsf_path,
   return 0;
 }
 
+// 候选窗 DLL 也放系统目录（TSF 按架构去 System32 加载）。旧版可能被运行中的
+// 候选窗/TSF 进程锁住，走 copy_file 的改名兜底，不能直接 CopyFile 静默失败。
+static void install_ui_files() {
+  const std::wstring dir = module_directory();
+  if (dir.empty())
+    return;
+  PVOID old_value = NULL;
+  const bool redirected = Wow64DisableWow64FsRedirection(&old_value) != FALSE;
+  WCHAR sys[MAX_PATH] = {0};
+  if (GetSystemDirectoryW(sys, _countof(sys)) != 0) {
+    const std::wstring sys_dir(sys);
+    const std::wstring src = dir + L"\\hrime_ui.dll";
+    if (file_exists(src))
+      copy_file(src, sys_dir + L"\\hrime_ui.dll");
+    if (is_arm64_machine()) {
+      const std::wstring src_x64 = dir + L"\\hrime_ui_x64.dll";
+      if (file_exists(src_x64))
+        copy_file(src_x64, sys_dir + L"\\hrime_ui_x64.dll");
+    }
+  }
+  if (redirected)
+    Wow64RevertWow64FsRedirection(old_value);
+}
+
 int install(const std::wstring& profile, bool silent) {
   std::wstring ime_src_path;
   int retval = 0;
 
+  install_ui_files();
   retval += install_ime_file(ime_src_path, L".dll", profile, silent,
                              &register_text_service);
 

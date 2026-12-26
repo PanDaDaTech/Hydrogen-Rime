@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod logging;
 mod system;
 
 use std::path::{Path, PathBuf};
@@ -1748,6 +1749,7 @@ fn focus_existing_settings() {
 fn main() -> Result<(), cpui::Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(|arg| arg.to_ascii_lowercase());
+    crate::log_line!("start args={:?}", args);
 
     // 安装器 / 托盘 / 快捷方式都按 C++ 版本的命令行约定调用；帮助与版本信息
     // 不需要加载 librime，先处理。
@@ -1766,8 +1768,14 @@ fn main() -> Result<(), cpui::Error> {
     match first.as_deref() {
         Some("/deploy") if args.len() == 1 => {
             let code = match system::deploy() {
-                Ok(()) => 0,
-                Err(_) => 1,
+                Ok(()) => {
+                    crate::log_line!("deploy ok");
+                    0
+                }
+                Err(err) => {
+                    crate::log_line!("deploy failed: {}", err);
+                    1
+                }
             };
             std::process::exit(code);
         }
@@ -1776,10 +1784,14 @@ fn main() -> Result<(), cpui::Error> {
             // 完成提示框；失败仍用消息框告知原因。服务没在运行时静默结束。
             match system::sync_user_data() {
                 Ok(()) => {
-                    let _ = hrime_ipc::Client::connect()
+                    let notified = hrime_ipc::Client::connect()
                         .is_some_and(|client| client.notify_sync_done());
+                    crate::log_line!("sync ok, notified={}", notified);
                 }
-                Err(err) => show_message("HRime 同步", &format!("同步失败：{err}")),
+                Err(err) => {
+                    crate::log_line!("sync failed: {}", err);
+                    show_message("HRime 同步", &format!("同步失败：{err}"));
+                }
             }
             return Ok(());
         }
@@ -1794,10 +1806,12 @@ fn main() -> Result<(), cpui::Error> {
     #[cfg(windows)]
     match acquire_settings_instance() {
         SettingsInstance::Existing => {
+            crate::log_line!("another settings window exists, focus it");
             focus_existing_settings();
             return Ok(());
         }
         SettingsInstance::Primary(handle) => {
+            crate::log_line!("settings window is primary");
             // 进程存续期间保持互斥量句柄，退出时由系统释放。
             std::mem::forget(handle);
         }
@@ -1805,6 +1819,7 @@ fn main() -> Result<(), cpui::Error> {
 
     let mut app = Deployer::load();
     app.page = page;
+    crate::log_line!("creating settings window");
     cpui::run(
         Options::new("轻韵 HRime 设置")
             .size(960, 640)

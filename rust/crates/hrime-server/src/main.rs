@@ -20,7 +20,7 @@ use hrime_server::handler::Handler;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 #[cfg(windows)]
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenElevation, TokenPrimary,
@@ -70,26 +70,36 @@ fn is_elevated() -> bool {
 /// 这样一来命名管道、托盘图标、候选窗都处在高完整性级别，普通权限的 TSF
 /// 客户端（Explorer、Edge）连不上管道，右键设置也发不过来，只能注销等开机
 /// 自启的普通权限服务——所以服务发现自己在提权上下文时主动降权重启。
+/// 每一步失败都把 Win32 错误码写进 `%TEMP%\hrime_server.log`，便于下次直接从
+/// 日志判断降权有没有成功。
 #[cfg(windows)]
 fn relaunch_as_shell_user() -> bool {
     if !is_elevated() {
         return false;
     }
     let Ok(exe) = std::env::current_exe() else {
+        hrime_server::log_line!("relaunch: current_exe failed");
         return false;
     };
     unsafe {
         let shell = GetShellWindow();
         if shell.is_null() {
+            hrime_server::log_line!("relaunch: GetShellWindow is null");
             return false;
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(shell, &mut pid);
         if pid == 0 {
+            hrime_server::log_line!("relaunch: shell pid is 0");
             return false;
         }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
+            hrime_server::log_line!(
+                "relaunch: OpenProcess(shell={}) failed err={}",
+                pid,
+                GetLastError()
+            );
             return false;
         }
         let mut shell_token: HANDLE = std::ptr::null_mut();
@@ -100,11 +110,14 @@ fn relaunch_as_shell_user() -> bool {
         );
         CloseHandle(process);
         if ok == 0 {
+            hrime_server::log_line!("relaunch: OpenProcessToken failed err={}", GetLastError());
             return false;
         }
-        // 桌面 shell 自己也是提权进程时不再降权，避免反复拉起自己。
+        // 桌面 shell 自己也是提权进程时不再降权，避免反复拉起自己（这时 TSF
+        // 也是提权的，本来就同级）。
         if token_elevated(shell_token) {
             CloseHandle(shell_token);
+            hrime_server::log_line!("relaunch: shell={} is elevated too, skip", pid);
             return false;
         }
         let mut primary: HANDLE = std::ptr::null_mut();
@@ -118,6 +131,7 @@ fn relaunch_as_shell_user() -> bool {
         );
         CloseHandle(shell_token);
         if ok == 0 {
+            hrime_server::log_line!("relaunch: DuplicateTokenEx failed err={}", GetLastError());
             return false;
         }
         let exe_wide: Vec<u16> = exe
@@ -153,10 +167,21 @@ fn relaunch_as_shell_user() -> bool {
             &startup,
             &mut info,
         );
+        let err = if ok == 0 { GetLastError() } else { 0 };
         CloseHandle(primary);
         if ok == 0 {
+            hrime_server::log_line!(
+                "relaunch: CreateProcessWithTokenW(shell={}) failed err={}",
+                pid,
+                err
+            );
             return false;
         }
+        hrime_server::log_line!(
+            "relaunch: started unelevated server pid={} from shell={}",
+            info.dwProcessId,
+            pid
+        );
         CloseHandle(info.hThread);
         CloseHandle(info.hProcess);
         true
@@ -170,6 +195,12 @@ fn open_folder(path: &Path) {
 fn main() {
     let raw = std::env::args().nth(1).unwrap_or_default();
     let command = raw.trim().trim_matches('"').to_ascii_lowercase();
+    hrime_server::log_line!(
+        "start args={:?} command={:?} elevated={}",
+        std::env::args().collect::<Vec<_>>(),
+        command,
+        is_elevated()
+    );
 
     match command.as_str() {
         "/userdir" => {
@@ -206,6 +237,7 @@ fn main() {
         #[cfg(windows)]
         {
             if relaunch_as_shell_user() {
+                hrime_server::log_line!("parent exit after relaunch");
                 return;
             }
         }
@@ -213,6 +245,7 @@ fn main() {
 
     let quit = command == "/q" || command == "/quit";
     if let Some(client) = hrime_ipc::Client::connect() {
+        hrime_server::log_line!("found running server, request shutdown (quit={})", quit);
         client.shutdown_server();
         if quit {
             // 等旧服务真正退出（管道不再可连）再返回：安装器升级时会紧接着覆盖
@@ -231,6 +264,7 @@ fn main() {
             other.shutdown_server();
             retry += 1;
             if retry >= 10 {
+                hrime_server::log_line!("old server still reachable, give up takeover");
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -245,6 +279,7 @@ fn main() {
     let rime = match hrime_rime::Rime::get() {
         Ok(rime) => rime,
         Err(err) => {
+            hrime_server::log_line!("rime.dll load failed: {err}");
             eprintln!("hrime-server: 无法加载 rime.dll：{err}");
             std::process::exit(1);
         }
@@ -256,22 +291,29 @@ fn main() {
     );
 
     let shutdown = Arc::new(AtomicBool::new(false));
+    hrime_server::log_line!("rime loaded, creating handler");
     let handler = Arc::new(Mutex::new(Handler::new(rime, Arc::clone(&shutdown))));
+    hrime_server::log_line!("handler ready");
     // 托盘线程独立于管道循环：图标跟随当前会话的样式与状态刷新。
     if let Some(tray) = hrime_server::tray::TrayNotifier::start() {
+        hrime_server::log_line!("tray started");
         hrime_server::notify::install(&tray);
         let mut guard = match handler.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.set_tray(tray);
+    } else {
+        hrime_server::log_line!("tray start failed");
     }
 
+    hrime_server::log_line!("pipe listening");
     while !shutdown.load(Ordering::SeqCst) {
         let Some(connection) = hrime_ipc::server::accept() else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        hrime_server::log_line!("client connected");
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
@@ -293,4 +335,5 @@ fn main() {
     }
     // 退出前把托盘图标摘掉并让托盘线程收尾，避免任务栏残留幽灵图标。
     hrime_server::tray::stop();
+    hrime_server::log_line!("server exit");
 }

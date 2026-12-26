@@ -141,6 +141,7 @@ impl Handler {
     fn initialize(&mut self) {
         self.disabled = deployer_running();
         if self.disabled {
+            crate::log_line!("init: disabled (deployer running)");
             return;
         }
         match self.rime.initialize_engine() {
@@ -148,9 +149,11 @@ impl Handler {
                 if maintenance {
                     self.disabled = true;
                 }
+                crate::log_line!("init: rime initialized, maintenance={}", maintenance);
             }
-            Err(_) => {
+            Err(err) => {
                 self.disabled = true;
+                crate::log_line!("init: initialize_engine failed: {}", err);
             }
         }
         let cfg = style::load_config();
@@ -207,8 +210,49 @@ impl Handler {
         self.sessions.get(&ipc_id).map(|s| s.rime_session)
     }
 
-    /// 处理一条管道消息，返回（响应首部 DWORD，响应正文）。
+    /// 处理一条管道消息，返回（响应首部 DWORD，响应正文）；同时记录请求日志，
+    /// 下次排查「TSF 连上了但没反应」时能直接看到请求有没有到这里。
     pub fn handle(&mut self, request: &Request) -> (u32, String) {
+        let (result, body) = self.handle_inner(request);
+        if request.msg != HRIME_IPC_ECHO {
+            let name = match request.msg {
+                HRIME_IPC_START_SESSION => "start_session",
+                HRIME_IPC_END_SESSION => "end_session",
+                HRIME_IPC_PROCESS_KEY_EVENT => "key",
+                HRIME_IPC_SHUTDOWN_SERVER => "shutdown",
+                HRIME_IPC_FOCUS_IN => "focus_in",
+                HRIME_IPC_FOCUS_OUT => "focus_out",
+                HRIME_IPC_UPDATE_INPUT_POS => "input_pos",
+                HRIME_IPC_START_MAINTENANCE => "start_maintenance",
+                HRIME_IPC_END_MAINTENANCE => "end_maintenance",
+                HRIME_IPC_COMMIT_COMPOSITION => "commit",
+                HRIME_IPC_CLEAR_COMPOSITION => "clear",
+                HRIME_IPC_TRAY_COMMAND => "tray_command",
+                HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE => "select_candidate",
+                HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE => "highlight_candidate",
+                HRIME_IPC_CHANGE_PAGE => "change_page",
+                HRIME_IPC_NOTIFY_SYNC_DONE => "notify_sync_done",
+                _ => "unknown",
+            };
+            crate::log_line!(
+                "req {} msg=0x{:x} w={} l={} -> {} body={}B{}",
+                name,
+                request.msg,
+                request.w_param,
+                request.l_param,
+                result,
+                body.len(),
+                if request.msg == HRIME_IPC_START_SESSION {
+                    format!(" client={}", request.body.trim().replace('\n', " | "))
+                } else {
+                    String::new()
+                }
+            );
+        }
+        (result, body)
+    }
+
+    fn handle_inner(&mut self, request: &Request) -> (u32, String) {
         let ipc_id = request.l_param;
         match request.msg {
             HRIME_IPC_ECHO => (if self.find_session(ipc_id) { ipc_id } else { 0 }, String::new()),
@@ -306,6 +350,7 @@ impl Handler {
     /// 退出服务：销毁会话、结束 librime、置退出标志。主循环此时可能正阻塞在
     /// `ConnectNamedPipe` 上，顺手连一条管道把它叫醒，主线程看到标志就收尾。
     fn shutdown_server(&mut self) {
+        crate::log_line!("shutdown_server: {} session(s)", self.sessions.len());
         let sessions: Vec<usize> = self.sessions.values().map(|s| s.rime_session).collect();
         for rime_session in sessions {
             self.rime.destroy_session(rime_session);

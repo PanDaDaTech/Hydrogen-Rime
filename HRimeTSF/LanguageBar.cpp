@@ -280,6 +280,7 @@ std::wstring HRimeTSF::_GetRootDir() {
 }
 
 void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
+  TSFLog("menu id=%u", (unsigned)wID);
   std::wstring dir{};
   switch (wID) {
     case ID_HRIMETRAY_RERUN_SERVICE:
@@ -314,6 +315,10 @@ void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
       open(HRimeLogPath().wstring());
       break;
     default:
+      // 服务重启过 / 还没握手时先补一次重连，菜单命令别悄悄丢掉。
+      if (!m_client.Echo()) {
+        _Reconnect();
+      }
       m_client.TrayCommand(wID);
       break;
   }

@@ -141,6 +141,7 @@ impl TrayNotifier {
             .name("hrime-tray".to_string())
             .spawn(move || {
                 let hwnd = create_tray_window();
+                crate::log_line!("tray window hwnd=0x{:x}", hwnd as usize);
                 thread_shared.hwnd.store(hwnd as isize, Ordering::SeqCst);
                 let _ = sender.send(hwnd as isize);
                 if hwnd.is_null() {
@@ -561,6 +562,7 @@ fn launch_deployer(args: Option<&str>) {
 /// 与 C++ `HRimeServerApp::SetupMenuHandlers` 一致：托盘里只有设置、部署、退出
 /// 三项，且都直接动作（不经过 librime）。
 fn run_menu_command(id: u32) {
+    crate::log_line!("tray menu command {}", id);
     match id {
         hrime_ipc::TRAY_MENU_QUIT => {
             if let Some(client) = hrime_ipc::Client::connect() {
@@ -643,6 +645,7 @@ unsafe extern "system" fn wnd_proc(
             }
             let event = (l_param & 0xffff) as u32;
             if event == WM_RBUTTONUP {
+                crate::log_line!("tray right click");
                 show_menu(hwnd);
             } else if event == WM_LBUTTONDBLCLK {
                 run_menu_command(hrime_ipc::TRAY_MENU_SETTINGS);

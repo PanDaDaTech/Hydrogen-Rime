@@ -10,7 +10,13 @@
 #include "InstallOptionsDlg.h"
 
 #include <ShellScalingApi.h>
+#include <userenv.h>
+#include <vector>
+#include <cstdarg>
+#include <cstdio>
 #pragma comment(lib, "Shcore.lib")
+#pragma comment(lib, "userenv.lib")
+#pragma comment(lib, "advapi32.lib")
 CAppModule _Module;
 
 static int Run(LPTSTR lpCmdLine);
@@ -53,6 +59,178 @@ static std::wstring install_dir() {
   size_t pos = dir.find_last_of(L"\\");
   dir.resize(pos);
   return dir;
+}
+
+// /launch 的诊断日志：追加写 %TEMP%\hrime_setup.log。
+static void SetupLog(const wchar_t* fmt, ...) {
+  wchar_t msg[512];
+  va_list args;
+  va_start(args, fmt);
+  vswprintf_s(msg, _countof(msg), fmt, args);
+  va_end(args);
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  wchar_t line[700];
+  int n = _snwprintf_s(line, _countof(line), _TRUNCATE,
+                       L"[%02u:%02u:%02u.%03u] [%lu] %s\r\n", st.wHour,
+                       st.wMinute, st.wSecond, st.wMilliseconds,
+                       (unsigned long)GetCurrentProcessId(), msg);
+  if (n <= 0)
+    return;
+  wchar_t temp[MAX_PATH] = {0};
+  if (GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH) == 0)
+    return;
+  std::wstring path = std::wstring(temp) + L"\\hrime_setup.log";
+  HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+    return;
+  DWORD written = 0;
+  int bytes = WideCharToMultiByte(CP_UTF8, 0, line, n, NULL, 0, NULL, NULL);
+  if (bytes > 0) {
+    std::vector<char> utf8(bytes);
+    WideCharToMultiByte(CP_UTF8, 0, line, n, utf8.data(), bytes, NULL, NULL);
+    WriteFile(h, utf8.data(), (DWORD)bytes, &written, NULL);
+  }
+  CloseHandle(h);
+}
+
+// 用桌面 shell（explorer.exe）的令牌拉起进程。
+//
+// 安装器是提权进程，直接拉起的部署器 / 算法服务会带管理员令牌：它们读写的
+// 注册表、用户目录和命名管道都在高完整性上下文里，普通权限的 TSF 客户端
+// （Explorer、Edge）连不上管道，表现就是安装后必须注销、等开机自启的普通权限
+// 服务接管才能打字和打开设置。这里照 weasel-rs 的做法，以 explorer 的令牌启动
+// 部署器和算法服务，让它们和 TSF 在同一个普通权限上下文里。
+static bool RunAsShellUser(const std::wstring& command_line,
+                           const std::wstring& workdir,
+                           bool wait,
+                           DWORD* exit_code) {
+  if (exit_code)
+    *exit_code = (DWORD)-1;
+  HWND shell = GetShellWindow();
+  if (!shell)
+    return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(shell, &pid);
+  if (!pid)
+    return false;
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process) {
+    SetupLog(L"shell token: OpenProcess(%lu) failed err=%lu", pid,
+             GetLastError());
+    return false;
+  }
+  HANDLE token = NULL;
+  BOOL ok = OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &token);
+  CloseHandle(process);
+  if (!ok) {
+    SetupLog(L"shell token: OpenProcessToken failed err=%lu", GetLastError());
+    return false;
+  }
+  HANDLE primary = NULL;
+  ok = DuplicateTokenEx(token,
+                        TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY |
+                            TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                        NULL, SecurityImpersonation, TokenPrimary, &primary);
+  CloseHandle(token);
+  if (!ok) {
+    SetupLog(L"shell token: DuplicateTokenEx failed err=%lu", GetLastError());
+    return false;
+  }
+  LPVOID env = NULL;
+  if (!CreateEnvironmentBlock(&env, primary, FALSE))
+    env = NULL;
+  std::vector<wchar_t> cmd(command_line.begin(), command_line.end());
+  cmd.push_back(0);
+  STARTUPINFOW si = {0};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {0};
+  ok = CreateProcessWithTokenW(primary, 0, NULL, cmd.data(),
+                               env ? CREATE_UNICODE_ENVIRONMENT : 0, env,
+                               workdir.c_str(), &si, &pi);
+  DWORD err = ok ? 0 : GetLastError();
+  if (env)
+    DestroyEnvironmentBlock(env);
+  CloseHandle(primary);
+  if (!ok) {
+    SetupLog(L"shell token: CreateProcessWithTokenW(shell=%lu) failed err=%lu",
+             pid, err);
+    return false;
+  }
+  SetupLog(L"shell token: spawned pid=%lu", pi.dwProcessId);
+  if (wait) {
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    if (exit_code)
+      GetExitCodeProcess(pi.hProcess, exit_code);
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+
+// 探测算法服务的命名管道是否已经就绪（ECHO 一条，读回 4 字节即通）。
+static bool ProbeServerPipe() {
+  WCHAR user[256] = {0};
+  DWORD len = _countof(user);
+  if (!GetUserNameW(user, &len))
+    return false;
+  std::wstring name = L"\\\\.\\pipe\\";
+  name += user;
+  name += L"\\HRimeNamedPipe";
+  HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                         OPEN_EXISTING, 0, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+    return false;
+  DWORD msg[3] = {0x8001, 0, 0};
+  DWORD written = 0;
+  BOOL ok = WriteFile(h, msg, sizeof(msg), &written, NULL);
+  DWORD resp = 0;
+  DWORD read = 0;
+  if (ok)
+    ok = ReadFile(h, &resp, sizeof(resp), &read, NULL);
+  CloseHandle(h);
+  return ok && read == 4;
+}
+
+// 安装收尾：以当前桌面用户的身份部署数据并启动算法服务，然后确认管道可用。
+// 返回 0 表示服务已按普通用户身份拉起。
+static int LaunchProvision() {
+  std::wstring dir = install_dir();
+  SetupLog(L"launch: dir=%ls", dir.c_str());
+  DWORD code = 1;
+  std::wstring deploy = L"\"" + dir + L"\\HRimeDeployer.exe\" /deploy";
+  if (RunAsShellUser(deploy, dir, TRUE, &code)) {
+    SetupLog(L"launch: deployer exit=%lu", code);
+  } else {
+    SetupLog(L"launch: deployer launch failed, fallback to direct");
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {0};
+    std::vector<wchar_t> cmd(deploy.begin(), deploy.end());
+    cmd.push_back(0);
+    if (CreateProcessW(NULL, cmd.data(), NULL, NULL, FALSE, 0, NULL,
+                       dir.c_str(), &si, &pi)) {
+      WaitForSingleObject(pi.hProcess, INFINITE);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
+  }
+  std::wstring server = L"\"" + dir + L"\\HRimeServer.exe\"";
+  if (!RunAsShellUser(server, dir, FALSE, NULL)) {
+    SetupLog(L"launch: server launch failed");
+    return 1;
+  }
+  for (int i = 0; i < 40; ++i) {
+    if (ProbeServerPipe()) {
+      SetupLog(L"launch: pipe ready after %d ms", i * 250);
+      return 0;
+    }
+    Sleep(250);
+  }
+  SetupLog(L"launch: pipe not ready after 10s (server may still be starting)");
+  return 0;
 }
 
 static int CustomInstall(bool installing) {
@@ -168,6 +346,10 @@ static int Run(LPTSTR lpCmdLine) {
     }
     return 0;
   }
+  if (!wcscmp(L"/launch", lpCmdLine)) {
+    return LaunchProvision();
+  }
+
   bool uninstalling = !wcscmp(L"/u", lpCmdLine);
   if (uninstalling) {
     if (IsProcAdmin())

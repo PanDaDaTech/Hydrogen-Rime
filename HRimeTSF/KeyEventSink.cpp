@@ -8,17 +8,29 @@ static hrime::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
 
+// 按键诊断日志限流：每个宿主进程最多每 2 秒记一条。
+static void LogKeyEvent(WPARAM wParam, int state) {
+  static DWORD last_log = 0;
+  DWORD now = GetTickCount();
+  if (last_log != 0 && now - last_log < 2000)
+    return;
+  last_log = now;
+  TSFLog("key w=0x%x state=%d", (unsigned)wParam, state);
+}
+
 void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
     *pfEaten = FALSE;
+    LogKeyEvent(wParam, 0);
     return;
   }
 
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
     *pfEaten = FALSE;
+    LogKeyEvent(wParam, 1);
     return;
   }
   hrime::KeyEvent ke;
@@ -59,6 +71,7 @@ void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
+    LogKeyEvent(wParam, *pfEaten ? 2 : 3);
   }
 }
 

@@ -4,6 +4,9 @@
 #include <HRimeIPC.h>
 #include <HRimeIPCData.h>
 
+// 诊断日志（追加写 %TEMP%\\hrime_tsf.log），实现见 HRimeTSF.cpp。
+void TSFLog(const char* fmt, ...);
+
 class CCandidateList;
 class CLangBarItemButton;
 class CCompartmentEventSink;

@@ -11,6 +11,43 @@
 #include "LanguageBar.h"
 #include "Compartment.h"
 #include "ResponseParser.h"
+#include <cstdarg>
+#include <cstdio>
+
+// 诊断日志：追加写 %TEMP%\hrime_tsf.log。TSF 跑在任意宿主进程里，出问题时
+// 靠它回答「这个进程有没有加载新代码、有没有连上服务、按键有没有被吃掉」。
+void TSFLog(const char* fmt, ...) {
+  char msg[512];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, args);
+  va_end(args);
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  char line[700];
+  int n = snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] [%lu] %s\r\n",
+                   st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                   (unsigned long)GetCurrentProcessId(), msg);
+  if (n <= 0)
+    return;
+  if (n >= (int)sizeof(line))
+    n = (int)sizeof(line) - 1;
+  static wchar_t path[MAX_PATH] = {0};
+  if (path[0] == 0) {
+    wchar_t temp[MAX_PATH] = {0};
+    if (GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH) == 0)
+      return;
+    swprintf(path, MAX_PATH, L"%ls\\hrime_tsf.log", temp);
+  }
+  HANDLE h = CreateFileW(path, FILE_APPEND_DATA,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+    return;
+  DWORD written = 0;
+  WriteFile(h, line, (DWORD)n, &written, NULL);
+  CloseHandle(h);
+}
 
 static void error_message(const WCHAR* msg) {
   static DWORD next_tick = 0;
@@ -145,6 +182,11 @@ STDMETHODIMP HRimeTSF::Deactivate() {
 STDMETHODIMP HRimeTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
                                   TfClientId tfClientId,
                                   DWORD dwFlags) {
+  {
+    wchar_t mod[MAX_PATH] = {0};
+    GetModuleFileNameW(g_hInst, mod, MAX_PATH);
+    TSFLog("activate tsfdiag1 flags=%lu module=%ls", (unsigned long)dwFlags, mod);
+  }
   LoadHRimeLogLevelFromRegistry();
   com_ptr<ITfDocumentMgr> pDocMgrFocus;
   _activateFlags = dwFlags;
@@ -258,6 +300,7 @@ void HRimeTSF::_Reconnect() {
   m_client.StartSession();
   hrime::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
   bool ok = m_client.GetResponseData(std::ref(parser));
+  TSFLog("reconnect: response_ok=%d", ok ? 1 : 0);
   if (ok) {
     _UpdateLanguageBar(_status);
   }
@@ -293,16 +336,27 @@ void HRimeTSF::_EnsureServerRunning() {
   }
   last_attempt = now;
   // A running-but-busy server cannot be helped by spawning another one
-  // (the server is single-instance anyway).
-  if (CountServerProcess() > 0)
+  // (the server is single-instance anyway). 连续两次发现「有进程但管道连不上」
+  // 时还是再拉一次：服务启动时会让旧实例退出，旧进程真的卡死时也能接管。
+  static int unreachable_attempts = 0;
+  int servers = CountServerProcess();
+  if (servers > 0 && unreachable_attempts == 0) {
+    unreachable_attempts++;
+    TSFLog("ensure_server: %d HRimeServer process(es) exist but pipe unreachable; retry later",
+           servers);
     return;
+  }
+  unreachable_attempts++;
   HANDLE hMutex = CreateMutex(NULL, TRUE, L"HRimeDeployerExclusiveMutex");
   bool deployer_running = (GetLastError() == ERROR_ALREADY_EXISTS);
   if (hMutex)
     CloseHandle(hMutex);
-  if (deployer_running)
+  if (deployer_running) {
+    TSFLog("ensure_server: deployer running, skip spawn");
     return;
+  }
   std::wstring dir = _GetRootDir();
+  TSFLog("ensure_server: spawning server from dir=%ls servers=%d", dir.c_str(), servers);
   std::thread th([dir]() {
     ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(), NULL,
                   dir.c_str(), SW_HIDE);
@@ -317,10 +371,13 @@ bool HRimeTSF::_EnsureServerConnected() {
   if (m_client.Echo())
     return true;
   _Reconnect();
-  if (m_client.Echo())
+  if (m_client.Echo()) {
+    TSFLog("ensure: connected after reconnect");
     return true;
+  }
 
   // Server unreachable: back off briefly, then try to bring one up.
+  TSFLog("ensure: unreachable after reconnect, backoff 2s");
   EnterServerBackoff(2);
   _EnsureServerRunning();
   return false;

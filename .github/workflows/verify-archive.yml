@@ -15,4 +15,4 @@ jobs:
       - name: Install Boost
         run: sudo apt-get update && sudo apt-get install -y g++ libboost-serialization-dev
       - name: Build and run probe
-        run: g++ -std=c++17 -O0 tools/boost_probe.cpp -o /tmp/boost_probe -lboost_serialization && /tmp/boost_probe
+        run: g++ -std=c++17 -O0 tools/boost_probe.cpp -o /tmp/boost_probe -lboost_serialization -lboost_wserialization && /tmp/boost_probe

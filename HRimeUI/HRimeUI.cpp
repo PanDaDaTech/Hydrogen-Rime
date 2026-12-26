@@ -39,6 +39,7 @@ typedef UiHandle (*CreateFn)(void*, int);
 typedef void (*DestroyFn)(UiHandle, int);
 typedef void (*SetCallbackFn)(UiHandle, RustUiCallback, void*);
 typedef void (*SetPreviewFn)(UiHandle, int);
+typedef void (*SetOwnerFn)(UiHandle, void*);
 typedef void (*UpdateFn)(UiHandle, const unsigned char*, unsigned int);
 typedef void (*ShowTimeoutFn)(UiHandle, unsigned long long);
 typedef void (*UpdateInputPositionFn)(UiHandle, int, int, int, int);
@@ -143,6 +144,7 @@ struct UiApi {
   DestroyFn destroy = nullptr;
   SetCallbackFn set_callback = nullptr;
   SetPreviewFn set_preview = nullptr;
+  SetOwnerFn set_owner = nullptr;
   UpdateFn update = nullptr;
   ShowTimeoutFn show_with_timeout = nullptr;
   UpdateInputPositionFn update_input_position = nullptr;
@@ -172,6 +174,8 @@ struct UiApi {
         GetProcAddress(module, "hrime_ui_set_callback"));
     set_preview = reinterpret_cast<SetPreviewFn>(
         GetProcAddress(module, "hrime_ui_set_preview"));
+    set_owner = reinterpret_cast<SetOwnerFn>(
+        GetProcAddress(module, "hrime_ui_set_owner"));
     update = reinterpret_cast<UpdateFn>(
         GetProcAddress(module, "hrime_ui_update"));
     show_with_timeout = reinterpret_cast<ShowTimeoutFn>(
@@ -566,6 +570,8 @@ bool UI::Create(HWND parent, bool preview_mode) {
   if (handle_) {
     if (api.set_preview)
       api.set_preview(handle_, preview_mode ? 1 : 0);
+    if (api.set_owner)
+      api.set_owner(handle_, parent);
     PushState();
     return true;
   }

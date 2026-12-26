@@ -96,6 +96,16 @@ pub struct PageLayout {
     pub show_next: bool,
 }
 
+/// 高亮候选的标记：`mark_text` 非空时画文字，否则按 C++ `_CalcMarkMetrics`
+/// 用 `|` 的行高推出小竖条的宽高。
+#[derive(Clone, Debug, Default)]
+pub struct MarkLayout {
+    pub width: f32,
+    pub height: f32,
+    /// `Some` 表示画文字，`None` 表示画圆角竖条。
+    pub text: Option<String>,
+}
+
 /// 字号（逻辑像素），绘制文字时用。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FontSizes {
@@ -115,6 +125,7 @@ pub struct LayoutPlan {
     pub aux: Option<(RectF, String)>,
     pub items: Vec<ItemLayout>,
     pub pages: Option<PageLayout>,
+    pub mark: Option<MarkLayout>,
     pub direction: Direction,
     pub fonts: FontSizes,
 }
@@ -247,6 +258,36 @@ pub fn compute(
         0
     };
 
+    // 高亮标记（对应 C++ StandardLayout::_CalcMarkMetrics）：颜色透明或没有
+    // 候选时不画也不占位；`mark_text` 非空时用它的实测宽度 + hilite_spacing，
+    // 否则按 `|` 的排版高度 / 7（至少 6）得到竖条宽度。
+    let mark = if (style.hilited_mark_color as u32) & 0xff00_0000 != 0 && count > 0 {
+        if !style.mark_text.is_empty() {
+            let width = measure(fonts.preedit, &style.mark_text);
+            let height = line_height(fonts.preedit, style.linespacing);
+            Some(MarkLayout {
+                width,
+                height,
+                text: Some(style.mark_text.clone()),
+            })
+        } else {
+            let height = line_height(fonts.preedit, style.linespacing);
+            let width = (height / 7.0).floor().max(6.0);
+            Some(MarkLayout {
+                width,
+                height,
+                text: None,
+            })
+        }
+    } else {
+        None
+    };
+    let mark_gap = match &mark {
+        Some(mark) if mark.text.is_some() => mark.width + hilite_spacing,
+        Some(mark) => mark.width,
+        None => 0.0,
+    };
+
     let mut metrics = Vec::with_capacity(count);
     for index in 0..count {
         let raw_label = cinfo
@@ -357,7 +398,12 @@ pub fn compute(
                 let mut row = Vec::new();
                 let mut x = 0.0;
                 while index < count {
-                    let w = metrics[index].item_w(hilite_spacing);
+                    let mark_extra = if metrics[index].highlighted {
+                        mark_gap
+                    } else {
+                        0.0
+                    };
+                    let w = metrics[index].item_w(hilite_spacing) + mark_extra;
                     let extra = if row.is_empty() { w } else { cand_spacing + w };
                     if !row.is_empty() && x + extra > available {
                         break;
@@ -384,7 +430,9 @@ pub fn compute(
                     let m = &metrics[i];
                     let item_h = m.item_h();
                     let item_top = y + align_offset(style.align_type, row_h, item_h);
-                    let mut cursor = x;
+                    let gap = if m.highlighted { mark_gap } else { 0.0 };
+                    // 高亮候选左侧留出标记位，标记含在高亮块里（C++ base_offset）。
+                    let mut cursor = x + gap;
                     let mut label_rect = RectF::default();
                     if !m.label.is_empty() {
                         let ly = item_top + align_offset(style.align_type, item_h, m.label_h);
@@ -430,7 +478,7 @@ pub fn compute(
                         comment_str: m.comment.clone(),
                         highlighted: m.highlighted,
                     });
-                    x += m.item_w(hilite_spacing);
+                    x += m.item_w(hilite_spacing) + gap;
                 }
                 content_w = content_w.max(x);
                 y += row_h;
@@ -444,19 +492,6 @@ pub fn compute(
             }
             if style.min_height > 0 {
                 content_h = content_h.max(style.min_height as f32);
-            }
-        }
-        // 右对齐注释列：高亮框贴到内容右缘，与 C++ 竖排/横排的 candidate rect 一致。
-        if count > 0 {
-            for item in items.iter_mut() {
-                let left = -pad_x;
-                let right = content_w + pad_x;
-                item.rect = RectF::new(
-                    left,
-                    item.rect.y,
-                    (right - left).max(item.rect.w),
-                    item.rect.h,
-                );
             }
         }
     } else {
@@ -473,10 +508,12 @@ pub fn compute(
             header_w = header_w.max(aux_w);
             y += preedit_h + spacing;
         }
-        // 注释列左缘：所有候选项里「序号 + 词 + hilite_spacing」的最大值
-        let mut comment_col = 0.0f32;
+        // 注释列左缘：所有候选项里「序号 + 词 + hilite_spacing」的最大值；整列
+        // 左移一个标记宽度，给高亮块左侧的标记留位（C++ VerticalLayout 的
+        // base_offset）。
+        let mut comment_col = mark_gap;
         for m in &metrics {
-            let mut end = 0.0;
+            let mut end = mark_gap;
             if !m.label.is_empty() {
                 end += m.label_w + hilite_spacing;
             }
@@ -491,7 +528,7 @@ pub fn compute(
             }
             let row_top = y;
             let row_h = m.item_h();
-            let mut x = 0.0;
+            let mut x = mark_gap;
             let mut label_rect = RectF::default();
             if !m.label.is_empty() {
                 let ly = row_top + align_offset(style.align_type, row_h, m.label_h);
@@ -513,12 +550,8 @@ pub fn compute(
                 );
                 item_right = item_right.max(comment_col + m.comment_w);
             }
-            let base = RectF::new(
-                label_rect.x.min(text_rect.x),
-                row_top,
-                (item_right - label_rect.x.min(text_rect.x)).max(0.0),
-                row_h,
-            );
+            // 高亮块从内容左缘（含标记位）一直铺到该行内容右缘。
+            let base = RectF::new(0.0, row_top, item_right.max(0.0), row_h);
             items.push(ItemLayout {
                 rect: base.inflate(pad_x, pad_y),
                 label: label_rect,
@@ -614,6 +647,7 @@ pub fn compute(
         aux: aux_rect.map(|rect| (rect, context.aux.str_.clone())),
         items,
         pages,
+        mark,
         direction,
         fonts,
     }
@@ -742,6 +776,42 @@ mod tests {
         let no_shadow = compute(&ctx(), &style_horizontal(), &fake_measure);
         assert!(plan.window_w > no_shadow.window_w);
         assert!(plan.window_h > no_shadow.window_h);
+    }
+
+    #[test]
+    fn horizontal_highlight_only_covers_its_own_item() {
+        // 高亮块只包住当前候选（C++ 每个 candidate rect 单独计算），不能铺满
+        // 整个内容宽度，否则整条候选栏都会被高亮底色盖住。
+        let style = style_horizontal();
+        let plan = compute(&ctx(), &style, &fake_measure);
+        let first = &plan.items[0];
+        let second = &plan.items[1];
+        assert!(first.rect.w < plan.content.w * 0.8);
+        assert!(second.rect.w < plan.content.w * 0.8);
+        assert!(first.rect.right() <= second.label.x + 1.0);
+    }
+
+    #[test]
+    fn mark_gap_offsets_highlighted_candidate() {
+        let plain = compute(&ctx(), &style_horizontal(), &fake_measure);
+        let mut style = style_horizontal();
+        style.hilited_mark_color = 0xff33_6699u32 as i32;
+        let marked = compute(&ctx(), &style, &fake_measure);
+        // 高亮的是第 0 项：它的文字右移一个标记位，整体宽度同步变大。
+        assert!(marked.items[0].text.x > plain.items[0].text.x + 5.0);
+        assert!(marked.window_w > plain.window_w);
+        assert!(
+            marked
+                .mark
+                .as_ref()
+                .is_some_and(|mark| mark.text.is_none() && mark.width >= 6.0)
+        );
+        // 透明标记色不占位。
+        let mut transparent = style;
+        transparent.hilited_mark_color = 0x0033_6699;
+        let clear = compute(&ctx(), &transparent, &fake_measure);
+        assert!(clear.mark.is_none());
+        assert_eq!(clear.window_w, plain.window_w);
     }
 
     #[test]

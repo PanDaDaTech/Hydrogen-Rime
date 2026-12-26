@@ -28,6 +28,15 @@ fn chinese_ui() -> bool {
     (language & 0x3ff) == 0x04
 }
 
+/// 用户数据同步完成（部署程序 `/sync` 通过 IPC 让服务端弹的系统通知）。
+pub fn sync_done_text() -> &'static str {
+    if chinese_ui() {
+        "用户数据同步完成"
+    } else {
+        "User data synced"
+    }
+}
+
 /// 文案沿用 C++ `_ShowMessage` 的 `deploy` 分支；失败一条改成提示点击打开
 /// 日志目录（点击动作见 [`NotifyAction::OpenLogDir`]）。
 fn deploy_text(value: &str) -> Option<(&'static str, NotifyAction)> {

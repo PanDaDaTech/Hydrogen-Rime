@@ -49,6 +49,9 @@ pub const HRIME_IPC_TRAY_COMMAND: u32 = 0x8000 + 13;
 pub const HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE: u32 = 0x8000 + 14;
 pub const HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE: u32 = 0x8000 + 15;
 pub const HRIME_IPC_CHANGE_PAGE: u32 = 0x8000 + 16;
+/// 让算法服务弹一条「用户数据同步完成」Windows 通知（部署程序的 `/sync`
+/// 完成后发；C++ 侧没有对应枚举值，只走 Rust 内部协议）。
+pub const HRIME_IPC_NOTIFY_SYNC_DONE: u32 = 0x8000 + 17;
 
 /// 托盘菜单命令 ID，与 C++ `HRimeServer/resource.h` 一致（客户端 `/ascii`
 /// 等命令行通过 `HRIME_IPC_TRAY_COMMAND` 的 wParam 传这些值）。
@@ -208,6 +211,11 @@ impl Client {
         self.transact(HRIME_IPC_TRAY_COMMAND, menu_id, session_id)
             .is_some()
     }
+
+    /// 让服务端托盘弹一条「用户数据同步完成」系统通知。
+    pub fn notify_sync_done(&self) -> bool {
+        self.transact(HRIME_IPC_NOTIFY_SYNC_DONE, 0, 0).is_some()
+    }
 }
 
 impl Drop for Client {
@@ -303,6 +311,7 @@ mod tests {
         assert_eq!(HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE, 0x800e);
         assert_eq!(HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE, 0x800f);
         assert_eq!(HRIME_IPC_CHANGE_PAGE, 0x8010);
+        assert_eq!(HRIME_IPC_NOTIFY_SYNC_DONE, 0x8011);
     }
 
     #[test]

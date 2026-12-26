@@ -4,6 +4,11 @@
 //! 部署与用户词典读写通过 `hrime-rime` 动态加载 `rime.dll` 直接调 librime，
 //! 操作期间由 `hrime-ipc` 让算法服务切到维护模式；服务启停、文件夹、整机备份
 //! 还原与候选窗预览都是原生实现。
+//!
+//! 按 GUI 子系统构建（与 C++ `HRimeDeployer` 一致）：从托盘、快捷方式或安装器
+//! 启动时都不弹控制台黑窗；`/sync` 的结果改由算法服务弹 Windows 通知。
+
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod system;
 
@@ -1687,9 +1692,13 @@ fn main() -> Result<(), cpui::Error> {
             std::process::exit(code);
         }
         Some("/sync") if args.len() == 1 => {
-            // 对应 C++ `SyncUserData`：同步完弹结果提示。
+            // 同步完只弹一条 Windows 通知（由算法服务的托盘气泡弹出），不再弹
+            // 完成提示框；失败仍用消息框告知原因。服务没在运行时静默结束。
             match system::sync_user_data() {
-                Ok(()) => show_message("HRime 同步", "用户数据同步完成。"),
+                Ok(()) => {
+                    let _ = hrime_ipc::Client::connect()
+                        .is_some_and(|client| client.notify_sync_done());
+                }
                 Err(err) => show_message("HRime 同步", &format!("同步失败：{err}")),
             }
             return Ok(());

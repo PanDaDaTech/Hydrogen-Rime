@@ -25,23 +25,53 @@ use crate::window::UiHandle;
 
 type UiCallback = Option<extern "C" fn(*mut c_void, i32, i32)>;
 
-/// 创建候选窗句柄（内部起 CPUI 线程）；`preview_mode` 非 0 表示设置页预览。
+/// 创建候选窗句柄（内部起 CPUI 线程）；`preview_mode` 非 0 表示设置页预览；
+/// `parent` 是宿主活动窗口，作为候选窗 owner 以保持与宿主同进退。
 #[unsafe(no_mangle)]
-pub extern "C" fn hrime_ui_create(_parent: *mut c_void, preview_mode: i32) -> *mut UiHandle {
-    Box::into_raw(UiHandle::spawn(preview_mode != 0))
+pub extern "C" fn hrime_ui_create(parent: *mut c_void, preview_mode: i32) -> *mut UiHandle {
+    Box::into_raw(UiHandle::spawn(preview_mode != 0, parent as isize))
+}
+
+/// 更新候选窗 owner（每次组合开始时 C++ 胶水把当前活动窗口传进来，对旧
+/// `HRimePanel::Create(parent, ...)` 每次按新宿主重建窗口的效果）。
+///
+/// # Safety
+/// `handle` 必须有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_ui_set_owner(handle: *mut UiHandle, owner: *mut c_void) {
+    if let Some(ui) = unsafe { handle.as_ref() } {
+        ui.shared
+            .owner
+            .store(owner as isize, std::sync::atomic::Ordering::SeqCst);
+        ui.shared.wake();
+    }
 }
 
 /// 销毁句柄；`full` 非 0 关闭窗口并回收线程，否则只隐藏窗口留着复用。
 ///
+/// `full == 0` 必须保留 `handle`：C++ 胶水在 `UI::Destroy(false)` 时不清空
+/// `handle_`，下一次 `Create`/`Update`/`Show` 还会传回同一个指针；如果这里
+/// 把 `Box` 释放掉就会变成悬空指针（提交候选后 Edge 崩溃、窗口每次重建）。
+///
 /// # Safety
-/// `handle` 必须是 [`hrime_ui_create`] 返回且尚未销毁的指针。
+/// `handle` 必须是 [`hrime_ui_create`] 返回且尚未销毁的指针；`full != 0`
+/// 之后调用方不能再使用该指针。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hrime_ui_destroy(handle: *mut UiHandle, full: i32) {
-    if handle.is_null() {
+    let Some(ui) = (unsafe { handle.as_ref() }) else {
+        return;
+    };
+    if full == 0 {
+        {
+            let mut inner = ui.shared.lock();
+            inner.visible = false;
+            inner.deadline = None;
+        }
+        ui.shared.wake();
         return;
     }
     let mut boxed = unsafe { Box::from_raw(handle) };
-    boxed.destroy(full != 0);
+    boxed.destroy(true);
 }
 
 /// 注册鼠标交互回调（选词/悬停/翻页/滚轮）。
@@ -247,12 +277,18 @@ pub unsafe extern "C" fn hrime_ui_set_preview(handle: *mut UiHandle, preview_mod
     }
 }
 
-/// 窗口句柄：CPUI 窗口在独立线程里创建，这里不暴露原生 HWND（调用方只拿它
-/// 做非空判断）。
+/// 原生窗口句柄（CPUI 窗口创建后写入；创建前或已销毁返回空）。TSF 侧
+/// `StartUI` 用它在首次显示前预热渲染资源。
 ///
 /// # Safety
 /// `handle` 必须有效。
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hrime_ui_hwnd(_handle: *mut UiHandle) -> *mut c_void {
-    std::ptr::null_mut()
+pub unsafe extern "C" fn hrime_ui_hwnd(handle: *mut UiHandle) -> *mut c_void {
+    match unsafe { handle.as_ref() } {
+        Some(ui) => ui
+            .shared
+            .hwnd
+            .load(std::sync::atomic::Ordering::SeqCst) as *mut c_void,
+        None => std::ptr::null_mut(),
+    }
 }

@@ -8,9 +8,11 @@
 //! C++ 薄胶水，后者用 `PostMessage` 转到 TSF 线程再调原来的 `UICallbackFunc`，
 //! 保持与旧版窗口同线程回调的语义。
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{App, AppControl, Color, Font, Options, Painter, Rect, Ui, Waker, Window};
 use hrime_ipc::model::HoverType;
 
@@ -51,10 +53,14 @@ pub struct Inner {
 pub struct Shared {
     pub inner: Mutex<Inner>,
     waker: Mutex<Option<Waker>>,
+    /// CPUI 窗口创建后的原生 HWND（`hrime_ui_hwnd` 读取）。
+    pub hwnd: AtomicIsize,
+    /// 所属窗口（旧 C++ `Create(parent, ...)` 把宿主活动窗口当 owner）。
+    pub owner: AtomicIsize,
 }
 
 impl Shared {
-    fn new(preview: bool) -> Self {
+    fn new(preview: bool, owner: isize) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 snapshot: None,
@@ -70,6 +76,8 @@ impl Shared {
                 callback: None,
             }),
             waker: Mutex::new(None),
+            hwnd: AtomicIsize::new(0),
+            owner: AtomicIsize::new(owner),
         }
     }
 
@@ -115,8 +123,8 @@ pub struct UiHandle {
 }
 
 impl UiHandle {
-    pub fn spawn(preview: bool) -> Box<Self> {
-        let shared = Arc::new(Shared::new(preview));
+    pub fn spawn(preview: bool, owner: isize) -> Box<Self> {
+        let shared = Arc::new(Shared::new(preview, owner));
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("hrime-ui".to_string())
@@ -179,6 +187,9 @@ impl Drop for UiHandle {
 struct UiApp {
     shared: Arc<Shared>,
     shown: bool,
+    hwnd_ready: bool,
+    native_hwnd: isize,
+    applied_owner: isize,
     last_pos: Option<(f32, f32)>,
     last_size: Option<(f32, f32)>,
     hover_local: Option<usize>,
@@ -191,12 +202,83 @@ impl UiApp {
         Self {
             shared,
             shown: false,
+            hwnd_ready: false,
+            native_hwnd: 0,
+            applied_owner: 0,
             last_pos: None,
             last_size: None,
             hover_local: None,
             last_pointer: None,
             pressed_item: None,
         }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
+}
+
+#[cfg(all(windows, target_pointer_width = "32"))]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, value: i32) -> i32;
+}
+
+/// 把 `owner` 设为窗口的 owner（`GWLP_HWNDPARENT`，索引 -8）；`owner == 0`
+/// 清掉 owner。窗口已销毁或 owner 已失效时忽略。
+#[cfg(windows)]
+fn apply_window_owner(hwnd: isize, owner: isize) {
+    const GWLP_HWNDPARENT: i32 = -8;
+    if hwnd == 0 {
+        return;
+    }
+    if owner != 0 && unsafe { IsWindow(owner as *mut std::ffi::c_void) } == 0 {
+        return;
+    }
+    unsafe {
+        #[cfg(target_pointer_width = "64")]
+        {
+            SetWindowLongPtrW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, owner);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            SetWindowLongW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, owner as i32);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut std::ffi::c_void,
+        attribute: u32,
+        value: *const std::ffi::c_void,
+        size: u32,
+    ) -> i32;
+}
+
+/// 关掉窗口的 DWM 过渡动画：候选窗只是跟着光标出现/消失，不需要淡入淡出。
+/// 在窗口第一次显示前调用（TSF 输入里每次显示都做动画会很碍眼）。
+#[cfg(windows)]
+fn disable_dwm_transitions(hwnd: isize) {
+    const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+    let disabled: i32 = 1;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd as *mut std::ffi::c_void,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            std::ptr::addr_of!(disabled).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
     }
 }
 
@@ -243,6 +325,24 @@ impl App for UiApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if !self.hwnd_ready {
+            if let Ok(handle) = ui.window_handle() {
+                if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                    let hwnd = win32.hwnd.get();
+                    self.native_hwnd = hwnd;
+                    self.shared.hwnd.store(hwnd, Ordering::SeqCst);
+                    #[cfg(windows)]
+                    disable_dwm_transitions(hwnd);
+                    self.hwnd_ready = true;
+                }
+            }
+        }
+        let owner = self.shared.owner.load(Ordering::SeqCst);
+        if self.native_hwnd != 0 && owner != self.applied_owner {
+            #[cfg(windows)]
+            apply_window_owner(self.native_hwnd, owner);
+            self.applied_owner = owner;
+        }
         let (snapshot, input_phys, preview, anchor, deadline, force_reposition, scale_hint) = {
             let inner = self.shared.lock();
             if !inner.visible {
@@ -548,6 +648,18 @@ fn draw_rich_line(
 
 fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, hover_local: Option<usize>) {
     let style = &snapshot.style;
+    // 与 C++ DoPaint 一致：内联预编辑且没有候选/注释时不画任何东西（窗口全
+    // 透明），避免输入初期闪出一个空白候选框。
+    let context = &snapshot.context;
+    let has_candidates = !plan.items.is_empty();
+    let context_empty = context.preedit.str_.is_empty() && context.aux.str_.is_empty() && !has_candidates;
+    let should_draw_background = (!context_empty && !style.inline_preedit)
+        || (style.inline_preedit && (has_candidates || !context.aux.str_.is_empty()));
+    if !should_draw_background {
+        return;
+    }
+    // 外框圆角（C++ `round_corner_ex`）与高亮块圆角（`round_corner`）是两套值。
+    let outer_radius = style.round_corner_ex.max(0) as f32;
     let radius = style.round_corner.max(0) as f32;
 
     // 阴影：在内容四周铺一层半透明圆角，近似 C++ 的 D2D 阴影。
@@ -562,7 +674,7 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
                     plan.content.w + blur,
                     plan.content.h + blur,
                 ),
-                radius + blur * 0.5,
+                outer_radius + blur * 0.5,
                 shadow,
             );
         }
@@ -578,12 +690,12 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
                     plan.content.w + border * 2.0,
                     plan.content.h + border * 2.0,
                 ),
-                radius + border,
+                outer_radius + border,
                 border_color,
             );
         }
     }
-    p.rounded(rect_of(plan.content), radius, to_color(style.back_color));
+    p.rounded(rect_of(plan.content), outer_radius, to_color(style.back_color));
 
     if let Some((rect, _)) = &plan.preedit {
         draw_rich_line(
@@ -608,6 +720,7 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
         );
     }
 
+    let chip_border = style.border.max(0) as f32;
     for (index, item) in plan.items.iter().enumerate() {
         let hovered = matches!(style.hover_type, HoverType::SEMI_HILITE)
             && hover_local == Some(index)
@@ -618,17 +731,37 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
         } else {
             to_color(style.candidate_back_color)
         };
-        if fill.a > 0.0 {
-            p.rounded(rect_of(item.rect), radius.max(2.0).min(item.rect.h / 2.0), fill);
-        }
-        if active {
-            let border_color = to_color(style.hilited_candidate_border_color);
-            if border_color.a > 0.0 {
-                // 用一条紧贴高亮框的细线示意边框（Painter 没有描边矩形）。
+        let border_color = if active {
+            to_color(style.hilited_candidate_border_color)
+        } else {
+            to_color(style.candidate_border_color)
+        };
+        let chip_radius = radius.max(2.0).min(item.rect.h / 2.0);
+        if chip_border > 0.0 && border_color.a > 0.0 {
+            if fill.a > 0.0 {
+                // 外扩 border 再盖填色 → 等价于 C++ 的圆角描边。
+                p.rounded(
+                    Rect::new(
+                        item.rect.x - chip_border,
+                        item.rect.y - chip_border,
+                        item.rect.w + chip_border * 2.0,
+                        item.rect.h + chip_border * 2.0,
+                    ),
+                    chip_radius + chip_border,
+                    border_color,
+                );
+            } else {
+                // 没有填充色（透明候选底）时只能画四条边示意边框。
                 let r = rect_of(item.rect);
-                p.line((r.x, r.y), (r.x + r.w, r.y), 1.0, border_color);
-                p.line((r.x, r.y + r.h), (r.x + r.w, r.y + r.h), 1.0, border_color);
+                let t = chip_border.max(1.0);
+                p.line((r.x, r.y), (r.x + r.w, r.y), t, border_color);
+                p.line((r.x, r.y + r.h), (r.x + r.w, r.y + r.h), t, border_color);
+                p.line((r.x, r.y), (r.x, r.y + r.h), t, border_color);
+                p.line((r.x + r.w, r.y), (r.x + r.w, r.y + r.h), t, border_color);
             }
+        }
+        if fill.a > 0.0 {
+            p.rounded(rect_of(item.rect), chip_radius, fill);
         }
         let label_color = if active {
             to_color(style.hilited_label_text_color)
@@ -669,28 +802,83 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
                 comment_color,
             );
         }
+        // 高亮候选左侧的标记（`mark_text` 或主题色小竖条），C++ 在文字之后画。
+        if item.highlighted {
+            draw_highlight_mark(p, plan, style, item.rect);
+        }
     }
 
     if let Some(pages) = &plan.pages {
         let prev_color = to_color(style.prevpage_color);
         let next_color = to_color(style.nextpage_color);
-        if pages.show_prev && prev_color.a > 0.0 {
+        let disabled_color = to_color(style.text_color);
+        if prev_color.a > 0.0 {
+            let color = if pages.show_prev { prev_color } else { disabled_color };
             p.text(
                 Font::ui(plan.fonts.preedit.max(8.0)),
                 (pages.prev.x, pages.prev.y),
                 "<",
-                prev_color,
+                color,
             );
         }
-        if pages.show_next && next_color.a > 0.0 {
+        if next_color.a > 0.0 {
+            let color = if pages.show_next { next_color } else { disabled_color };
             p.text(
                 Font::ui(plan.fonts.preedit.max(8.0)),
                 (pages.next.x, pages.next.y),
                 ">",
-                next_color,
+                color,
             );
         }
     }
+}
+
+/// 高亮候选的标记，对应 C++ `_DrawCandidates` 的 `hilited_mark_color` 段：
+/// 有 `mark_text` 就居中画文字，否则在候选块左侧画一根竖向圆角小条。
+fn draw_highlight_mark(
+    p: &mut Painter<'_>,
+    plan: &LayoutPlan,
+    style: &hrime_ipc::model::UIStyle,
+    rect: layout::RectF,
+) {
+    let Some(mark) = &plan.mark else {
+        return;
+    };
+    let color = to_color(style.hilited_mark_color);
+    if color.a <= 0.0 {
+        return;
+    }
+    if let Some(text) = &mark.text {
+        if text.is_empty() || plan.fonts.preedit <= 0.0 {
+            return;
+        }
+        let font = Font::ui(plan.fonts.preedit);
+        let text_w = p.measure(font, text);
+        let text_h = layout::line_height(plan.fonts.preedit, style.linespacing);
+        p.text(
+            font,
+            (
+                rect.x + (rect.w - text_w) / 2.0,
+                rect.y + (rect.h - text_h) / 2.0,
+            ),
+            text,
+            color,
+        );
+        return;
+    }
+    let radius = style.round_corner.max(0) as f32;
+    let pad_y = style.hilite_padding_y.max(0) as f32;
+    let mut height = (rect.h - pad_y * 2.0).min(rect.h - radius * 2.0);
+    height = height.min(rect.h * 0.618);
+    if height <= 0.0 || mark.width <= 0.0 {
+        return;
+    }
+    let y = rect.y + (rect.h - height) / 2.0;
+    p.rounded(
+        Rect::new(rect.x, y, mark.width, height),
+        mark.width / 2.0,
+        color,
+    );
 }
 
 #[cfg(test)]

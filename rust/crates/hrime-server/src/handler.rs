@@ -25,14 +25,15 @@ use hrime_ipc::{
     ExclusiveGuard, HRIME_IPC_CHANGE_PAGE, HRIME_IPC_COMMIT_COMPOSITION,
     HRIME_IPC_CLEAR_COMPOSITION, HRIME_IPC_ECHO, HRIME_IPC_END_MAINTENANCE, HRIME_IPC_END_SESSION,
     HRIME_IPC_FOCUS_IN, HRIME_IPC_FOCUS_OUT, HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
-    HRIME_IPC_PROCESS_KEY_EVENT, HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
-    HRIME_IPC_SHUTDOWN_SERVER, HRIME_IPC_START_MAINTENANCE, HRIME_IPC_START_SESSION,
-    HRIME_IPC_TRAY_COMMAND, HRIME_IPC_UPDATE_INPUT_POS,
+    HRIME_IPC_NOTIFY_SYNC_DONE, HRIME_IPC_PROCESS_KEY_EVENT,
+    HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE, HRIME_IPC_SHUTDOWN_SERVER,
+    HRIME_IPC_START_MAINTENANCE, HRIME_IPC_START_SESSION, HRIME_IPC_TRAY_COMMAND,
+    HRIME_IPC_UPDATE_INPUT_POS,
 };
 use hrime_rime::{ContextSnapshot, Rime};
 
 use crate::style;
-use crate::tray::{TrayNotifier, TrayState};
+use crate::tray::{NotifyAction, TrayNotifier, TrayState};
 
 /// vim_mode 用到的键码与修饰位（与 `include/KeyEvent.h` 一致）。
 const KEY_ESCAPE: u32 = 0xFF1B;
@@ -287,6 +288,13 @@ impl Handler {
                     hrime_ipc::TRAY_MENU_DEPLOY => launch_deployer(Some("/deploy")),
                     hrime_ipc::TRAY_MENU_QUIT => self.shutdown_server(),
                     _ => {}
+                }
+                (0, String::new())
+            }
+            HRIME_IPC_NOTIFY_SYNC_DONE => {
+                // 部署程序 `/sync` 完成后经这里弹系统通知，不再自己弹提示框。
+                if let Some(tray) = &self.tray {
+                    tray.notify_message(crate::notify::sync_done_text(), NotifyAction::None);
                 }
                 (0, String::new())
             }

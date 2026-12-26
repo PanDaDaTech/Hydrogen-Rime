@@ -113,7 +113,7 @@ static std::wstring normalize_header(const std::string& text) {
     pos += 8;
     size_t end = w.find(L' ', pos);
     w = w.substr(0, pos) +
-        std::to_wstring(static_cast<unsigned int>(BOOST_ARCHIVE_VERSION())) +
+        std::to_wstring(static_cast<unsigned int>(boost::archive::BOOST_ARCHIVE_VERSION())) +
         w.substr(end);
   }
   return w;
@@ -145,7 +145,7 @@ static void parse_sample(const char* label, const char* utf8) {
 
 int main() {
   std::cout << "boost archive version = "
-            << static_cast<unsigned int>(BOOST_ARCHIVE_VERSION()) << "\n";
+            << static_cast<unsigned int>(boost::archive::BOOST_ARCHIVE_VERSION()) << "\n";
   // 与 rust archive.rs 的 candidate_info 测试相同的样例。
   hrime::CandidateInfo info;
   info.currentPage = 0;

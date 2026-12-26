@@ -193,8 +193,15 @@ fn quote_long_hex_numbers(text: &str) -> String {
             && bytes[i + 2..i + 10]
                 .iter()
                 .all(|byte| byte.is_ascii_hexdigit())
-            && (i + 10 == bytes.len() || !bytes[i + 10].is_ascii_hexdigit())
-            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            && (i + 10 == bytes.len()
+                || (!bytes[i + 10].is_ascii_hexdigit()
+                    && bytes[i + 10] != b'\''
+                    && bytes[i + 10] != b'"'))
+            && (i == 0
+                || (!(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'_'
+                    || bytes[i - 1] == b'\''
+                    || bytes[i - 1] == b'"')))
         {
             out.push('"');
             out.push_str(&text[i..i + 10]);

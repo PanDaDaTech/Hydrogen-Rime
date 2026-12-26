@@ -179,9 +179,42 @@ fn empty_document() -> Yaml {
     Yaml::Hash(Hash::new())
 }
 
+/// 把 8 位十六进制颜色（如 `0x009e5a00`）先变成带引号的字符串再交给 YAML
+/// 解析：否则 yaml-rust 会把它当整数，前导零被吃掉，`0x009e5a00` 变成
+/// `0x9e5a00`，后续按 6 位颜色补成不透明，透明的边框就被画成实心蓝边。
+fn quote_long_hex_numbers(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'0'
+            && i + 10 <= bytes.len()
+            && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
+            && bytes[i + 2..i + 10]
+                .iter()
+                .all(|byte| byte.is_ascii_hexdigit())
+            && (i + 10 == bytes.len() || !bytes[i + 10].is_ascii_hexdigit())
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            out.push('"');
+            out.push_str(&text[i..i + 10]);
+            out.push('"');
+            i += 10;
+            continue;
+        }
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 pub(crate) fn parse_first_document(text: &str) -> Option<Yaml> {
     let stem = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let docs = YamlLoader::load_from_str(stem).ok()?;
+    let stem = quote_long_hex_numbers(stem);
+    let docs = YamlLoader::load_from_str(&stem).ok()?;
     docs.into_iter().next()
 }
 
@@ -310,6 +343,25 @@ preset_color_schemes:
             Some("0x20000000")
         );
         assert_eq!(cfg.get_hex_text("preset_color_schemes/light/missing"), None);
+    }
+
+    #[test]
+    fn hex_text_keeps_leading_zero_alpha() {
+        let cfg = load(
+            "hex-alpha",
+            "preset_color_schemes:\n  light:\n    border_color: 0x009e5a00\n    back_color: 0xf9f9f9\n",
+            None,
+        );
+        assert_eq!(
+            cfg.get_hex_text("preset_color_schemes/light/border_color")
+                .as_deref(),
+            Some("0x009e5a00")
+        );
+        assert_eq!(
+            cfg.get_hex_text("preset_color_schemes/light/back_color")
+                .as_deref(),
+            Some("0xf9f9f9")
+        );
     }
 
     #[test]

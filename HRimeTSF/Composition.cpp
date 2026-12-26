@@ -180,11 +180,37 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     pRange = selection.range;
   }
 
+  bool from_text_ext = false;
   if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
       (rc.left != 0 || rc.top != 0)) {
+    from_text_ext = true;
+  } else {
+    // 有些宿主（例如 Explorer 搜索框）拿不到 TextExt 或返回全零矩形；
+    // 这时退回视图窗口的位置，至少让候选窗贴着宿主显示，而不是留在屏幕外。
+    HWND view = NULL;
+    RECT wr = {0};
+    if (_pContextView->GetWnd(&view) == S_OK && view != NULL &&
+        ::GetWindowRect(view, &wr)) {
+      rc.left = wr.left + 16;
+      rc.right = rc.left + 2;
+      rc.top = wr.bottom - 2;
+      rc.bottom = rc.top + 24;
+    } else {
+      HWND foreground = ::GetForegroundWindow();
+      if (foreground != NULL && ::GetWindowRect(foreground, &wr)) {
+        rc.left = wr.left + 80;
+        rc.right = rc.left + 2;
+        rc.top = wr.top + 96;
+        rc.bottom = rc.top + 24;
+      }
+    }
+    TSFLog("text_ext fallback view=%p rc=%ld,%ld,%ld,%ld", view, rc.left,
+           rc.top, rc.right, rc.bottom);
+  }
+  if (rc.right != rc.left || rc.bottom != rc.top) {
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
-    if (_enhancedPosition) {
+    if (from_text_ext && _enhancedPosition) {
       HWND hwnd;
       RECT rcForegroundWindow;
       hwnd = GetForegroundWindow();

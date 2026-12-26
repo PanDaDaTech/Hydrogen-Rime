@@ -25,10 +25,33 @@ use crate::window::UiHandle;
 
 type UiCallback = Option<extern "C" fn(*mut c_void, i32, i32)>;
 
+/// 候选窗诊断日志（追加写 `%TEMP%\hrime_ui.log`，与 C++ 胶水同一份文件）。
+/// 只记创建、owner 变化、首次显示和位置来源，量很小；Explorer 搜索栏这类
+/// 宿主里窗口不显示时能直接看出是 owner 还是坐标问题。
+pub(crate) fn log_ui(message: &str) {
+    use std::io::Write;
+    let Some(temp) = std::env::var_os("TEMP").or_else(|| std::env::var_os("TMP")) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(temp).join("hrime_ui.log");
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let _ = writeln!(file, "[rust:{}] {}", std::process::id(), message);
+}
+
 /// 创建候选窗句柄（内部起 CPUI 线程）；`preview_mode` 非 0 表示设置页预览；
 /// `parent` 是宿主活动窗口，作为候选窗 owner 以保持与宿主同进退。
 #[unsafe(no_mangle)]
 pub extern "C" fn hrime_ui_create(parent: *mut c_void, preview_mode: i32) -> *mut UiHandle {
+    log_ui(&format!(
+        "create owner=0x{:x} preview={}",
+        parent as usize, preview_mode
+    ));
     Box::into_raw(UiHandle::spawn(preview_mode != 0, parent as isize))
 }
 
@@ -40,9 +63,13 @@ pub extern "C" fn hrime_ui_create(parent: *mut c_void, preview_mode: i32) -> *mu
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hrime_ui_set_owner(handle: *mut UiHandle, owner: *mut c_void) {
     if let Some(ui) = unsafe { handle.as_ref() } {
-        ui.shared
+        let previous = ui
+            .shared
             .owner
-            .store(owner as isize, std::sync::atomic::Ordering::SeqCst);
+            .swap(owner as isize, std::sync::atomic::Ordering::SeqCst);
+        if previous != owner as isize {
+            log_ui(&format!("set_owner 0x{:x} -> 0x{:x}", previous as usize, owner as usize));
+        }
         ui.shared.wake();
     }
 }

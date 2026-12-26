@@ -309,6 +309,10 @@ void CCandidateList::StartUI() {
   if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
     return;
   _uiStarted = true;
+  // 宿主（Explorer 搜索框等）可能把 bShow 置 FALSE 却又不自己画候选；
+  // 候选窗由我们自己绘制，这里始终显示，避免搜索栏里只剩内联预编辑。
+  TSFLog("BeginUIElement show=%d (force own candidate window)", (int)_pbShow);
+  _pbShow = TRUE;
   // pUIElementMgr->UpdateUIElement(uiid);
   if (_pbShow) {
     _ui->style() = _style;

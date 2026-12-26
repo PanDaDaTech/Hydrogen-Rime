@@ -195,6 +195,10 @@ struct UiApp {
     hover_local: Option<usize>,
     last_pointer: Option<(f32, f32)>,
     pressed_item: Option<usize>,
+    /// 每次由隐藏切到显示时重新把窗口顶到最上层（某些宿主里仅靠创建时的
+    /// always_on_top 不够，Explorer 搜索栏的候选窗会被压在下面）。
+    topmost_pending: bool,
+    logged_show: bool,
 }
 
 impl UiApp {
@@ -210,48 +214,173 @@ impl UiApp {
             hover_local: None,
             last_pointer: None,
             pressed_item: None,
+            topmost_pending: false,
+            logged_show: false,
         }
     }
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 #[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+    fn GetAncestor(hwnd: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
+    fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut std::ffi::c_void,
+        insert_after: *mut std::ffi::c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
 }
 
 #[cfg(all(windows, target_pointer_width = "32"))]
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
     fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, value: i32) -> i32;
+}
+
+/// `GA_ROOT`：取窗口的顶层祖先。
+#[cfg(windows)]
+const GA_ROOT: u32 = 2;
+#[cfg(windows)]
+const GWLP_HWNDPARENT: i32 = -8;
+
+/// 把 owner 规整成顶层且可见的祖先窗口。
+///
+/// TSF 交来的 `GetWnd` 可能是 Explorer 搜索框这种子窗口、甚至是隐藏的辅助
+/// 窗口；直接把它设成 owner 会让候选窗随隐藏的 owner 一起不显示。统一换成
+/// 顶层可见窗口，owner 自己不可见时就退回无 owner（候选窗仍按 topmost 显示）。
+#[cfg(windows)]
+fn normalize_owner(owner: isize) -> isize {
+    if owner == 0 {
+        return 0;
+    }
+    unsafe {
+        if IsWindow(owner as *mut std::ffi::c_void) == 0 {
+            return 0;
+        }
+        let root = GetAncestor(owner as *mut std::ffi::c_void, GA_ROOT);
+        let target = if root.is_null() { owner } else { root as isize };
+        if IsWindowVisible(target as *mut std::ffi::c_void) == 0 {
+            return 0;
+        }
+        target
+    }
 }
 
 /// 把 `owner` 设为窗口的 owner（`GWLP_HWNDPARENT`，索引 -8）；`owner == 0`
 /// 清掉 owner。窗口已销毁或 owner 已失效时忽略。
 #[cfg(windows)]
 fn apply_window_owner(hwnd: isize, owner: isize) {
-    const GWLP_HWNDPARENT: i32 = -8;
     if hwnd == 0 {
         return;
     }
-    if owner != 0 && unsafe { IsWindow(owner as *mut std::ffi::c_void) } == 0 {
-        return;
-    }
+    let target = normalize_owner(owner);
     unsafe {
         #[cfg(target_pointer_width = "64")]
+        let current = GetWindowLongPtrW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT);
+        #[cfg(target_pointer_width = "32")]
+        let current = GetWindowLongW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT) as isize;
+        if current == target {
+            return;
+        }
+        #[cfg(target_pointer_width = "64")]
         {
-            SetWindowLongPtrW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, owner);
+            SetWindowLongPtrW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, target);
         }
         #[cfg(target_pointer_width = "32")]
         {
-            SetWindowLongW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, owner as i32);
+            SetWindowLongW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, target as i32);
         }
+    }
+}
+
+/// 还没有收到光标矩形时的兜底位置：贴着 owner 顶层窗口左上角。
+#[cfg(windows)]
+fn owner_fallback_cursor(owner: isize) -> Option<[i32; 4]> {
+    let root = normalize_owner(owner);
+    if root == 0 {
+        return None;
+    }
+    unsafe {
+        let mut rect = WinRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(root as *mut std::ffi::c_void, &mut rect) == 0 {
+            return None;
+        }
+        let left = rect.left + 24;
+        let top = rect.top + 24;
+        Some([left, top, left + 2, top + 24])
+    }
+}
+
+#[cfg(windows)]
+fn fallback_cursor(owner: isize) -> Option<[i32; 4]> {
+    owner_fallback_cursor(owner)
+}
+
+#[cfg(not(windows))]
+fn fallback_cursor(_owner: isize) -> Option<[i32; 4]> {
+    None
+}
+
+#[cfg(windows)]
+fn root_of(owner: isize) -> isize {
+    normalize_owner(owner)
+}
+
+#[cfg(not(windows))]
+fn root_of(_owner: isize) -> isize {
+    0
+}
+
+/// 把候选窗重新顶到最上层（不激活、不改位置大小，仅强制显示）。
+#[cfg(windows)]
+fn bring_to_top(hwnd: isize) {
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd as *mut std::ffi::c_void,
+            HWND_TOPMOST as *mut std::ffi::c_void,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 }
 
@@ -312,15 +441,18 @@ impl App for UiApp {
             if self.shown {
                 app.hide_window(Window::MAIN);
                 self.shown = false;
+                self.topmost_pending = false;
             }
             return;
         }
         if visible && !self.shown {
             app.show_window(Window::MAIN);
             self.shown = true;
+            self.topmost_pending = true;
         } else if !visible && self.shown {
             app.hide_window(Window::MAIN);
             self.shown = false;
+            self.topmost_pending = false;
         }
     }
 
@@ -391,13 +523,22 @@ impl App for UiApp {
 
         let mut reposition = false;
         let (mut want_x, mut want_y) = self.last_pos.unwrap_or((-10000.0, -10000.0));
+        // 宿主没给光标矩形（剪贴板/Explorer 搜索框等 TSF 取不到 TextExt 的情况）
+        // 时贴着 owner 顶层窗口显示，绝不能把窗口留在屏幕外 (-10000,-10000)。
+        let cursor_phys = input_phys.or_else(|| {
+            if preview {
+                None
+            } else {
+                fallback_cursor(owner)
+            }
+        });
         if preview {
             if let Some(anchor) = anchor {
                 let (l, t, r, b) = logical_rect(anchor);
                 want_x = l + ((r - l) - plan_w) / 2.0;
                 want_y = t + ((b - t) - plan_h) / 2.0;
             }
-        } else if let Some(cursor) = input_phys {
+        } else if let Some(cursor) = cursor_phys {
             let (l, t, r, b) = logical_rect(cursor);
             let _ = r;
             want_x = l;
@@ -427,6 +568,20 @@ impl App for UiApp {
                 }
             }
         }
+        if !self.logged_show {
+            self.logged_show = true;
+            crate::log_ui(&format!(
+                "show owner=0x{:x} root=0x{:x} cursor_phys={:?} pos=({:.1},{:.1}) size=({:.1},{:.1}) scale={:.2}",
+                owner as usize,
+                root_of(owner) as usize,
+                input_phys,
+                want_x,
+                want_y,
+                plan_w,
+                plan_h,
+                scale
+            ));
+        }
         if want_x != self.last_pos.map(|p| p.0).unwrap_or(f32::NAN)
             || want_y != self.last_pos.map(|p| p.1).unwrap_or(f32::NAN)
         {
@@ -438,6 +593,11 @@ impl App for UiApp {
         {
             ui.set_window_size(plan_w, plan_h);
             self.last_size = Some((plan_w, plan_h));
+        }
+        if self.native_hwnd != 0 && self.topmost_pending {
+            #[cfg(windows)]
+            bring_to_top(self.native_hwnd);
+            self.topmost_pending = false;
         }
         {
             let mut inner = self.shared.lock();
@@ -662,21 +822,35 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
     let outer_radius = style.round_corner_ex.max(0) as f32;
     let radius = style.round_corner.max(0) as f32;
 
-    // 阴影：在内容四周铺一层半透明圆角，近似 C++ 的 D2D 阴影。
+    // 阴影：C++ 用 D2D 模糊，这里没有模糊 API，用多层递减的同心圆角叠加
+    // 近似出边缘渐淡的软阴影；只铺单块不透明阴影会像多出来一圈灰边。
     if style.shadow_radius > 0 {
         let shadow = to_color(style.shadow_color);
         if shadow.a > 0.0 {
             let blur = style.shadow_radius as f32;
-            p.rounded(
-                Rect::new(
-                    plan.content.x + style.shadow_offset_x as f32 - blur * 0.5,
-                    plan.content.y + style.shadow_offset_y as f32 - blur * 0.5,
-                    plan.content.w + blur,
-                    plan.content.h + blur,
-                ),
-                outer_radius + blur * 0.5,
-                shadow,
-            );
+            let base_x = plan.content.x + style.shadow_offset_x as f32 - blur * 0.5;
+            let base_y = plan.content.y + style.shadow_offset_y as f32 - blur * 0.5;
+            let base_w = plan.content.w + blur;
+            let base_h = plan.content.h + blur;
+            let steps = 8usize;
+            let layer_alpha = shadow.a / steps as f32;
+            for step in 0..steps {
+                let t = step as f32 / (steps - 1) as f32;
+                let inset = blur * 0.5 * t;
+                let w = (base_w - inset * 2.0).max(0.0);
+                let h = (base_h - inset * 2.0).max(0.0);
+                let layer = Color {
+                    r: shadow.r,
+                    g: shadow.g,
+                    b: shadow.b,
+                    a: layer_alpha,
+                };
+                p.rounded(
+                    Rect::new(base_x + inset, base_y + inset, w, h),
+                    (outer_radius + blur * 0.5 - inset).max(0.0),
+                    layer,
+                );
+            }
         }
     }
     let border = style.border.max(0) as f32;

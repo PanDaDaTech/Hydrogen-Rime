@@ -398,7 +398,7 @@ fn show_balloon(shared: &TrayShared, hwnd: HWND, text: &str) {
     let icon = if applied.shown && applied.icon != 0 {
         applied.icon as HICON
     } else {
-        let dark = crate::style::is_user_dark_mode();
+        let dark = crate::style::is_taskbar_dark_mode();
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
         let bytes = if dark { ICO_ZH_DARK } else { ICO_ZH };
         let Some(icon) = icon_from_ico(bytes, size) else {
@@ -454,7 +454,7 @@ fn clear_temp_icon(shared: &TrayShared, hwnd: HWND) {
 
 /// 对应 C++ `HRimeTrayIcon::Refresh`：按状态决定隐藏 / 显示哪种模式的图标。
 fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
-    let dark = crate::style::is_user_dark_mode();
+    let dark = crate::style::is_taskbar_dark_mode();
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
     let mut applied = lock(&shared.applied);
     applied.state = Some(state.clone());

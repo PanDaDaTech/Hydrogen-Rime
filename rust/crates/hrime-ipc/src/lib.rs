@@ -55,6 +55,8 @@ pub const HRIME_IPC_CHANGE_PAGE: u32 = 0x8000 + 16;
 pub const TRAY_MENU_QUIT: u32 = 40001;
 pub const TRAY_MENU_DEPLOY: u32 = 40002;
 pub const TRAY_MENU_SETTINGS: u32 = 40008;
+pub const TRAY_MENU_DICT_MANAGEMENT: u32 = 40010;
+pub const TRAY_MENU_SYNC: u32 = 40012;
 pub const TRAY_MENU_ENABLE_ASCII: u32 = 40013;
 pub const TRAY_MENU_DISABLE_ASCII: u32 = 40014;
 
@@ -308,6 +310,8 @@ mod tests {
         assert_eq!(TRAY_MENU_QUIT, 40001);
         assert_eq!(TRAY_MENU_DEPLOY, 40002);
         assert_eq!(TRAY_MENU_SETTINGS, 40008);
+        assert_eq!(TRAY_MENU_DICT_MANAGEMENT, 40010);
+        assert_eq!(TRAY_MENU_SYNC, 40012);
         assert_eq!(TRAY_MENU_ENABLE_ASCII, 40013);
         assert_eq!(TRAY_MENU_DISABLE_ASCII, 40014);
     }

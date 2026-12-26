@@ -1,10 +1,36 @@
 #include <HRimeUI.h>
 
+#include <cstdarg>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 namespace hrime {
 namespace {
+
+// 候选窗加载与创建诊断日志：`%TEMP%\hrime_ui.log`，追加写；出错时让用户
+// 直接把这一份发回来即可定位是 DLL 没找到、还是窗口线程没起来。
+void LogUi(const wchar_t* format, ...) {
+  wchar_t temp[MAX_PATH] = {0};
+  const DWORD len = GetTempPathW(MAX_PATH, temp);
+  if (len == 0 || len >= MAX_PATH)
+    return;
+  std::wstring path(temp, len);
+  path += L"hrime_ui.log";
+  FILE* file = nullptr;
+  if (_wfopen_s(&file, path.c_str(), L"a, ccs=UTF-8") != 0 || !file)
+    return;
+  SYSTEMTIME now;
+  GetLocalTime(&now);
+  fwprintf(file, L"[%02u:%02u:%02u.%03u] ", now.wHour, now.wMinute, now.wSecond,
+           now.wMilliseconds);
+  va_list args;
+  va_start(args, format);
+  vfwprintf(file, format, args);
+  va_end(args);
+  fwprintf(file, L"\n");
+  fclose(file);
+}
 
 typedef void* UiHandle;
 typedef void (*RustUiCallback)(void*, int, int);
@@ -23,9 +49,36 @@ typedef void* (*HwndFn)(UiHandle);
 
 const UINT kCallbackMessage = WM_APP + 0x4A1;
 
+HMODULE TryLoadUi(const std::wstring& path) {
+  HMODULE module = LoadLibraryW(path.c_str());
+  if (module) {
+    LogUi(L"loaded %s", path.c_str());
+  } else {
+    LogUi(L"LoadLibrary(%s) failed: %lu", path.c_str(), GetLastError());
+  }
+  return module;
+}
+
+/// 安装目录（`HRimeRoot`，由 HRimeSetup 写入注册表）。
+std::wstring RegHrimeRoot() {
+  const wchar_t* const keys[] = {L"Software\\Rime\\HRime",
+                                 L"Software\\WOW6432Node\\Rime\\HRime"};
+  for (const wchar_t* key : keys) {
+    wchar_t buffer[MAX_PATH] = {0};
+    DWORD size = sizeof(buffer);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"HRimeRoot", RRF_RT_REG_SZ,
+                     nullptr, buffer, &size) == ERROR_SUCCESS &&
+        buffer[0] != L'\0') {
+      return std::wstring(buffer);
+    }
+  }
+  return std::wstring();
+}
+
 HMODULE LoadUiModule() {
   // 系统目录里可能同时有多个架构的候选窗 DLL（ARM64 的 System32 里还放着
-  // x64 的 hrime_ui_x64.dll），先按当前进程架构挑带后缀的名字再退回通用名。
+  // x64 的 hrime_ui_x64.dll），先按当前进程架构挑带后缀的名字再退回通用名；
+  // System32 里没找到时（复制被拦截、绿色版等）再去注册表的安装目录找。
 #if defined(_M_X64)
   const wchar_t* const variant = L"hrime_ui_x64.dll";
 #elif defined(_M_ARM64)
@@ -51,20 +104,37 @@ HMODULE LoadUiModule() {
   }
   if (variant) {
     if (!directory.empty()) {
-      if (HMODULE module = LoadLibraryW((directory + variant).c_str())) {
+      if (HMODULE module = TryLoadUi(directory + variant)) {
         return module;
       }
     }
-    if (HMODULE module = LoadLibraryW(variant)) {
+    if (HMODULE module = TryLoadUi(variant)) {
       return module;
     }
   }
   if (!directory.empty()) {
-    if (HMODULE module = LoadLibraryW((directory + L"hrime_ui.dll").c_str())) {
+    if (HMODULE module = TryLoadUi(directory + L"hrime_ui.dll")) {
       return module;
     }
   }
-  return LoadLibraryW(L"hrime_ui.dll");
+  if (HMODULE module = TryLoadUi(L"hrime_ui.dll")) {
+    return module;
+  }
+  const std::wstring root = RegHrimeRoot();
+  if (!root.empty()) {
+    if (variant) {
+      if (HMODULE module = TryLoadUi(root + L"\\" + variant)) {
+        return module;
+      }
+    }
+    if (HMODULE module = TryLoadUi(root + L"\\hrime_ui.dll")) {
+      return module;
+    }
+  } else {
+    LogUi(L"HRimeRoot not found in registry");
+  }
+  LogUi(L"hrime_ui.dll could not be loaded");
+  return nullptr;
 }
 
 struct UiApi {
@@ -311,6 +381,11 @@ LRESULT CALLBACK UiCallbackProc(HWND hwnd,
 }
 
 void OnHrimeUiCallback(void* userdata, int kind, int value) {
+  static bool logged_callback = false;
+  if (!logged_callback) {
+    logged_callback = true;
+    LogUi(L"callback(first) kind=%d value=%d", kind, value);
+  }
   auto* ui = static_cast<UI*>(userdata);
   if (ui)
     ui->PostUiCallback(kind, value);
@@ -449,6 +524,11 @@ void UI::ShowWithTimeout(size_t millisec) {
 void UI::Show() {
   if (!handle_)
     return;
+  static bool logged_show = false;
+  if (!logged_show) {
+    logged_show = true;
+    LogUi(L"show(first)");
+  }
   PushState();
   UiApi& api = GetUiApi();
   if (api.show)
@@ -492,6 +572,7 @@ bool UI::Create(HWND parent, bool preview_mode) {
   if (!callback_hwnd_)
     callback_hwnd_ = CreateCallbackWindow(this);
   handle_ = api.create(parent, preview_mode ? 1 : 0);
+  LogUi(L"create(preview=%d) -> %p", preview_mode ? 1 : 0, handle_);
   if (!handle_)
     return false;
   if (api.set_callback)

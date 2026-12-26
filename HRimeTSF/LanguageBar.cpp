@@ -195,7 +195,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
   if (ascii_mode) {
     if (_style.current_ascii_icon.empty())
       *phIcon = (HICON)LoadImageW(
-          g_hInst, MAKEINTRESOURCEW(IsUserDarkMode() ? IDI_EN_DARK : IDI_EN),
+          g_hInst, MAKEINTRESOURCEW(IsTaskbarDarkMode() ? IDI_EN_DARK : IDI_EN),
           IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
           GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
@@ -206,7 +206,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
   } else {
     if (_style.current_zhung_icon.empty())
       *phIcon = (HICON)LoadImageW(
-          g_hInst, MAKEINTRESOURCEW(IsUserDarkMode() ? IDI_ZH_DARK : IDI_ZH),
+          g_hInst, MAKEINTRESOURCEW(IsTaskbarDarkMode() ? IDI_ZH_DARK : IDI_ZH),
           IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
           GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else

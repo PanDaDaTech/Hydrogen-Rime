@@ -1556,7 +1556,10 @@ fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
 impl App for Deployer {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let mut page = self.page;
-        ui.row().h_fill().children(|ui| {
+        // 根容器要铺满窗口，否则右侧列按内容宽度收窄；左栏从顶部开始排完
+        // 8 个导航项（不放 spacer，避免小窗口下底部几项被挤出可见区域），
+        // 右侧内容放进纵向滚动容器，窗口矮时「保存」与底部卡片也能滚到。
+        ui.row().w_fill().h_fill().children(|ui| {
             ui.column()
                 .w(208)
                 .h_fill()
@@ -1565,13 +1568,12 @@ impl App for Deployer {
                 .bg_muted()
                 .children(|ui| {
                     ui.heading("轻韵 HRime");
-                    ui.spacer();
                     for (value, label, _) in PAGES {
                         ui.sidebar_item(&mut page, value, label);
                     }
                 });
 
-            ui.column()
+            ui.scroll()
                 .w_fill()
                 .h_fill()
                 .p(24)

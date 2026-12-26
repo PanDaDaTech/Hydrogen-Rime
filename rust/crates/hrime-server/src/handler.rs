@@ -272,13 +272,20 @@ impl Handler {
                 (if result { 1 } else { 0 }, body)
             }
             HRIME_IPC_TRAY_COMMAND => {
+                // TSF 语言栏右键菜单与托盘菜单都经这里分发：菜单 ID 与 C++
+                // `HRimeServer/resource.h` 的 `ID_HRIMETRAY_*` 一致。
                 match request.w_param {
                     hrime_ipc::TRAY_MENU_ENABLE_ASCII => {
-                        self.set_option(request.l_param, "ascii_mode", true)
+                        self.set_option(request.l_param, "ascii_mode", true);
                     }
                     hrime_ipc::TRAY_MENU_DISABLE_ASCII => {
-                        self.set_option(request.l_param, "ascii_mode", false)
+                        self.set_option(request.l_param, "ascii_mode", false);
                     }
+                    hrime_ipc::TRAY_MENU_SETTINGS => launch_deployer(None),
+                    hrime_ipc::TRAY_MENU_DICT_MANAGEMENT => launch_deployer(Some("/dict")),
+                    hrime_ipc::TRAY_MENU_SYNC => launch_deployer(Some("/sync")),
+                    hrime_ipc::TRAY_MENU_DEPLOY => launch_deployer(Some("/deploy")),
+                    hrime_ipc::TRAY_MENU_QUIT => self.shutdown_server(),
                     _ => {}
                 }
                 (0, String::new())
@@ -751,6 +758,22 @@ impl Handler {
         self.push_tray();
         Some(body)
     }
+}
+
+/// 拉起安装目录里的 `HRimeDeployer.exe`（与 C++ `HRimeServerApp` 的菜单处理器一致）：
+/// 无参数打开设置窗口，`/deploy` 重新部署，`/dict` 用户词典页，`/sync` 同步。
+fn launch_deployer(args: Option<&str>) {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+    else {
+        return;
+    };
+    let mut command = std::process::Command::new(dir.join("HRimeDeployer.exe"));
+    if let Some(args) = args {
+        command.arg(args);
+    }
+    let _ = command.spawn();
 }
 
 fn build_candidate_info(style: &UIStyle, ctx: &ContextSnapshot) -> CandidateInfo {

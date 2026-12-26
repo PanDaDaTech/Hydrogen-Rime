@@ -273,15 +273,13 @@ impl App for UiApp {
         let plan_h = plan.window_h;
 
         // 逻辑屏幕坐标：CPUI 的窗口位置/尺寸以逻辑像素计，物理光标矩形除以缩放。
-        let mut scale = scale_hint;
-        if scale <= 0.0 {
-            scale = ui
-                .window_monitor()
-                .map(|monitor| monitor.scale)
-                .filter(|scale| *scale > 0.0)
-                .unwrap_or(1.0);
-            self.shared.lock().scale = scale;
-        }
+        // 每帧按窗口所在显示器取缩放：首帧窗口还在屏幕外时可能拿到主屏的
+        // 缩放，挪到目标显示器后要跟着更新，否则高 DPI 屏上位置会偏。
+        let scale = ui
+            .window_monitor()
+            .map(|monitor| monitor.scale)
+            .filter(|scale| *scale > 0.0)
+            .unwrap_or(if scale_hint > 0.0 { scale_hint } else { 1.0 });
         let logical_rect = |rect: [i32; 4]| -> (f32, f32, f32, f32) {
             (
                 rect[0] as f32 / scale,

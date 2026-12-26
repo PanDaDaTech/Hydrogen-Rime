@@ -61,17 +61,28 @@ impl StyleSource for SchemaConfig {
     }
 }
 
-/// 系统是否处于深色模式（`AppsUseLightTheme == 0`）。
+/// 应用是否处于深色模式（`AppsUseLightTheme == 0`）；配色「跟随系统」看这个。
 pub fn is_user_dark_mode() -> bool {
+    personalize_dword("AppsUseLightTheme").is_some_and(|value| value == 0)
+}
+
+/// 任务栏 / 系统 UI 是否深色（`SystemUsesLightTheme == 0`）。
+///
+/// 托盘与语言栏图标画在任务栏上，颜色要跟任务栏走而不是跟应用主题走：
+/// Win10 默认主题下应用是浅色、任务栏却是深色，拿 `AppsUseLightTheme` 选
+/// 图标会把深色图标画在深色任务栏上，几乎看不见。
+pub fn is_taskbar_dark_mode() -> bool {
+    personalize_dword("SystemUsesLightTheme").is_some_and(|value| value == 0)
+}
+
+fn personalize_dword(name: &str) -> Option<u32> {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
         .ok()
-        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme").ok())
-        .map(|value| value == 0)
-        .unwrap_or(false)
+        .and_then(|key| key.get_value::<u32, _>(name).ok())
 }
 
 /// 读当前生效的配置（基础配置 + 用户 patch）。

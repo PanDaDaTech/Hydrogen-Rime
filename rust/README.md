@@ -86,7 +86,9 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   内联预编辑按「按程序选项 > schema 的 `style/inline_preedit` > 基础样式」决定、
   设 `inline_preedit`/`soft_cursor`）、`ProcessKeyEvent`（含 vim_mode）、
   `_Respond`（commit / status / ctx / config / style 五段）、`_GetCandidateInfo`、
-  选择/高亮/翻页/提交/清空/焦点/维护模式、托盘命令 `TRAY_MENU_ENABLE/DISABLE_ASCII`。
+  选择/高亮/翻页/提交/清空/焦点/维护模式；`TRAY_COMMAND` 覆盖 TSF 语言栏右键
+  菜单与托盘发来的全部菜单 ID（切英文、打开设置、用户词典 `/dict`、同步
+  `/sync`、重新部署 `/deploy`、退出服务）。
 - 响应里的 `ctx.cand=` 与 `style=` 由 `hrime-ipc::archive` 按 Boost 1.84
   （archive version 20）的文本归档格式写出，`ctx.preedit.cursor` 的下标按
   UTF-16 码元计。
@@ -97,7 +99,9 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   换（schema 里没定义就回退 hrime 配置），并解析 `schema/icon` 等图标路径。
 - 托盘（`tray.rs`）对应 `HRimeTrayIcon`：独立线程持有隐藏顶层窗口，按当前会话
   样式/状态显示中文、英文、部署中（reload）图标，支持深浅色与 schema 自定义
-  图标；右键菜单只有打开设置、重新部署、退出三项（命令号与 C++ 一致），
+  图标（深浅色跟任务栏 `SystemUsesLightTheme`，不是应用主题
+  `AppsUseLightTheme`，否则 Win10 默认主题下深色任务栏会用到深色图标）；
+  右键菜单只有打开设置、重新部署、退出三项（命令号与 C++ 一致），
   左键双击打开设置；图标资源编译期从 `resource/*.ico` 嵌入。
 - 部署进度提示（`notify.rs`）对应 C++ `_ShowMessage` 的 `deploy` 分支，但改用
   Windows 系统通知（托盘气泡，`NIF_INFO`，Win10/11 进通知中心）：注册
@@ -118,6 +122,12 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   `canvas` 自绘背景/圆角/阴影/文字/高亮/分页；鼠标点击、悬停（HILITE 回调 /
   SEMI_HILITE 本地）、滚轮翻页、点分页经 C 回调交回；`ShowWithTimeout` 自动
   隐藏；按光标矩形避让屏幕工作区、下方放不下时翻到上方并上报 `IsReposition`。
+- 事件循环线程：winit 在 Windows 上默认要求事件循环建在进程主线程，候选窗
+  线程不是主线程会直接 panic。`rust/vendor/cpui` 是 cpui 0.4.3 的补丁副本
+  （workspace `[patch.crates-io]` 指向它），只在 `platform.rs` 给
+  `EventLoopBuilder` 加 `with_any_thread(true)`；除此之外不改上游代码。
+- 诊断日志：DLL 加载（含注册表安装目录兜底）、`hrime_ui_create`、首次 `Show`
+  与首次鼠标回调用 `LogUi` 追加写到 `%TEMP%\\hrime_ui.log`，方便拿现场定位。
 - `lib.rs`：导出 `hrime_ui_*` C ABI；C++ `HRimeUI/HRimeUI.cpp` 只做状态序列化、
   DLL 加载（按进程架构找 `hrime_ui_x64.dll` / `hrime_ui_ARM64.dll` /
   `hrime_ui.dll`）与消息窗口回调转发。

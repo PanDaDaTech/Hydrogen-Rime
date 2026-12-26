@@ -9,6 +9,12 @@ rust-version = "1.89"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/PanDaDaTech/Hydrogen-Rime"
 
+# vendor/cpui 是 cpui 0.4.3 的补丁副本：只在 platform.rs 里给 winit 事件循环加上
+# `with_any_thread(true)`，让候选窗 DLL 能在 TSF 进程的非主线程里运行 CPUI。
+# cpui 上游没有暴露这个开关，所以直接改在仓库里。
+[patch.crates-io]
+cpui = { path = "vendor/cpui" }
+
 [workspace.dependencies]
 cpui = "0.4.1"
 hrime-core = { path = "crates/hrime-core" }

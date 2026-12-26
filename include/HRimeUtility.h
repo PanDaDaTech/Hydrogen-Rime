@@ -67,6 +67,24 @@ inline BOOL IsUserDarkMode() {
   return false;
 }
 
+// 任务栏 / 系统 UI 是否深色。Win10 默认主题下应用是浅色、任务栏是深色，
+// 语言栏与托盘图标画在任务栏上，要按 SystemUsesLightTheme 选深浅色图标。
+inline BOOL IsTaskbarDarkMode() {
+  constexpr const LPCWSTR key =
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+  constexpr const LPCWSTR value = L"SystemUsesLightTheme";
+
+  DWORD type;
+  DWORD data;
+  DWORD size = sizeof(DWORD);
+  LSTATUS st = RegGetValue(HKEY_CURRENT_USER, key, value, RRF_RT_REG_DWORD,
+                           &type, &data, &size);
+
+  if (st == ERROR_SUCCESS && type == REG_DWORD)
+    return data == 0;
+  return false;
+}
+
 inline std::wstring string_to_wstring(const std::string& str,
                                       int code_page = CP_ACP) {
   // support CP_ACP and CP_UTF8 only

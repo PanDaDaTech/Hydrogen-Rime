@@ -21,7 +21,16 @@ enum ClientCapabilities {
   INLINE_PREEDIT_CAPABLE = 1,
 };
 
-class UIImpl;
+// 候选窗本体迁到了 Rust + CPUI 的 `hrime_ui.dll`（源码在 rust/crates/
+// hrime-ui），这里只保留薄胶水：把调用转发给 DLL，并把 DLL 线程里的鼠标
+// 回调经消息窗口转回创建 UI 的线程。两个回调相关的函数是给 cpp 里的消息
+// 窗口过程与 Rust 回调 thunk 用的。
+LRESULT CALLBACK UiCallbackProc(HWND hwnd,
+                                UINT msg,
+                                WPARAM wParam,
+                                LPARAM lParam);
+void OnHrimeUiCallback(void* userdata, int kind, int value);
+
 class UI {
  public:
   UI();
@@ -59,7 +68,17 @@ class UI {
   HWND hwnd();
 
  private:
-  the<UIImpl> pimpl_;
+  friend LRESULT CALLBACK UiCallbackProc(HWND hwnd,
+                                         UINT msg,
+                                         WPARAM wParam,
+                                         LPARAM lParam);
+  friend void OnHrimeUiCallback(void* userdata, int kind, int value);
+  void PushState();
+  void PostUiCallback(int kind, int value);
+  void HandleUiCallback(int kind, int value);
+
+  void* handle_;
+  void* callback_hwnd_;
   Context ctx_;
   Status status_;
   UIStyle style_;

@@ -1,7 +1,5 @@
 target("HRimeUI")
   set_kind("static")
-  add_links("user32", "Shlwapi", "dwmapi","shcore", "gdi32", "Shell32", "d2d1", "dwrite", 'dxgi', 'd3d11', 'dcomp')
-  add_links('windowscodecs', 'ole32')
   set_languages("c++17")
   add_files("./*.cpp")
   add_defines('INITGUID')
@@ -16,4 +14,3 @@ target("HRimeUI")
     add_ldflags('-static-libgcc -static-libstdc++ -static', {force=true})
     add_ldflags("-municode -mwindows", {force = true})
   end
-

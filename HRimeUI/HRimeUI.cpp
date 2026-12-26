@@ -1,61 +1,379 @@
-#include "HRimePanel.h"
 #include <HRimeUI.h>
 
+#include <string>
+#include <vector>
+
 namespace hrime {
-// ----------------------------------------------------------------------------
-class UIImpl {
- public:
-  HRimePanel panel;
-  UIImpl(UI& ui) : panel(ui) {}
-  ~UIImpl() {}
-  bool IsShown() const {
-    return panel.IsWindow() && ::IsWindowVisible(panel.hwnd());
+namespace {
+
+typedef void* UiHandle;
+typedef void (*RustUiCallback)(void*, int, int);
+
+typedef UiHandle (*CreateFn)(void*, int);
+typedef void (*DestroyFn)(UiHandle, int);
+typedef void (*SetCallbackFn)(UiHandle, RustUiCallback, void*);
+typedef void (*SetPreviewFn)(UiHandle, int);
+typedef void (*UpdateFn)(UiHandle, const unsigned char*, unsigned int);
+typedef void (*ShowTimeoutFn)(UiHandle, unsigned long long);
+typedef void (*UpdateInputPositionFn)(UiHandle, int, int, int, int);
+typedef void (*AnchorFn)(UiHandle, int, int, int, int);
+typedef void (*QueryIntFn)(UiHandle);
+typedef int (*BoolFn)(UiHandle);
+typedef void* (*HwndFn)(UiHandle);
+
+const UINT kCallbackMessage = WM_APP + 0x4A1;
+
+HMODULE LoadUiModule() {
+  HMODULE self = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(&LoadUiModule), &self) &&
+      self) {
+    wchar_t path[MAX_PATH] = {0};
+    const DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
+    if (length > 0 && length < MAX_PATH) {
+      std::wstring full(path, length);
+      const size_t pos = full.find_last_of(L"\\/");
+      if (pos != std::wstring::npos) {
+        const std::wstring candidate =
+            full.substr(0, pos + 1) + L"hrime_ui.dll";
+        if (HMODULE module = LoadLibraryW(candidate.c_str())) {
+          return module;
+        }
+      }
+    }
   }
-  void Refresh() {
-    if (!panel.IsWindow())
-      return;
-    panel.Refresh();
+  return LoadLibraryW(L"hrime_ui.dll");
+}
+
+struct UiApi {
+  HMODULE module = nullptr;
+  CreateFn create = nullptr;
+  DestroyFn destroy = nullptr;
+  SetCallbackFn set_callback = nullptr;
+  SetPreviewFn set_preview = nullptr;
+  UpdateFn update = nullptr;
+  ShowTimeoutFn show_with_timeout = nullptr;
+  UpdateInputPositionFn update_input_position = nullptr;
+  AnchorFn set_anchor = nullptr;
+  QueryIntFn reposition_preview = nullptr;
+  QueryIntFn show = nullptr;
+  QueryIntFn hide = nullptr;
+  QueryIntFn refresh = nullptr;
+  BoolFn is_counting_down = nullptr;
+  BoolFn is_shown = nullptr;
+  BoolFn get_is_reposition = nullptr;
+  HwndFn hwnd = nullptr;
+  bool loaded = false;
+
+  bool EnsureLoaded() {
+    if (loaded)
+      return create != nullptr && update != nullptr;
+    loaded = true;
+    module = LoadUiModule();
+    if (!module)
+      return false;
+    create = reinterpret_cast<CreateFn>(
+        GetProcAddress(module, "hrime_ui_create"));
+    destroy = reinterpret_cast<DestroyFn>(
+        GetProcAddress(module, "hrime_ui_destroy"));
+    set_callback = reinterpret_cast<SetCallbackFn>(
+        GetProcAddress(module, "hrime_ui_set_callback"));
+    set_preview = reinterpret_cast<SetPreviewFn>(
+        GetProcAddress(module, "hrime_ui_set_preview"));
+    update = reinterpret_cast<UpdateFn>(
+        GetProcAddress(module, "hrime_ui_update"));
+    show_with_timeout = reinterpret_cast<ShowTimeoutFn>(
+        GetProcAddress(module, "hrime_ui_show_with_timeout"));
+    update_input_position = reinterpret_cast<UpdateInputPositionFn>(
+        GetProcAddress(module, "hrime_ui_update_input_position"));
+    set_anchor = reinterpret_cast<AnchorFn>(
+        GetProcAddress(module, "hrime_ui_set_preview_anchor"));
+    reposition_preview = reinterpret_cast<QueryIntFn>(
+        GetProcAddress(module, "hrime_ui_reposition_preview"));
+    show = reinterpret_cast<QueryIntFn>(
+        GetProcAddress(module, "hrime_ui_show"));
+    hide = reinterpret_cast<QueryIntFn>(
+        GetProcAddress(module, "hrime_ui_hide"));
+    refresh = reinterpret_cast<QueryIntFn>(
+        GetProcAddress(module, "hrime_ui_refresh"));
+    is_counting_down = reinterpret_cast<BoolFn>(
+        GetProcAddress(module, "hrime_ui_is_counting_down"));
+    is_shown = reinterpret_cast<BoolFn>(
+        GetProcAddress(module, "hrime_ui_is_shown"));
+    get_is_reposition = reinterpret_cast<BoolFn>(
+        GetProcAddress(module, "hrime_ui_get_is_reposition"));
+    hwnd = reinterpret_cast<HwndFn>(GetProcAddress(module, "hrime_ui_hwnd"));
+    return create != nullptr && destroy != nullptr && update != nullptr;
   }
-  void RepositionPreview() {
-    if (panel.IsWindow())
-      panel.RepositionPreview();
-  }
-  void SetPreviewAnchor(const RECT& rc) {
-    if (panel.IsWindow())
-      panel.SetPreviewAnchor(rc);
-  }
-  void Show() {
-    if (!panel.IsWindow())
-      return;
-    panel.ShowWindow(SW_SHOWNA);
-  }
-  void Hide() {
-    if (!panel.IsWindow())
-      return;
-    panel.ShowWindow(SW_HIDE);
-  }
-  void ShowWithTimeout(size_t millisec) { panel.ShowWithTimeout(millisec); }
-  bool IsCountingDown() const { return panel.IsCountingDown(); }
-};
-// ----------------------------------------------------------------------------
-BOOL UI::IsCountingDown() const {
-  return pimpl_ && pimpl_->panel.IsCountingDown();
 };
 
-UI::UI() : pimpl_(nullptr), in_server_(false) {}
+UiApi& GetUiApi() {
+  static UiApi api;
+  api.EnsureLoaded();
+  return api;
+}
+
+// 与 rust/crates/hrime-ui/src/protocol.rs 严格一致的二进制状态编码。
+class StateWriter {
+ public:
+  explicit StateWriter(std::vector<unsigned char>& out) : out_(out) {}
+
+  void U8(unsigned char value) { out_.push_back(value); }
+  void Bool(bool value) { U8(value ? 1 : 0); }
+  void U32(unsigned int value) {
+    U8(static_cast<unsigned char>(value & 0xff));
+    U8(static_cast<unsigned char>((value >> 8) & 0xff));
+    U8(static_cast<unsigned char>((value >> 16) & 0xff));
+    U8(static_cast<unsigned char>((value >> 24) & 0xff));
+  }
+  void I32(int value) { U32(static_cast<unsigned int>(value)); }
+  void WString(const std::wstring& text) {
+    U32(static_cast<unsigned int>(text.size()));
+    const unsigned char* bytes =
+        reinterpret_cast<const unsigned char*>(text.data());
+    out_.insert(out_.end(), bytes, bytes + text.size() * sizeof(wchar_t));
+  }
+  void Text(const hrime::Text& text) {
+    WString(text.str);
+    U32(static_cast<unsigned int>(text.attributes.size()));
+    for (const auto& attr : text.attributes) {
+      I32(attr.range.start);
+      I32(attr.range.end);
+      I32(attr.range.cursor);
+      I32(static_cast<int>(attr.type));
+    }
+  }
+  void Texts(const std::vector<hrime::Text>& list) {
+    U32(static_cast<unsigned int>(list.size()));
+    for (const auto& item : list)
+      Text(item);
+  }
+
+ private:
+  std::vector<unsigned char>& out_;
+};
+
+void WriteState(const Context& ctx,
+                const Status& status,
+                const UIStyle& style,
+                std::vector<unsigned char>& out) {
+  out.clear();
+  out.reserve(4096);
+  StateWriter w(out);
+  w.U32(0x49555248u);  // "HRUI"
+  w.U32(1u);
+
+  // Context
+  w.Text(ctx.preedit);
+  w.Text(ctx.aux);
+  w.I32(ctx.cinfo.currentPage);
+  w.I32(ctx.cinfo.totalPages);
+  w.I32(ctx.cinfo.highlighted);
+  w.Bool(ctx.cinfo.is_last_page);
+  w.Texts(ctx.cinfo.candies);
+  w.Texts(ctx.cinfo.comments);
+  w.Texts(ctx.cinfo.labels);
+
+  // Status
+  w.WString(status.schema_name);
+  w.WString(status.schema_id);
+  w.Bool(status.ascii_mode);
+  w.Bool(status.composing);
+  w.Bool(status.disabled);
+  w.Bool(status.full_shape);
+  w.I32(static_cast<int>(status.type));
+
+  // UIStyle：字段顺序与 struct UIStyle 声明一致
+  w.WString(style.font_face);
+  w.WString(style.label_font_face);
+  w.WString(style.comment_font_face);
+  w.I32(style.font_point);
+  w.I32(style.label_font_point);
+  w.I32(style.comment_font_point);
+  w.I32(style.candidate_abbreviate_length);
+  w.Bool(style.inline_preedit);
+  w.Bool(style.auto_pair);
+  w.Bool(style.show_comment);
+  w.Bool(style.display_tray_icon);
+  w.Bool(style.ascii_tip_follow_cursor);
+  w.Bool(style.paging_on_scroll);
+  w.Bool(style.enhanced_position);
+  w.Bool(style.click_to_capture);
+  w.I32(static_cast<int>(style.hover_type));
+  w.I32(static_cast<int>(style.antialias_mode));
+  w.I32(static_cast<int>(style.preedit_type));
+  w.WString(style.current_zhung_icon);
+  w.WString(style.current_ascii_icon);
+  w.WString(style.current_half_icon);
+  w.WString(style.current_full_icon);
+  w.WString(style.label_text_format);
+  w.WString(style.mark_text);
+  w.I32(static_cast<int>(style.layout_type));
+  w.I32(static_cast<int>(style.align_type));
+  w.Bool(style.vertical_text_left_to_right);
+  w.Bool(style.vertical_text_with_wrap);
+  w.Bool(style.vertical_right_to_left);
+  w.I32(style.min_width);
+  w.I32(style.max_width);
+  w.I32(style.min_height);
+  w.I32(style.max_height);
+  w.I32(style.border);
+  w.I32(style.margin_x);
+  w.I32(style.margin_y);
+  w.I32(style.spacing);
+  w.I32(style.candidate_spacing);
+  w.I32(style.hilite_spacing);
+  w.I32(style.hilite_padding_x);
+  w.I32(style.hilite_padding_y);
+  w.I32(style.round_corner);
+  w.I32(style.round_corner_ex);
+  w.I32(style.shadow_radius);
+  w.I32(style.shadow_offset_x);
+  w.I32(style.shadow_offset_y);
+  w.Bool(style.vertical_auto_reverse);
+  w.I32(style.text_color);
+  w.I32(style.candidate_text_color);
+  w.I32(style.candidate_back_color);
+  w.I32(style.candidate_shadow_color);
+  w.I32(style.candidate_border_color);
+  w.I32(style.label_text_color);
+  w.I32(style.comment_text_color);
+  w.I32(style.back_color);
+  w.I32(style.shadow_color);
+  w.I32(style.border_color);
+  w.I32(style.hilited_text_color);
+  w.I32(style.hilited_back_color);
+  w.I32(style.hilited_shadow_color);
+  w.I32(style.hilited_candidate_text_color);
+  w.I32(style.hilited_candidate_back_color);
+  w.I32(style.hilited_candidate_shadow_color);
+  w.I32(style.hilited_candidate_border_color);
+  w.I32(style.hilited_label_text_color);
+  w.I32(style.hilited_comment_text_color);
+  w.I32(style.hilited_mark_color);
+  w.I32(style.prevpage_color);
+  w.I32(style.nextpage_color);
+  w.I32(style.client_caps);
+  w.I32(style.baseline);
+  w.I32(style.linespacing);
+}
+
+HWND CreateCallbackWindow(UI* ui) {
+  HWND hwnd = CreateWindowExW(0, L"STATIC", L"HRimeUICallback", 0, 0, 0, 0, 0,
+                              HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
+                              nullptr);
+  if (!hwnd)
+    return nullptr;
+  SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                    reinterpret_cast<LONG_PTR>(&UiCallbackProc));
+  SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ui));
+  return hwnd;
+}
+
+}  // namespace
+
+LRESULT CALLBACK UiCallbackProc(HWND hwnd,
+                                UINT msg,
+                                WPARAM wParam,
+                                LPARAM lParam) {
+  if (msg == kCallbackMessage) {
+    auto* ui = reinterpret_cast<UI*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (ui) {
+      const int kind = static_cast<int>(wParam & 0xffff);
+      const int value = static_cast<int>((wParam >> 16) & 0xffff);
+      ui->HandleUiCallback(kind, value);
+    }
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void OnHrimeUiCallback(void* userdata, int kind, int value) {
+  auto* ui = static_cast<UI*>(userdata);
+  if (ui)
+    ui->PostUiCallback(kind, value);
+}
+
+UI::UI() : handle_(nullptr), callback_hwnd_(nullptr), in_server_(false) {}
 
 UI::~UI() {
-  if (pimpl_)
-    Destroy(true);
+  Destroy(true);
 }
-BOOL UI::IsShown() const {
-  return pimpl_ && pimpl_->IsShown();
+
+void UI::PostUiCallback(int kind, int value) {
+  if (!callback_hwnd_)
+    return;
+  const WPARAM wparam =
+      (static_cast<WPARAM>(value & 0xffff) << 16) | static_cast<WPARAM>(kind & 0xffff);
+  PostMessageW(reinterpret_cast<HWND>(callback_hwnd_), kCallbackMessage, wparam,
+               0);
 }
-void UI::UpdateInputPosition(RECT const& rc) {
-  if (pimpl_ && pimpl_->panel.IsWindow()) {
-    pimpl_->panel.MoveTo(rc);
+
+void UI::HandleUiCallback(int kind, int value) {
+  if (!_uiCallback)
+    return;
+  switch (kind) {
+    case 0: {
+      size_t index = static_cast<size_t>(value);
+      _uiCallback(&index, nullptr, nullptr, nullptr);
+      break;
+    }
+    case 1: {
+      size_t index = static_cast<size_t>(value);
+      _uiCallback(nullptr, &index, nullptr, nullptr);
+      break;
+    }
+    case 2: {
+      bool next = value != 0;
+      _uiCallback(nullptr, nullptr, &next, nullptr);
+      break;
+    }
+    case 3: {
+      bool down = value != 0;
+      _uiCallback(nullptr, nullptr, nullptr, &down);
+      break;
+    }
+    default:
+      break;
   }
 }
+
+void UI::PushState() {
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (!api.update)
+    return;
+  std::vector<unsigned char> bytes;
+  WriteState(ctx_, status_, style_, bytes);
+  api.update(handle_, bytes.data(), static_cast<unsigned int>(bytes.size()));
+}
+
+BOOL UI::IsCountingDown() const {
+  if (!handle_)
+    return FALSE;
+  UiApi& api = GetUiApi();
+  if (!api.is_counting_down)
+    return FALSE;
+  return api.is_counting_down(handle_) ? TRUE : FALSE;
+}
+
+BOOL UI::IsShown() const {
+  if (!handle_)
+    return FALSE;
+  UiApi& api = GetUiApi();
+  return api.is_shown ? (api.is_shown(handle_) ? TRUE : FALSE) : FALSE;
+}
+
+void UI::UpdateInputPosition(RECT const& rc) {
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (api.update_input_position)
+    api.update_input_position(handle_, rc.left, rc.top, rc.right, rc.bottom);
+}
+
 void UI::Update(const Context& ctx, const Status& status) {
   if (ctx_ == ctx && status_ == status)
     return;
@@ -70,65 +388,111 @@ void UI::Update(const Context& ctx, const Status& status) {
       }
     }
   }
-  Refresh();
+  PushState();
 }
+
 void UI::Refresh() {
-  if (pimpl_) {
-    pimpl_->Refresh();
-  }
+  if (!handle_)
+    return;
+  PushState();
+  UiApi& api = GetUiApi();
+  if (api.refresh)
+    api.refresh(handle_);
 }
+
 void UI::RepositionPreview() {
-  if (pimpl_)
-    pimpl_->RepositionPreview();
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (api.reposition_preview)
+    api.reposition_preview(handle_);
 }
+
 void UI::SetPreviewAnchor(RECT const& rc) {
-  if (pimpl_)
-    pimpl_->SetPreviewAnchor(rc);
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (api.set_anchor)
+    api.set_anchor(handle_, rc.left, rc.top, rc.right, rc.bottom);
 }
+
 void UI::ShowWithTimeout(size_t millisec) {
-  if (pimpl_) {
-    pimpl_->ShowWithTimeout(millisec);
-  }
+  if (!handle_)
+    return;
+  PushState();
+  UiApi& api = GetUiApi();
+  if (api.show_with_timeout)
+    api.show_with_timeout(handle_, static_cast<unsigned long long>(millisec));
 }
+
 void UI::Show() {
-  if (pimpl_) {
-    pimpl_->Show();
-  }
+  if (!handle_)
+    return;
+  PushState();
+  UiApi& api = GetUiApi();
+  if (api.show)
+    api.show(handle_);
 }
+
 void UI::Hide() {
-  if (pimpl_) {
-    pimpl_->Hide();
-  }
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (api.hide)
+    api.hide(handle_);
 }
+
 void UI::Destroy(bool full) {
-  if (pimpl_) {
-    if (pimpl_->panel.IsWindow())
-      pimpl_->panel.DestroyWindow();
-    if (full) {
-      // ensure window resources and shared devices are released
-      pimpl_->panel.ReleaseAllResources();
-      pimpl_.reset();
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (api.destroy)
+    api.destroy(handle_, full ? 1 : 0);
+  if (full) {
+    handle_ = nullptr;
+    if (callback_hwnd_) {
+      DestroyWindow(reinterpret_cast<HWND>(callback_hwnd_));
+      callback_hwnd_ = nullptr;
     }
   }
 }
+
 bool UI::Create(HWND parent, bool preview_mode) {
-  if (pimpl_) {
-    pimpl_->panel.SetPreviewMode(preview_mode);
-    pimpl_->panel.Create(parent, preview_mode);
+  (void)parent;
+  UiApi& api = GetUiApi();
+  if (!api.create || !api.update)
+    return false;
+  if (handle_) {
+    if (api.set_preview)
+      api.set_preview(handle_, preview_mode ? 1 : 0);
+    PushState();
     return true;
   }
-  pimpl_ = std::make_unique<UIImpl>(*this);
-  if (!pimpl_)
+  if (!callback_hwnd_)
+    callback_hwnd_ = CreateCallbackWindow(this);
+  handle_ = api.create(parent, preview_mode ? 1 : 0);
+  if (!handle_)
     return false;
-  return pimpl_->panel.Create(parent, preview_mode);
+  if (api.set_callback)
+    api.set_callback(handle_, &OnHrimeUiCallback, this);
+  PushState();
+  return true;
 }
+
 bool UI::GetIsReposition() {
-  return pimpl_ && pimpl_->panel.GetIsReposition();
+  if (!handle_)
+    return false;
+  UiApi& api = GetUiApi();
+  return api.get_is_reposition ? api.get_is_reposition(handle_) != 0 : false;
 }
 
 HWND UI::hwnd() {
-  if (pimpl_ && pimpl_->panel.IsWindow())
-    return pimpl_->panel.hwnd();
+  if (!handle_)
+    return nullptr;
+  UiApi& api = GetUiApi();
+  if (api.hwnd) {
+    return reinterpret_cast<HWND>(api.hwnd(handle_));
+  }
   return nullptr;
 }
 }  // namespace hrime

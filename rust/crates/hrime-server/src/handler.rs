@@ -294,7 +294,8 @@ impl Handler {
             HRIME_IPC_NOTIFY_SYNC_DONE => {
                 // 部署程序 `/sync` 完成后经这里弹系统通知，不再自己弹提示框。
                 if let Some(tray) = &self.tray {
-                    tray.notify_message(crate::notify::sync_done_text(), NotifyAction::None);
+                    let (title, body) = crate::notify::sync_done_text();
+                    tray.notify_message(title, body, NotifyAction::None);
                 }
                 (0, String::new())
             }

@@ -58,6 +58,14 @@ fn main() {
     if let Some(client) = hrime_ipc::Client::connect() {
         client.shutdown_server();
         if quit {
+            // 等旧服务真正退出（管道不再可连）再返回：安装器升级时会紧接着覆盖
+            // 文件并拉起新服务，早返回会撞上旧进程锁文件 / 新服务误判已在运行。
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(50));
+                if hrime_ipc::Client::connect().is_none() {
+                    break;
+                }
+            }
             return;
         }
         // 等旧服务让出管道：最多重试 10 次，每次 50ms。
@@ -126,4 +134,6 @@ fn main() {
             }
         });
     }
+    // 退出前把托盘图标摘掉并让托盘线程收尾，避免任务栏残留幽灵图标。
+    hrime_server::tray::stop();
 }

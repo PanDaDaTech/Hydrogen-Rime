@@ -192,29 +192,18 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
-  if (ascii_mode) {
-    if (_style.current_ascii_icon.empty())
-      *phIcon = (HICON)LoadImageW(
-          g_hInst, MAKEINTRESOURCEW(IsTaskbarDarkMode() ? IDI_EN_DARK : IDI_EN),
-          IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-          GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
-  } else {
-    if (_style.current_zhung_icon.empty())
-      *phIcon = (HICON)LoadImageW(
-          g_hInst, MAKEINTRESOURCEW(IsTaskbarDarkMode() ? IDI_ZH_DARK : IDI_ZH),
-          IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-          GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
-  }
+  // 接口图标统一用轻韵品牌图标（中/英字形不再显示在托盘），
+  // schema 自定义图标仍然优先。
+  const std::wstring& custom =
+      ascii_mode ? _style.current_ascii_icon : _style.current_zhung_icon;
+  if (custom.empty())
+    *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_HRIME),
+                                IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+  else
+    *phIcon = (HICON)LoadImageW(NULL, custom.c_str(), IMAGE_ICON,
+                                GetSystemMetrics(SM_CXSMICON),
+                                GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
   return (*phIcon == NULL) ? E_FAIL : S_OK;
 }
 

@@ -1665,6 +1665,86 @@ fn show_message(title: &str, text: &str) {
     }
 }
 
+/// 设置窗口单实例：同一用户只保留一个设置页，再次打开时把已有窗口带到前台。
+#[cfg(windows)]
+enum SettingsInstance {
+    Primary(isize),
+    Existing,
+}
+
+#[cfg(windows)]
+fn acquire_settings_instance() -> SettingsInstance {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "HRimeDeployerSettingsMutex"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return SettingsInstance::Primary(0);
+    }
+    let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if already_exists {
+        unsafe {
+            CloseHandle(handle);
+        }
+        SettingsInstance::Existing
+    } else {
+        SettingsInstance::Primary(handle as isize)
+    }
+}
+
+/// 找到已经打开的设置窗口并激活到前台（最小化先还原）。第一次右键可能刚
+/// 拉起第一个实例、窗口还没建好，最多等 3 秒；找不到就安静退出，不弹提示框。
+#[cfg(windows)]
+fn focus_existing_settings() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, FindWindowW, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
+
+    let title: Vec<u16> = "轻韵 HRime 设置"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    for _ in 0..30 {
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if !hwnd.is_null() {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                SetWindowPos(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 fn main() -> Result<(), cpui::Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(|arg| arg.to_ascii_lowercase());
@@ -1707,6 +1787,20 @@ fn main() -> Result<(), cpui::Error> {
             page = Page::UserDict;
         }
         _ => {}
+    }
+
+    // 设置页单实例：已经开着一个设置窗口（含 /dict 打开的）时，第二次点击只把
+    // 它激活到前台，不再多开窗口，也不弹「禁止多开」的提示框。
+    #[cfg(windows)]
+    match acquire_settings_instance() {
+        SettingsInstance::Existing => {
+            focus_existing_settings();
+            return Ok(());
+        }
+        SettingsInstance::Primary(handle) => {
+            // 进程存续期间保持互斥量句柄，退出时由系统释放。
+            std::mem::forget(handle);
+        }
     }
 
     let mut app = Deployer::load();

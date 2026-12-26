@@ -6,9 +6,9 @@
 //! `Shell_NotifyIconW` 只在托盘线程里调（避免 C++ 注释里说的「任务栏 UI 线程
 //! 等管道、服务端等任务栏线程」那种死锁）。
 //!
-//! 图标资源（`zh` / `en` / `reload` 及深色版）编译期从仓库 `resource/*.ico`
-//! 嵌入，运行时不依赖安装目录里有 ico 文件；schema 自定义图标（`schema/icon`
-//! 等解析出来的文件路径）优先于默认图标。
+//! 图标资源统一用品牌图标 `resource/hrime.ico` 编译期嵌入，运行时不依赖安装
+//! 目录里有 ico 文件；schema 自定义图标（`schema/icon` 等解析出来的文件路径）
+//! 优先于默认图标。
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu,
     SetTimer, TranslateMessage, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, SM_CXSMICON,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
     WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_POPUP,
 };
 
@@ -46,11 +46,8 @@ const NIN_BALLOONHIDE: isize = 0x403;
 const NIN_BALLOONTIMEOUT: isize = 0x404;
 const NIN_BALLOONUSERCLICK: isize = 0x405;
 
-const ICO_ZH: &[u8] = include_bytes!("../../../../resource/zh.ico");
-const ICO_EN: &[u8] = include_bytes!("../../../../resource/en.ico");
-const ICO_ZH_DARK: &[u8] = include_bytes!("../../../../resource/zh_dark.ico");
-const ICO_EN_DARK: &[u8] = include_bytes!("../../../../resource/en_dark.ico");
-const ICO_RELOAD: &[u8] = include_bytes!("../../../../resource/reload.ico");
+/// 轻韵品牌图标（托盘、气泡通知、部署中统一使用，不再显示中/英字形或沙漏）。
+const ICO_HRIME: &[u8] = include_bytes!("../../../../resource/hrime.ico");
 
 /// 点击气泡通知时要执行的动作。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,8 +94,8 @@ struct TrayShared {
     hwnd: AtomicIsize,
     /// 待应用的最新状态，多次刷新只取最后一次。
     pending: Mutex<Option<TrayState>>,
-    /// 待弹出的系统通知（文本 + 点击动作）。
-    message: Mutex<Option<(String, NotifyAction)>>,
+    /// 待弹出的系统通知（标题、正文、点击动作）。
+    message: Mutex<Option<(String, String, NotifyAction)>>,
     /// 当前这条气泡被点击时执行的动作。
     click_action: Mutex<NotifyAction>,
     applied: Mutex<Applied>,
@@ -173,16 +170,40 @@ impl TrayNotifier {
     }
 
     /// 弹一条 Windows 通知（托盘气泡）。任何线程都可以调用；部署进度提示
-    /// 走这里。`action` 是用户点击这条通知时要执行的动作。
-    pub fn notify_message(&self, text: &str, action: NotifyAction) {
+    /// 走这里。`title` 是加粗标题、`body` 是正文；`action` 是用户点击这条
+    /// 通知时要执行的动作。
+    pub fn notify_message(&self, title: &str, body: &str, action: NotifyAction) {
         let hwnd = self.shared.hwnd.load(Ordering::SeqCst);
         if hwnd == 0 {
             return;
         }
-        *lock(&self.shared.message) = Some((text.to_string(), action));
+        *lock(&self.shared.message) = Some((title.to_string(), body.to_string(), action));
         unsafe {
             PostMessageW(hwnd as HWND, WM_TRAY_MESSAGE, 0, 0);
         }
+    }
+}
+
+/// 停止托盘线程前摘掉图标；服务退出时调用。
+pub fn stop() {
+    let shared = {
+        let mut slot = lock(&SHARED);
+        slot.take()
+    };
+    let Some(shared) = shared else {
+        return;
+    };
+    let hwnd = shared.hwnd.load(Ordering::SeqCst);
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd = hwnd as HWND;
+    let applied = lock(&shared.applied);
+    unsafe {
+        if applied.shown {
+            shell_notify(hwnd, applied.icon as HICON, "", NIM_DELETE);
+        }
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 }
 
@@ -309,9 +330,9 @@ fn icon_from_file(path: &str, size: i32) -> Option<HICON> {
     }
 }
 
-/// 选图标：schema 指定了当前模式的图标文件就先用它，否则用内嵌的默认图标
-/// （中文/英文/部署中，各带深色版）。
-fn select_icon(mode: Mode, dark: bool, state: &TrayState, size: i32) -> Option<HICON> {
+/// 选图标：schema 指定了当前模式的图标文件就先用它，否则统一用内嵌的轻韵
+/// 品牌图标（中/英字形不再作为托盘图标，避免与系统输入指示器重复）。
+fn select_icon(mode: Mode, state: &TrayState, size: i32) -> Option<HICON> {
     let file_path = match mode {
         Mode::Ascii => state.ascii_icon.as_str(),
         Mode::Zhung => state.zhung_icon.as_str(),
@@ -320,14 +341,7 @@ fn select_icon(mode: Mode, dark: bool, state: &TrayState, size: i32) -> Option<H
     if let Some(icon) = icon_from_file(file_path, size) {
         return Some(icon);
     }
-    let bytes = match (mode, dark) {
-        (Mode::Zhung, false) => ICO_ZH,
-        (Mode::Zhung, true) => ICO_ZH_DARK,
-        (Mode::Ascii, false) => ICO_EN,
-        (Mode::Ascii, true) => ICO_EN_DARK,
-        _ => ICO_RELOAD,
-    };
-    icon_from_ico(bytes, size)
+    icon_from_ico(ICO_HRIME, size)
 }
 
 /// `NOTIFYICONDATAW` 在 32 位 Windows 上按 1 字节对齐打包，不能对它的定长
@@ -368,8 +382,10 @@ fn remove_icon(shared: &TrayShared, hwnd: HWND) {
     }
 }
 
-/// 在已有托盘图标上弹一条气泡通知（`NIF_INFO`）。
-fn shell_info(hwnd: HWND, icon: HICON, text: &str) -> bool {
+/// 在已有托盘图标上弹一条气泡通知（`NIF_INFO`）。`title` 是加粗标题，
+/// `body` 是正文；通知头部的应用名与图标由 exe 版本资源（轻韵）和托盘图标
+/// （轻韵 logo）决定。
+fn shell_info(hwnd: HWND, icon: HICON, title: &str, body: &str) -> bool {
     unsafe {
         let mut data: NOTIFYICONDATAW = std::mem::zeroed();
         data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -378,10 +394,10 @@ fn shell_info(hwnd: HWND, icon: HICON, text: &str) -> bool {
         data.uFlags = NIF_INFO;
         data.hIcon = icon;
         data.dwInfoFlags = NIIF_INFO;
-        let body = wide(text);
+        let body = wide(body);
         // szInfo 容量 256、szInfoTitle 容量 64（均含结尾 NUL）
         copy_wide(std::ptr::addr_of_mut!(data.szInfo).cast::<u16>(), 256, &body);
-        let title = wide(ime_name());
+        let title = wide(title);
         copy_wide(
             std::ptr::addr_of_mut!(data.szInfoTitle).cast::<u16>(),
             64,
@@ -392,16 +408,14 @@ fn shell_info(hwnd: HWND, icon: HICON, text: &str) -> bool {
 }
 
 /// 弹系统通知。图标没显示（`display_tray_icon` 关闭且未在部署）时临时挂一个
-/// 默认图标把气泡带出来，气泡结束或兜底定时器到点后撤掉。
-fn show_balloon(shared: &TrayShared, hwnd: HWND, text: &str) {
+/// 品牌图标把气泡带出来，气泡结束或兜底定时器到点后撤掉。
+fn show_balloon(shared: &TrayShared, hwnd: HWND, title: &str, body: &str) {
     let mut applied = lock(&shared.applied);
     let icon = if applied.shown && applied.icon != 0 {
         applied.icon as HICON
     } else {
-        let dark = crate::style::is_taskbar_dark_mode();
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-        let bytes = if dark { ICO_ZH_DARK } else { ICO_ZH };
-        let Some(icon) = icon_from_ico(bytes, size) else {
+        let Some(icon) = icon_from_ico(ICO_HRIME, size) else {
             return;
         };
         if applied.icon != 0 {
@@ -424,7 +438,7 @@ fn show_balloon(shared: &TrayShared, hwnd: HWND, text: &str) {
         }
         icon
     };
-    shell_info(hwnd, icon, text);
+    shell_info(hwnd, icon, title, body);
 }
 
 /// 气泡结束（超时/点击/兜底定时器）：撤掉临时图标，按最近状态恢复常驻图标。
@@ -491,7 +505,7 @@ fn apply_state(shared: &TrayShared, hwnd: HWND, state: TrayState) {
     {
         return;
     }
-    let Some(icon) = select_icon(mode, dark, &state, size) else {
+    let Some(icon) = select_icon(mode, &state, size) else {
         return;
     };
     if applied.icon != 0 {
@@ -644,9 +658,9 @@ unsafe extern "system" fn wnd_proc(
         }
         if message == WM_TRAY_MESSAGE {
             let pending = lock(&shared.message).take();
-            if let Some((text, action)) = pending {
+            if let Some((title, body, action)) = pending {
                 *lock(&shared.click_action) = action;
-                show_balloon(&shared, hwnd, &text);
+                show_balloon(&shared, hwnd, &title, &body);
             }
             return 0;
         }
@@ -721,14 +735,14 @@ fn run_message_loop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_ico_entry, ICO_RELOAD, ICO_ZH};
+    use super::{pick_ico_entry, ICO_HRIME};
 
     #[test]
     fn picks_an_entry_from_embedded_icons() {
-        for bytes in [ICO_ZH, ICO_RELOAD] {
-            let (offset, length, width, height) = pick_ico_entry(bytes, 16).unwrap();
-            assert!(width >= 16 && height >= 16);
-            assert!(offset + length <= bytes.len());
+        for size in [16, 20, 24, 32] {
+            let (offset, length, width, height) = pick_ico_entry(ICO_HRIME, size).unwrap();
+            assert!(width >= size && height >= size);
+            assert!(offset + length <= ICO_HRIME.len());
             assert!(length > 0);
         }
     }

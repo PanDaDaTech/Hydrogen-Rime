@@ -197,11 +197,11 @@ int main() {
   }
   // Rust archive.rs 测试里硬编码的期望文本（与上面两个样例对应）。
   parse_sample(
-      "rust sample1",
-      "22 serialization::archive 20 0 0 0 1 0 1 1 0 0 0 1 \xE4\xBD\xA0 0 0 1 0 0  0 0 1 0 1 1 0 0");
+      "rust sample1(fixed)",
+      "22 serialization::archive 20 0 0 0 1 0 1 0 0 1 0 0 0 1 \xE4\xBD\xA0 0 0 0 0 1 0 0  0 0 1 0 1 1 0 0");
   parse_sample(
-      "rust sample2(nested attrs)",
-      "22 serialization::archive 20 0 0 0 0 0 0 0 2 0 0 0 1 a 1 0 0 0 0 0 0 1 2 1 1 b 0 0 0 0 0 0");
+      "rust sample2(fixed nested attrs)",
+      "22 serialization::archive 20 0 0 0 0 0 0 0 0 2 0 0 0 1 a 0 0 1 0 0 0 0 0 0 1 2 1 1 b 0 0 0 0 0 0");
   // 第三个样例：真实刚打过字的多候选场景（纯 ASCII 注释与汉字混合）。
   return 0;
 }

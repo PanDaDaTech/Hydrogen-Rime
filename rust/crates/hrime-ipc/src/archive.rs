@@ -8,7 +8,8 @@
 //! - 值类型对象第一次出现时带类信息：`0 0` = 不跟踪（tracking 0）+ 类版本 0；
 //!   文本归档不写出可选 class id，所以只剩这两个数字
 //! - `std::wstring`：先写 UTF-16 code unit 个数，一个空格，再原样写宽字符
-//! - 集合（`std::vector`）不写类信息：元素个数、item_version（恒为 0）、各元素
+//! - 集合（`std::vector<T>`）本身是类类型：每种元素类型的 vector 第一次出现时
+//!   写 `0 0` 类信息，再写元素个数、item_version（恒为 0）、各元素
 //! - `bool` 写成 `0` / `1`，枚举按底层整数写
 //!
 //! 所有 token 之间用一个空格分隔，与 `text_woarchive` 的 `newtoken()` 一致。
@@ -61,14 +62,25 @@ impl Writer {
 }
 
 /// 归档里每个类第一次出现时要写的 `0 0`（tracking = 0，类版本 = 0）。
+///
+/// `std::vector<T>` 本身也是类类型：每种元素类型的 vector 第一次被序列化时
+/// 同样要写它的类信息（在元素个数与 `item_version` 之前，空集合也照写）。
 #[derive(Default)]
 struct Seen {
+    text_vector: bool,
     text: bool,
+    attribute_vector: bool,
     attribute: bool,
     range: bool,
 }
 
 fn write_texts(out: &mut Writer, list: &[Text], seen: &mut Seen) {
+    // std::vector<Text> 的类信息（tracking 0、版本 0），只在该类型首次出现时写。
+    if !seen.text_vector {
+        out.int(0);
+        out.int(0);
+        seen.text_vector = true;
+    }
     out.size(list.len());
     out.int(0);
     for item in list {
@@ -78,7 +90,12 @@ fn write_texts(out: &mut Writer, list: &[Text], seen: &mut Seen) {
             seen.text = true;
         }
         out.wide_str(&item.str_);
-        // std::vector<TextAttribute>
+        // std::vector<TextAttribute>：同样先写一次类信息，再写元素数与版本。
+        if !seen.attribute_vector {
+            out.int(0);
+            out.int(0);
+            seen.attribute_vector = true;
+        }
         out.size(item.attributes.len());
         out.int(0);
         for attr in &item.attributes {
@@ -218,23 +235,24 @@ mod tests {
             labels: vec![Text::new("1")],
         };
         let text = candidate_info(&info);
-        // 第二个 Text（注释）是空串：wstring 写出长度 0 后还带一个分隔空格，
-        // 与下一个 token 的空格叠成两个空格（Boost 文本归档就是这样）。
+        // 用 Boost 1.84 的 text_woarchive 实测对照过的输出（类信息包括
+        // std::vector<Text> 与 std::vector<TextAttribute> 各一次 `0 0`）。
         assert_eq!(
             text,
-            "22 serialization::archive 20 0 0 0 1 0 1 1 0 0 0 1 你 0 0 1 0 0  0 0 1 0 1 1 0 0"
+            "22 serialization::archive 20 0 0 0 1 0 1 0 0 1 0 0 0 1 你 0 0 0 0 1 0 0  0 0 1 0 1 1 0 0"
         );
         let tokens: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(tokens[0..3], ["22", "serialization::archive", "20"]);
-        // CandidateInfo 类信息：tracking 0 + 版本 0。
-        assert_eq!(tokens[3..5], ["0", "0"]);
-        // currentPage totalPages highlighted is_last_page
-        assert_eq!(tokens[5..9], ["0", "1", "0", "1"]);
-        // 候选数 + item_version
-        assert_eq!(tokens[9..11], ["1", "0"]);
-        // 第一个 Text 的类信息 + 字符串长度 + 内容 + attributes 两个 0
-        assert_eq!(tokens[11..15], ["0", "0", "1", "你"]);
-        assert_eq!(tokens[15..17], ["0", "0"]);
+        // CandidateInfo 类信息 + currentPage totalPages highlighted is_last_page
+        assert_eq!(tokens[3..9], ["0", "0", "0", "1", "0", "1"]);
+        // std::vector<Text> 类信息 + 候选数 1 + item_version
+        assert_eq!(tokens[9..13], ["0", "0", "1", "0"]);
+        // Text 类信息 + 字符串长度 1 + 内容
+        assert_eq!(tokens[13..17], ["0", "0", "1", "你"]);
+        // std::vector<TextAttribute> 类信息 + 空集合（个数 0、版本 0）
+        assert_eq!(tokens[17..21], ["0", "0", "0", "0"]);
+        // 注释集合（空串）：个数 1、item_version 0，第二个 Text 不再写类信息。
+        assert_eq!(tokens[21..24], ["1", "0", "0"]);
     }
 
     #[test]
@@ -256,18 +274,27 @@ mod tests {
             ..CandidateInfo::default()
         };
         let text = candidate_info(&info);
-        // 类信息每个类型只在第一次出现时写：Text「0 0」、TextAttribute「0 0」、
-        // 内嵌的 TextRange 也有自己的「0 0」；第二个 Text 不再写类信息。
         let tokens: Vec<&str> = text.split_whitespace().collect();
-        // 3 个头 + 2 个 CandidateInfo 类信息 + 4 个字段 + 2 个集合头
-        // + Text 类信息 2 + "a" 长度/内容 2 + attributes 集合头 2
-        // + TextAttribute 类信息 2 + TextRange 类信息 2 + start/end/cursor/type 4
-        // + "b" 长度/内容 2 + attributes/comments/labels 三个空集合各 2。
-        assert_eq!(tokens.len(), 3 + 2 + 4 + 2 + 2 + 2 + 2 + 2 + 2 + 4 + 2 + 6);
+        // 类信息每个类型只在第一次出现时写：CandidateInfo、std::vector<Text>、
+        // Text、std::vector<TextAttribute>、TextAttribute、TextRange 各一组 `0 0`；
+        // 第二个 Text 与空集合不再写类信息。
         assert_eq!(
             text,
-            "22 serialization::archive 20 0 0 0 0 0 0 2 0 0 0 1 a 1 0 0 0 0 0 0 1 2 1 1 b 0 0 0 0 0 0"
+            "22 serialization::archive 20 0 0 0 0 0 0 0 0 2 0 0 0 1 a 0 0 1 0 0 0 0 0 0 1 2 1 1 b 0 0 0 0 0 0"
         );
+        assert_eq!(tokens.len(), 37);
+        // std::vector<Text> 类信息 + 两个候选
+        assert_eq!(tokens[9..13], ["0", "0", "2", "0"]);
+        // 第一个 Text 的类信息与内容 "a"
+        assert_eq!(tokens[13..17], ["0", "0", "1", "a"]);
+        // std::vector<TextAttribute> 类信息 + 个数 1、版本 0
+        assert_eq!(tokens[17..21], ["0", "0", "1", "0"]);
+        // TextAttribute 类信息 + 内嵌 TextRange 类信息 + 字段
+        assert_eq!(tokens[21..29], ["0", "0", "0", "0", "0", "1", "2", "1"]);
+        // 第二个 Text（无类信息）"b" 与空 attributes。
+        assert_eq!(tokens[29..33], ["1", "b", "0", "0"]);
+        // comments / labels 空集合。
+        assert_eq!(tokens[33..37], ["0", "0", "0", "0"]);
     }
 
     #[test]

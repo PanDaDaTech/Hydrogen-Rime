@@ -196,7 +196,7 @@ BOOL HRimeTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
     return FALSE;
   HRESULT hr = E_FAIL;
   HRESULT req = pContext->RequestEditSession(
-      _tfClientId, pEditSession, TF_ES_ASYNC | TF_ES_READ, &hr);
+      _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
   return SUCCEEDED(req) && SUCCEEDED(hr);
 }
 

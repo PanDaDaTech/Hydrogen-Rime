@@ -88,8 +88,6 @@ HRimeTSF::HRimeTSF() {
   _dwTextEditSinkCookie = TF_INVALID_COOKIE;
   _dwTextLayoutSinkCookie = TF_INVALID_COOKIE;
   _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
-  _fTestKeyDownPending = FALSE;
-  _fTestKeyUpPending = FALSE;
 
   _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
 
@@ -158,6 +156,8 @@ STDMETHODIMP HRimeTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP HRimeTSF::Deactivate() {
+  _lastTestDownValid = FALSE;
+  _lastTestUpValid = FALSE;
   _ClearPendingResponses();
   {
     std::lock_guard<std::mutex> lock(_pendingMutex);
@@ -273,6 +273,8 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   return S_OK;
 }
 STDMETHODIMP HRimeTSF::OnKillThreadFocus() {
+  _lastTestDownValid = FALSE;
+  _lastTestUpValid = FALSE;
   _AbortComposition();
   return S_OK;
 }

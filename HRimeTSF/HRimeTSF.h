@@ -257,7 +257,19 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfContext> _pTextEditSinkContext;
   DWORD _dwTextEditSinkCookie, _dwTextLayoutSinkCookie;
   BYTE _lpbKeyState[256];
-  BOOL _fTestKeyDownPending, _fTestKeyUpPending;
+  // 按键去重按实例与 (vk, lParam) 记录，不依赖“宿主一定会在 OnTestKeyDown 后调 OnKeyDown”
+  // 的假设（Explorer 搜索栏等宿主只调 OnTestKeyDown，直接依赖 _fTestKeyDownPending 会吞键）。
+  WPARAM _lastTestDownVk = 0;
+  LPARAM _lastTestDownLParam = 0;
+  DWORD _lastTestDownTick = 0;
+  BOOL _lastTestDownEaten = FALSE;
+  BOOL _lastTestDownValid = FALSE;
+
+  WPARAM _lastTestUpVk = 0;
+  LPARAM _lastTestUpLParam = 0;
+  DWORD _lastTestUpTick = 0;
+  BOOL _lastTestUpEaten = FALSE;
+  BOOL _lastTestUpValid = FALSE;
 
   com_ptr<ITfContext> _pEditSessionContext;
 
@@ -290,5 +302,6 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   std::mutex _pendingMutex;
   std::deque<PendingResponse> _pendingResponses;
   bool _editSessionQueued = false;
+  DWORD _editSessionQueuedTick = 0;
   com_ptr<ITfContext> _sessionContext;
 };

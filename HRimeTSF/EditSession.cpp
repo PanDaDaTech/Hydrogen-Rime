@@ -106,19 +106,30 @@ void HRimeTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
   }
   _pEditSessionContext = pContext;
 
+  const DWORD now = GetTickCount();
   {
     std::lock_guard<std::mutex> lock(_pendingMutex);
-    if (_editSessionQueued)
-      return;
+    if (_editSessionQueued) {
+      // Explorer 搜索栏等宿主会丢弃尚未执行的异步会话且不再回调 DoEditSession；
+      // 一旦丢失绝不能把 _editSessionQueued 永久卡死（否则后续上屏/候选全停）。
+      if (now - _editSessionQueuedTick < 200)
+        return;
+      TSFLog("edit session dropped by host, requeue after %lu ms",
+             (unsigned long)(now - _editSessionQueuedTick));
+      _editSessionQueued = false;
+      _sessionContext = nullptr;
+    }
     _editSessionQueued = true;
+    _editSessionQueuedTick = now;
     _sessionContext = pContext;
   }
 
-  // 不用 TF_ES_ASYNCDONTCARE：DONTCARE 会话允许被 TSF 合并/丢弃，会导致上屏或
-  // 结束组合丢失。异步（TF_ES_ASYNC）会话按顺序执行且一定回调。
+  // TF_ES_ASYNCDONTCARE 在写锁空闲时于 RequestEditSession 内同步执行 DoEditSession，
+  // 让内联预编辑与候选窗在宿主处理按键/触发搜索建议前就已落到文档里；
+  // 锁被占用时才走 TF_S_ASYNC 排队（配合上方 200ms 看门狗与批量合并）。
   HRESULT hrSession = E_FAIL;
   HRESULT hrReq = pContext->RequestEditSession(
-      _tfClientId, this, TF_ES_ASYNC | TF_ES_READWRITE, &hrSession);
+      _tfClientId, this, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
   if (FAILED(hrReq) || FAILED(hrSession)) {
     std::lock_guard<std::mutex> lock(_pendingMutex);
     _editSessionQueued = false;
@@ -156,7 +167,30 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
 
   std::shared_ptr<hrime::Context> uiContext;
   if (ctx) {
-    for (const auto& item : batch) {
+    // 把相邻的非上屏状态合并成该段最后一条再落文档：不丢任何 commit，
+    // 也避免一段排队的中间拼音反复 SetText/SetSelection 触发 Explorer 搜索建议重入。
+    std::vector<size_t> indices;
+    indices.reserve(batch.size());
+    for (size_t i = 0; i < batch.size();) {
+      const PendingResponse& cur = batch[i];
+      if (cur.force_end || !cur.commit.empty()) {
+        indices.push_back(i);
+        ++i;
+        continue;
+      }
+      size_t last = i;
+      size_t j = i + 1;
+      for (; j < batch.size(); ++j) {
+        if (batch[j].force_end || !batch[j].commit.empty())
+          break;
+        last = j;
+      }
+      indices.push_back(last);
+      i = j;
+    }
+
+    for (size_t idx : indices) {
+      const PendingResponse& item = batch[idx];
       ITfContext* pContext = ctx;
 
       if (item.force_end) {
@@ -221,6 +255,8 @@ STDMETHODIMP HRimeTSF::OnCompositionTerminated(TfEditCookie /*ecWrite*/,
                                                ITfComposition* pComposition) {
   if (!_IsCurrentComposition(pComposition))
     return S_OK;
+
+  TSFLog("comp terminated by host, rime_composing=%d", _status.composing ? 1 : 0);
 
   // 非内联预编辑的 TSF 空组合可能被宿主主动结束：保留 Rime 组合态，
   // 下次按键重建 TSF 组合即可；Rime 未在组合时才视为外部中止。

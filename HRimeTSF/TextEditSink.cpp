@@ -44,8 +44,10 @@ STDMETHODIMP HRimeTSF::OnEndEdit(ITfContext* pContext,
         com_ptr<ITfRange> pRangeComposition;
         if (_pComposition->GetRange(&pRangeComposition) == S_OK &&
             pRangeComposition != nullptr && selectionRange != nullptr) {
-          if (!IsRangeCovered(ecReadOnly, selectionRange, pRangeComposition))
+          if (!IsRangeCovered(ecReadOnly, selectionRange, pRangeComposition)) {
+            TSFLog("abort on caret move out of composition");
             _AbortComposition(true);
+          }
         }
       }
     }

@@ -7,10 +7,6 @@
 static hrime::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
-static WPARAM s_lastTestDownVk = 0;
-static DWORD s_lastTestDownTick = 0;
-static WPARAM s_lastTestUpVk = 0;
-static DWORD s_lastTestUpTick = 0;
 
 static bool IsContextWritable(ITfContext* context) {
   if (!context)
@@ -98,9 +94,18 @@ void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
 }
 
 STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
-  if (fForeground)
+  static DWORD s_lastFocusLog = 0;
+  const DWORD now = GetTickCount();
+  if (now - s_lastFocusLog >= 2000) {
+    s_lastFocusLog = now;
+    TSFLog("tsf focus fg=%d composing=%d", fForeground ? 1 : 0,
+           _status.composing ? 1 : 0);
+  }
+  if (fForeground) {
     m_client.FocusIn();
-  else {
+  } else {
+    _lastTestDownValid = FALSE;
+    _lastTestUpValid = FALSE;
     m_client.FocusOut();
     _AbortComposition();
   }
@@ -108,27 +113,37 @@ STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
   return S_OK;
 }
 
-// 部分程序只发 OnKeyDown 或对同一按键发多次 OnTestKeyDown：
-// 用 _fTestKeyDownPending 去重，保证同一按键只发给服务端一次。
+// 部分宿主只发 OnTestKeyDown（不发 OnKeyDown），部分只发 OnKeyDown，
+// 也有同一物理按键连发多次 OnTestKeyDown（如 Word）。
+// 因此不能靠“OnKeyDown 一定会来清 pending 标志”去重，否则会连吞后续按键。
+// 这里按实例记录最近一次 TestKeyDown 的 (vk, lParam, tick, eaten)：
+// - 15ms 内同 (vk, lParam) 的重复 TestKeyDown 视为同一次事件的重入查询，直接复用结果；
+// - 随后的 OnKeyDown 若与刚消费的 TestKeyDown 对应（200ms 内同 vk+lParam），
+//   沿用同一次处理结果（包括未吞 FALSE），避免二次发给服务端；
+// - 其它情况一律正常处理，绝不因前一个按键未配对而吞掉新按键或 rollover 输入。
 
 STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
                                      WPARAM wParam,
                                      LPARAM lParam,
                                      BOOL* pfEaten) {
-  _fTestKeyUpPending = FALSE;
   if (!IsContextWritable(pContext)) {
+    _lastTestDownValid = FALSE;
     *pfEaten = FALSE;
     return S_OK;
   }
-  if (_fTestKeyDownPending) {
-    *pfEaten = TRUE;
+  const DWORD now = GetTickCount();
+  if (_lastTestDownValid && _lastTestDownVk == wParam &&
+      _lastTestDownLParam == lParam && now - _lastTestDownTick < 15) {
+    *pfEaten = _lastTestDownEaten;
     return S_OK;
   }
+  _lastTestUpValid = FALSE;
   _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  s_lastTestDownVk = wParam;
-  s_lastTestDownTick = GetTickCount();
-  if (*pfEaten)
-    _fTestKeyDownPending = TRUE;
+  _lastTestDownVk = wParam;
+  _lastTestDownLParam = lParam;
+  _lastTestDownTick = now;
+  _lastTestDownEaten = *pfEaten;
+  _lastTestDownValid = TRUE;
   return S_OK;
 }
 
@@ -136,22 +151,19 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
                                  WPARAM wParam,
                                  LPARAM lParam,
                                  BOOL* pfEaten) {
-  _fTestKeyUpPending = FALSE;
   if (!IsContextWritable(pContext)) {
-    _fTestKeyDownPending = FALSE;
     *pfEaten = FALSE;
     return S_OK;
   }
-  if (_fTestKeyDownPending) {
-    _fTestKeyDownPending = FALSE;
-    *pfEaten = TRUE;
-  } else if (s_lastTestDownVk == wParam &&
-             GetTickCount() - s_lastTestDownTick < 500) {
-    // 同一按键刚在 OnTestKeyDown 处理过且未被吞，不再二次发给服务端。
-    *pfEaten = FALSE;
-  } else {
-    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
+  const DWORD now = GetTickCount();
+  if (_lastTestDownValid && _lastTestDownVk == wParam &&
+      _lastTestDownLParam == lParam && now - _lastTestDownTick < 200) {
+    *pfEaten = _lastTestDownEaten;
+    // 消费掉配对标记：长按自动重复的下一个 KeyDown 必须正常发给服务端。
+    _lastTestDownValid = FALSE;
+    return S_OK;
   }
+  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   return S_OK;
 }
 
@@ -159,20 +171,24 @@ STDMETHODIMP HRimeTSF::OnTestKeyUp(ITfContext* pContext,
                                    WPARAM wParam,
                                    LPARAM lParam,
                                    BOOL* pfEaten) {
-  _fTestKeyDownPending = FALSE;
   if (!IsContextWritable(pContext)) {
+    _lastTestUpValid = FALSE;
     *pfEaten = FALSE;
     return S_OK;
   }
-  if (_fTestKeyUpPending) {
-    *pfEaten = TRUE;
+  const DWORD now = GetTickCount();
+  if (_lastTestUpValid && _lastTestUpVk == wParam &&
+      _lastTestUpLParam == lParam && now - _lastTestUpTick < 15) {
+    *pfEaten = _lastTestUpEaten;
     return S_OK;
   }
+  _lastTestDownValid = FALSE;
   _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  s_lastTestUpVk = wParam;
-  s_lastTestUpTick = GetTickCount();
-  if (*pfEaten)
-    _fTestKeyUpPending = TRUE;
+  _lastTestUpVk = wParam;
+  _lastTestUpLParam = lParam;
+  _lastTestUpTick = now;
+  _lastTestUpEaten = *pfEaten;
+  _lastTestUpValid = TRUE;
   return S_OK;
 }
 
@@ -180,21 +196,18 @@ STDMETHODIMP HRimeTSF::OnKeyUp(ITfContext* pContext,
                                WPARAM wParam,
                                LPARAM lParam,
                                BOOL* pfEaten) {
-  _fTestKeyDownPending = FALSE;
   if (!IsContextWritable(pContext)) {
-    _fTestKeyUpPending = FALSE;
     *pfEaten = FALSE;
     return S_OK;
   }
-  if (_fTestKeyUpPending) {
-    _fTestKeyUpPending = FALSE;
-    *pfEaten = TRUE;
-  } else if (s_lastTestUpVk == wParam &&
-             GetTickCount() - s_lastTestUpTick < 500) {
-    *pfEaten = FALSE;
-  } else {
-    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
+  const DWORD now = GetTickCount();
+  if (_lastTestUpValid && _lastTestUpVk == wParam &&
+      _lastTestUpLParam == lParam && now - _lastTestUpTick < 200) {
+    *pfEaten = _lastTestUpEaten;
+    _lastTestUpValid = FALSE;
+    return S_OK;
   }
+  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   return S_OK;
 }
 

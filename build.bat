@@ -195,6 +195,7 @@ if %build_hrime% == 1 (
 )
 if %build_data% == 1 call :build_data
 if %build_opencc% == 1 call :build_opencc_data
+if errorlevel 1 goto error
 
 if %build_hrime% == 0 goto end
 
@@ -430,11 +431,18 @@ rem ---------------------------------------------------------------------------
     if errorlevel 1 goto error
   )
   cd %HRIME_ROOT%
-  if exist output\data\opencc rd /s /q output\data\opencc
-  mkdir output\data\opencc
-  for %%f in (s2t.json emoji.json emoji.txt spoken.txt others.txt STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" output\data\opencc\ >nul
-  if errorlevel 1 exit /b 1
-  if errorlevel 1 goto error
+  rem 不能清空 output\data\opencc：emoji.json / emoji.txt / spoken.txt / others.txt 来自
+  rem oh-my-rime 的 opencc 目录，librime\share\opencc 里只有简繁表、没有 emoji.json。
+  rem 之前这里先 rd /s /q 再从 librime 拷 emoji.json，拷不到又被 for 循环最后一项成功
+  rem 掩盖了 errorlevel，导致安装包里有 s2t.json 却没有 emoji.json。
+  set oh_my_rime=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime
+  if not exist output\data\opencc mkdir output\data\opencc
+  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" "output\data\opencc\%%f" >nul
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do copy /y "%oh_my_rime%\opencc\%%f" "output\data\opencc\%%f" >nul
+  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2 emoji.json emoji.txt spoken.txt others.txt) do if not exist "output\data\opencc\%%f" (
+    echo missing opencc file: output\data\opencc\%%f
+    goto error
+  )
   exit /b
 
 rem ---------------------------------------------------------------------------

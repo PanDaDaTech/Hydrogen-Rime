@@ -156,9 +156,10 @@ impl UiHandle {
                 inner.visible = false;
             }
             self.shared.wake();
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
+            // 绝不在 TSF/宿主 UI 线程上 join 候选窗线程：一旦候选窗线程阻塞在跨窗口
+            // 消息（如等待宿主窗口处理 WM_SHOWWINDOW），join 会让宿主界面彻底死锁。
+            // 关闭标记置位并唤醒后，事件循环下一轮收到 closed 就会自行退出。
+            drop(self.thread.take());
         } else {
             {
                 let mut inner = self.shared.lock();
@@ -334,6 +335,92 @@ fn apply_window_owner(hwnd: isize, owner: isize) {
     }
 }
 
+#[cfg(windows)]
+fn get_win_long(hwnd: isize, index: i32) -> isize {
+    unsafe {
+        #[cfg(target_pointer_width = "64")]
+        {
+            GetWindowLongPtrW(hwnd as *mut std::ffi::c_void, index)
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            GetWindowLongW(hwnd as *mut std::ffi::c_void, index) as isize
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_win_long(hwnd: isize, index: i32, value: isize) {
+    unsafe {
+        #[cfg(target_pointer_width = "64")]
+        {
+            SetWindowLongPtrW(hwnd as *mut std::ffi::c_void, index, value);
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            SetWindowLongW(hwnd as *mut std::ffi::c_void, index, value as i32);
+        }
+    }
+}
+
+/// 把候选窗强制恢复成纯 WS_POPUP 分层悬浮窗样式。
+///
+/// winit 在创建时未传 owner 的窗口不会带 WindowFlags::POPUP，`to_window_styles()` 会写入
+/// `WS_CAPTION | WS_BORDER | WS_SYSMENU`（无 `WS_POPUP`）和 `WS_EX_APPWINDOW`，导致：
+/// 1. DWM 画出原生标题栏、候选窗出现在任务栏缩略图里；
+/// 2. 外层窗口尺寸与 CPUI 客户区位图尺寸不一致，`Layered::present` 因尺寸不等跳过
+///    `UpdateLayeredWindow`，留下黑底窗口。
+/// winit 每次改 flags（如 set_visible）都会重写这两个 style，所以这里发现不对就改回。
+#[cfg(windows)]
+fn enforce_overlay_style(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+    const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+    const WS_EX_TOPMOST: u32 = 0x0000_0008;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+
+    let cur_style = get_win_long(hwnd, GWL_STYLE) as u32;
+    let cur_ex = get_win_long(hwnd, GWL_EXSTYLE) as u32;
+    let want_style = WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+    // 保留 CPUI Layered 管理的 WS_EX_LAYERED 与 topmost 位，去掉 APPWINDOW/WINDOWEDGE 等。
+    let want_ex = (cur_ex & (WS_EX_LAYERED | WS_EX_TOPMOST)) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if cur_style != want_style || cur_ex != want_ex {
+        set_win_long(hwnd, GWL_STYLE, want_style as isize);
+        set_win_long(hwnd, GWL_EXSTYLE, want_ex as isize);
+        const SWP_NOSIZE: u32 = 0x0001;
+        const SWP_NOMOVE: u32 = 0x0002;
+        const SWP_NOZORDER: u32 = 0x0004;
+        const SWP_NOREDRAW: u32 = 0x0008;
+        const SWP_NOACTIVATE: u32 = 0x0010;
+        const SWP_FRAMECHANGED: u32 = 0x0020;
+        const SWP_NOOWNERZORDER: u32 = 0x0200;
+        unsafe {
+            SetWindowPos(
+                hwnd as *mut std::ffi::c_void,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOZORDER
+                    | SWP_NOREDRAW
+                    | SWP_NOACTIVATE
+                    | SWP_NOOWNERZORDER
+                    | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
 /// 还没有收到光标矩形时的兜底位置：贴着 owner 顶层窗口左上角。
 #[cfg(windows)]
 fn owner_fallback_cursor(owner: isize) -> Option<[i32; 4]> {
@@ -501,24 +588,23 @@ impl App for UiApp {
             };
             *slot = Some(app.waker());
         }
-        let inner = self.shared.lock();
-        if inner.closed {
-            drop(inner);
-            app.quit();
-            return;
-        }
-        let now = Instant::now();
-        let mut visible = inner.visible;
-        if visible && inner.deadline.is_some_and(|deadline| now >= deadline) {
-            visible = false;
-        }
-        if visible != inner.visible {
-            drop(inner);
-            {
-                let mut inner = self.shared.lock();
+        // 锁只在这一个小块里持有，绝不跨 app.show_window / SetWindowPos 等 Win32 调用：
+        // 跨窗口 SetWindowPos 可能同步等宿主 UI 线程处理消息，若同时宿主 TSF 线程正
+        // 阻塞在 hrime_ui_* 的 shared.lock() 上，就会 AB 死锁（资源管理器「未响应」）。
+        let (closed, visible) = {
+            let mut inner = self.shared.lock();
+            let now = Instant::now();
+            if inner.deadline.is_some_and(|deadline| now >= deadline) {
                 inner.visible = false;
                 inner.deadline = None;
             }
+            (inner.closed, inner.visible)
+        };
+        if closed {
+            app.quit();
+            return;
+        }
+        if !visible {
             if self.shown {
                 app.hide_window(Window::MAIN);
                 self.shown = false;
@@ -526,21 +612,26 @@ impl App for UiApp {
             self.logged_show = false;
             return;
         }
-        if visible && !self.shown {
+        if !self.shown {
             self.last_placement = None;
             app.show_window(Window::MAIN);
             self.shown = true;
             self.after_show_repaint = true;
-        } else if !visible && self.shown {
-            app.hide_window(Window::MAIN);
-            self.shown = false;
-            self.logged_show = false;
         }
 
-        // 在 ctx.draw 之外用原生 SetWindowPos 定位/改尺寸（带 SWP_NOREDRAW），
-        // 避免在 ui() 绘制回调里改 HWND 触发同步 WM_PAINT/WM_ERASEBKGND 重入，
-        // 导致分层窗口透明留白区域短暂显示成不透明黑框。
-        if visible && self.native_hwnd != 0 {
+        // 先规整窗口样式再定位，保证纯 WS_POPUP 下外层尺寸 == 客户区位图尺寸。
+        // CPUI 的 app.show_window 在 update 返回后才真正执行 set_visible(true)，
+        // 因此下一轮 update 还会检查一次样式是否被 winit 改回去。
+        let owner = self.shared.owner.load(Ordering::SeqCst);
+        if self.native_hwnd != 0 {
+            #[cfg(windows)]
+            {
+                if owner != self.applied_owner {
+                    apply_window_owner(self.native_hwnd, owner);
+                    self.applied_owner = owner;
+                }
+                enforce_overlay_style(self.native_hwnd);
+            }
             if let Some([x, y, w, h]) = self.pending_place {
                 if place_window_physical(
                     self.native_hwnd,
@@ -551,7 +642,10 @@ impl App for UiApp {
                     &mut self.last_placement,
                 ) {
                     #[cfg(windows)]
-                    bring_to_top(self.native_hwnd);
+                    {
+                        bring_to_top(self.native_hwnd);
+                        enforce_overlay_style(self.native_hwnd);
+                    }
                 }
             }
         }
@@ -570,12 +664,8 @@ impl App for UiApp {
                 }
             }
         }
+        // apply_window_owner 属于 Win32 调用，统一放到 update()（ctx.draw 外）里执行。
         let owner = self.shared.owner.load(Ordering::SeqCst);
-        if self.native_hwnd != 0 && owner != self.applied_owner {
-            #[cfg(windows)]
-            apply_window_owner(self.native_hwnd, owner);
-            self.applied_owner = owner;
-        }
         let (snapshot, input_phys, preview, anchor, deadline, force_reposition, scale_hint) = {
             let inner = self.shared.lock();
             if !inner.visible {

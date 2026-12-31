@@ -263,7 +263,17 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfContext> _pTextEditSinkContext;
   DWORD _dwTextEditSinkCookie, _dwTextLayoutSinkCookie;
   BYTE _lpbKeyState[256];
-  BOOL _fTestKeyDownPending, _fTestKeyUpPending;
+  // 实例内短窗口按键回调去重：不依赖宿主必发 OnKeyDown 解锁，避免 Explorer
+  // 搜索框只发 OnTestKeyDown 时永久卡死吞键。QPC 计时避免 GetTickCount 粒度误差。
+  struct KeyCallbackDedup {
+    WPARAM vk = 0;
+    LPARAM lp = 0;
+    long long tick_us = 0;
+    BOOL eaten = FALSE;
+  };
+  KeyCallbackDedup _dedupDown, _dedupUp;
+  // 最近一次 DoEditSession 写完组合/光标的时间戳：豁免紧随其后的宿主 OnEndEdit 自触发中止。
+  DWORD _lastInternalEditTick = 0;
 
   com_ptr<ITfContext> _pEditSessionContext;
 

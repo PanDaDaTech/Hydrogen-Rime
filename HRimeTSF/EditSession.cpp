@@ -353,6 +353,7 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
       _UpdateUI(*uiContext, _status);
   }
 
+  _lastInternalEditTick = GetTickCount();
   _UpdateLanguageBar(_status);
 
   if (leftoverCtx)

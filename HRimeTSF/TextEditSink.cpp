@@ -30,7 +30,11 @@ STDMETHODIMP HRimeTSF::OnEndEdit(ITfContext* pContext,
   /* did the selection change? */
   if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
       fSelectionChanged) {
-    if (_IsComposing() &&
+    // DoEditSession 刚写完内联拼音/设好光标后的 120ms 内，宿主同步派发的
+    // OnEndEdit 可能反映宿主重排后的临时光标位置：绝不可当成「用户把光标移出
+    // 组合」去 ClearComposition + 清空文本 + 隐藏候选窗（曾导致窗口 create 后
+    // 一帧未画就被 hide，内联拼音也被抹掉）。用户手动点走光标间隔远大于此窗口。
+    if (_IsComposing() && GetTickCount() - _lastInternalEditTick >= 120 &&
         (_pCompositionContext == nullptr ||
          _pCompositionContext.p == pContext)) {
       /* if the caret moves out of composition range, stop the composition */

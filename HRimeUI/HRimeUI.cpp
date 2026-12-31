@@ -527,10 +527,9 @@ void UI::ShowWithTimeout(size_t millisec) {
 void UI::Show() {
   if (!handle_)
     return;
-  static bool logged_show = false;
-  if (!logged_show) {
-    logged_show = true;
-    LogUi(L"show(first)");
+  if (_show_log_count < 30) {
+    ++_show_log_count;
+    LogUi(L"ui show handle=%p", handle_);
   }
   PushState();
   UiApi& api = GetUiApi();
@@ -541,6 +540,10 @@ void UI::Show() {
 void UI::Hide() {
   if (!handle_)
     return;
+  if (_hide_log_count < 30) {
+    ++_hide_log_count;
+    LogUi(L"ui hide handle=%p", handle_);
+  }
   UiApi& api = GetUiApi();
   if (api.hide)
     api.hide(handle_);

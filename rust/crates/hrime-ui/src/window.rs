@@ -550,6 +550,7 @@ impl App for UiApp {
         let (snapshot, input_phys, preview, anchor, deadline, force_reposition, scale_hint) = {
             let inner = self.shared.lock();
             if !inner.visible {
+                self.logged_show = false;
                 return;
             }
             (

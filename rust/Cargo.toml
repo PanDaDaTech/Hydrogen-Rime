@@ -20,7 +20,8 @@ cpui = "0.4.1"
 hrime-core = { path = "crates/hrime-core" }
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"

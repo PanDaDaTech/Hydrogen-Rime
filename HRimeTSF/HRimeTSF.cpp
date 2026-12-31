@@ -88,6 +88,8 @@ HRimeTSF::HRimeTSF() {
   _dwTextEditSinkCookie = TF_INVALID_COOKIE;
   _dwTextLayoutSinkCookie = TF_INVALID_COOKIE;
   _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
+  _fTestKeyDownPending = FALSE;
+  _fTestKeyUpPending = FALSE;
 
   _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
 
@@ -156,9 +158,6 @@ STDMETHODIMP HRimeTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP HRimeTSF::Deactivate() {
-  TSFLog("deactivate tid=%lu", (unsigned long)GetCurrentThreadId());
-  _testDownValid = false;
-  _lastUpValid = false;
   _ClearPendingResponses();
   {
     std::lock_guard<std::mutex> lock(_pendingMutex);
@@ -168,7 +167,6 @@ STDMETHODIMP HRimeTSF::Deactivate() {
   _pEditSessionContext = nullptr;
   _status.composing = false;
   _pComposition = nullptr;
-  _pCompositionContext = nullptr;
 
   m_client.EndSession();
 

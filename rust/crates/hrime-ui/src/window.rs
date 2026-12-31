@@ -156,10 +156,9 @@ impl UiHandle {
                 inner.visible = false;
             }
             self.shared.wake();
-            // 绝不在 TSF/宿主 UI 线程上 join 候选窗线程：一旦候选窗线程阻塞在跨窗口
-            // 消息（如等待宿主窗口处理 WM_SHOWWINDOW），join 会让宿主界面彻底死锁。
-            // 关闭标记置位并唤醒后，事件循环下一轮收到 closed 就会自行退出。
-            drop(self.thread.take());
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
         } else {
             {
                 let mut inner = self.shared.lock();
@@ -182,16 +181,10 @@ struct UiApp {
     shown: bool,
     hwnd_ready: bool,
     native_hwnd: isize,
-    applied_owner: isize,
-    last_placement: Option<[i32; 4]>,
     hover_local: Option<usize>,
     last_pointer: Option<(f32, f32)>,
     pressed_item: Option<usize>,
     logged_show: bool,
-    /// `ui()` 计算出的目标物理位置/尺寸，由 `update()` 在 `ctx.draw` 外统一应用。
-    pending_place: Option<[i32; 4]>,
-    /// 首帧 show 之后再请求一帧重绘，抵消 winit `set_visible(true)` 洗掉的 WS_EX_LAYERED。
-    after_show_repaint: bool,
 }
 
 impl UiApp {
@@ -201,14 +194,10 @@ impl UiApp {
             shown: false,
             hwnd_ready: false,
             native_hwnd: 0,
-            applied_owner: 0,
-            last_placement: None,
             hover_local: None,
             last_pointer: None,
             pressed_item: None,
             logged_show: false,
-            pending_place: None,
-            after_show_repaint: false,
         }
     }
 }
@@ -248,15 +237,6 @@ unsafe extern "system" {
     fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
     fn MonitorFromPoint(point: WinPoint, flags: u32) -> *mut std::ffi::c_void;
     fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut MonitorInfo) -> i32;
-    fn SetWindowPos(
-        hwnd: *mut std::ffi::c_void,
-        insert_after: *mut std::ffi::c_void,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
 }
 
 #[cfg(windows)]
@@ -265,25 +245,9 @@ unsafe extern "system" {
     fn GetScaleFactorForMonitor(monitor: *mut std::ffi::c_void, scale: *mut i32) -> i32;
 }
 
-#[cfg(all(windows, target_pointer_width = "64"))]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
-    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
-}
-
-#[cfg(all(windows, target_pointer_width = "32"))]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
-    fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, value: i32) -> i32;
-}
-
 /// `GA_ROOT`：取窗口的顶层祖先。
 #[cfg(windows)]
 const GA_ROOT: u32 = 2;
-#[cfg(windows)]
-const GWLP_HWNDPARENT: i32 = -8;
 
 /// 把 owner 规整成顶层且可见的祖先窗口。
 ///
@@ -305,119 +269,6 @@ fn normalize_owner(owner: isize) -> isize {
             return 0;
         }
         target
-    }
-}
-
-/// 把 `owner` 设为窗口的 owner（`GWLP_HWNDPARENT`，索引 -8）；`owner == 0`
-/// 清掉 owner。窗口已销毁或 owner 已失效时忽略。
-#[cfg(windows)]
-fn apply_window_owner(hwnd: isize, owner: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    let target = normalize_owner(owner);
-    unsafe {
-        #[cfg(target_pointer_width = "64")]
-        let current = GetWindowLongPtrW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT);
-        #[cfg(target_pointer_width = "32")]
-        let current = GetWindowLongW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT) as isize;
-        if current == target {
-            return;
-        }
-        #[cfg(target_pointer_width = "64")]
-        {
-            SetWindowLongPtrW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, target);
-        }
-        #[cfg(target_pointer_width = "32")]
-        {
-            SetWindowLongW(hwnd as *mut std::ffi::c_void, GWLP_HWNDPARENT, target as i32);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn get_win_long(hwnd: isize, index: i32) -> isize {
-    unsafe {
-        #[cfg(target_pointer_width = "64")]
-        {
-            GetWindowLongPtrW(hwnd as *mut std::ffi::c_void, index)
-        }
-        #[cfg(target_pointer_width = "32")]
-        {
-            GetWindowLongW(hwnd as *mut std::ffi::c_void, index) as isize
-        }
-    }
-}
-
-#[cfg(windows)]
-fn set_win_long(hwnd: isize, index: i32, value: isize) {
-    unsafe {
-        #[cfg(target_pointer_width = "64")]
-        {
-            SetWindowLongPtrW(hwnd as *mut std::ffi::c_void, index, value);
-        }
-        #[cfg(target_pointer_width = "32")]
-        {
-            SetWindowLongW(hwnd as *mut std::ffi::c_void, index, value as i32);
-        }
-    }
-}
-
-/// 把候选窗强制恢复成纯 WS_POPUP 分层悬浮窗样式。
-///
-/// winit 在创建时未传 owner 的窗口不会带 WindowFlags::POPUP，`to_window_styles()` 会写入
-/// `WS_CAPTION | WS_BORDER | WS_SYSMENU`（无 `WS_POPUP`）和 `WS_EX_APPWINDOW`，导致：
-/// 1. DWM 画出原生标题栏、候选窗出现在任务栏缩略图里；
-/// 2. 外层窗口尺寸与 CPUI 客户区位图尺寸不一致，`Layered::present` 因尺寸不等跳过
-///    `UpdateLayeredWindow`，留下黑底窗口。
-/// winit 每次改 flags（如 set_visible）都会重写这两个 style，所以这里发现不对就改回。
-#[cfg(windows)]
-fn enforce_overlay_style(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    const GWL_STYLE: i32 = -16;
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_POPUP: u32 = 0x8000_0000;
-    const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
-    const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-    const WS_EX_TOPMOST: u32 = 0x0000_0008;
-    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-    const WS_EX_LAYERED: u32 = 0x0008_0000;
-    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
-
-    let cur_style = get_win_long(hwnd, GWL_STYLE) as u32;
-    let cur_ex = get_win_long(hwnd, GWL_EXSTYLE) as u32;
-    let want_style = WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-    // 保留 CPUI Layered 管理的 WS_EX_LAYERED 与 topmost 位，去掉 APPWINDOW/WINDOWEDGE 等。
-    let want_ex = (cur_ex & (WS_EX_LAYERED | WS_EX_TOPMOST)) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    if cur_style != want_style || cur_ex != want_ex {
-        set_win_long(hwnd, GWL_STYLE, want_style as isize);
-        set_win_long(hwnd, GWL_EXSTYLE, want_ex as isize);
-        const SWP_NOSIZE: u32 = 0x0001;
-        const SWP_NOMOVE: u32 = 0x0002;
-        const SWP_NOZORDER: u32 = 0x0004;
-        const SWP_NOREDRAW: u32 = 0x0008;
-        const SWP_NOACTIVATE: u32 = 0x0010;
-        const SWP_FRAMECHANGED: u32 = 0x0020;
-        const SWP_NOOWNERZORDER: u32 = 0x0200;
-        unsafe {
-            SetWindowPos(
-                hwnd as *mut std::ffi::c_void,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOZORDER
-                    | SWP_NOREDRAW
-                    | SWP_NOACTIVATE
-                    | SWP_NOOWNERZORDER
-                    | SWP_FRAMECHANGED,
-            );
-        }
     }
 }
 
@@ -462,64 +313,6 @@ fn root_of(owner: isize) -> isize {
 #[cfg(not(windows))]
 fn root_of(_owner: isize) -> isize {
     0
-}
-
-/// 把候选窗顶到置顶组最前（不激活、不改大小位置、不强制显示隐藏窗口）。
-#[cfg(windows)]
-fn bring_to_top(hwnd: isize) {
-    const HWND_TOPMOST: isize = -1;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    if hwnd == 0 {
-        return;
-    }
-    unsafe {
-        SetWindowPos(
-            hwnd as *mut std::ffi::c_void,
-            HWND_TOPMOST as *mut std::ffi::c_void,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
-        );
-    }
-}
-
-/// 用物理像素设置窗口位置与尺寸，绕开 CPUI 逻辑屏重排坐标换算（多显示器
-/// 不同缩放时 `physical / scale` 会被二次映射而偏位）。返回是否发生了变更。
-#[cfg(windows)]
-fn place_window_physical(hwnd: isize, x: i32, y: i32, w: i32, h: i32, last: &mut Option<[i32; 4]>) -> bool {
-    if hwnd == 0 {
-        return false;
-    }
-    let changed = last.map_or(true, |prev| prev != [x, y, w, h]);
-    if changed {
-        const HWND_TOPMOST: isize = -1;
-        const SWP_NOACTIVATE: u32 = 0x0010;
-        const SWP_NOREDRAW: u32 = 0x0008;
-        const SWP_DEFERERASE: u32 = 0x2000;
-        const SWP_NOSENDCHANGING: u32 = 0x0400;
-        unsafe {
-            SetWindowPos(
-                hwnd as *mut std::ffi::c_void,
-                HWND_TOPMOST as *mut std::ffi::c_void,
-                x,
-                y,
-                w.max(1),
-                h.max(1),
-                SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_NOREDRAW | SWP_DEFERERASE,
-            );
-        }
-        *last = Some([x, y, w, h]);
-    }
-    changed
-}
-
-#[cfg(not(windows))]
-fn place_window_physical(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32, _last: &mut Option<[i32; 4]>) -> bool {
-    false
 }
 
 /// 物理坐标点的显示器信息：工作区（物理像素）与缩放倍率。
@@ -581,6 +374,7 @@ fn disable_dwm_transitions(hwnd: isize) {
 
 impl App for UiApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
+        // 锁只在读取状态的小块内持有，show/hide 由 CPUI 在自身循环里按序处理。
         {
             let mut slot = match self.shared.waker.lock() {
                 Ok(guard) => guard,
@@ -588,23 +382,24 @@ impl App for UiApp {
             };
             *slot = Some(app.waker());
         }
-        // 锁只在这一个小块里持有，绝不跨 app.show_window / SetWindowPos 等 Win32 调用：
-        // 跨窗口 SetWindowPos 可能同步等宿主 UI 线程处理消息，若同时宿主 TSF 线程正
-        // 阻塞在 hrime_ui_* 的 shared.lock() 上，就会 AB 死锁（资源管理器「未响应」）。
-        let (closed, visible) = {
-            let mut inner = self.shared.lock();
-            let now = Instant::now();
-            if inner.deadline.is_some_and(|deadline| now >= deadline) {
-                inner.visible = false;
-                inner.deadline = None;
-            }
-            (inner.closed, inner.visible)
-        };
-        if closed {
+        let inner = self.shared.lock();
+        if inner.closed {
+            drop(inner);
             app.quit();
             return;
         }
-        if !visible {
+        let now = Instant::now();
+        let mut visible = inner.visible;
+        if visible && inner.deadline.is_some_and(|deadline| now >= deadline) {
+            visible = false;
+        }
+        if visible != inner.visible {
+            drop(inner);
+            {
+                let mut inner = self.shared.lock();
+                inner.visible = false;
+                inner.deadline = None;
+            }
             if self.shown {
                 app.hide_window(Window::MAIN);
                 self.shown = false;
@@ -612,42 +407,13 @@ impl App for UiApp {
             self.logged_show = false;
             return;
         }
-        if !self.shown {
-            self.last_placement = None;
+        if visible && !self.shown {
             app.show_window(Window::MAIN);
             self.shown = true;
-            self.after_show_repaint = true;
-        }
-
-        // 先规整窗口样式再定位，保证纯 WS_POPUP 下外层尺寸 == 客户区位图尺寸。
-        // CPUI 的 app.show_window 在 update 返回后才真正执行 set_visible(true)，
-        // 因此下一轮 update 还会检查一次样式是否被 winit 改回去。
-        let owner = self.shared.owner.load(Ordering::SeqCst);
-        if self.native_hwnd != 0 {
-            #[cfg(windows)]
-            {
-                if owner != self.applied_owner {
-                    apply_window_owner(self.native_hwnd, owner);
-                    self.applied_owner = owner;
-                }
-                enforce_overlay_style(self.native_hwnd);
-            }
-            if let Some([x, y, w, h]) = self.pending_place {
-                if place_window_physical(
-                    self.native_hwnd,
-                    x,
-                    y,
-                    w,
-                    h,
-                    &mut self.last_placement,
-                ) {
-                    #[cfg(windows)]
-                    {
-                        bring_to_top(self.native_hwnd);
-                        enforce_overlay_style(self.native_hwnd);
-                    }
-                }
-            }
+        } else if !visible && self.shown {
+            app.hide_window(Window::MAIN);
+            self.shown = false;
+            self.logged_show = false;
         }
     }
 
@@ -664,12 +430,10 @@ impl App for UiApp {
                 }
             }
         }
-        // apply_window_owner 属于 Win32 调用，统一放到 update()（ctx.draw 外）里执行。
         let owner = self.shared.owner.load(Ordering::SeqCst);
         let (snapshot, input_phys, preview, anchor, deadline, force_reposition, scale_hint) = {
             let inner = self.shared.lock();
             if !inner.visible {
-                self.logged_show = false;
                 return;
             }
             (
@@ -711,7 +475,7 @@ impl App for UiApp {
             }
         });
         let target_rect = if preview { anchor.or(cursor_phys) } else { cursor_phys };
-        let (want_x, want_y, phys_w, phys_h, reposition) = {
+        let (want_x, want_y, phys_w, phys_h, reposition, pos_scale) = {
             let probe = target_rect.map_or((0, 0), |r| ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2));
             let (work, scale) = match physical_monitor_at(probe.0, probe.1, fallback_scale) {
                 Some((work, scale)) => (work, scale),
@@ -751,7 +515,7 @@ impl App for UiApp {
             if wy < work.top {
                 wy = work.top;
             }
-            (wx, wy, pw, ph, flipped)
+            (wx, wy, pw, ph, flipped, scale)
         };
 
         if !self.logged_show {
@@ -771,14 +535,15 @@ impl App for UiApp {
                 layout::is_inline_preedit(&style)
             ));
         }
-        let desired_place = [want_x, want_y, phys_w, phys_h];
-        self.pending_place = Some(desired_place);
-        // 不在 ui() 里直接 SetWindowPos：这里正处于 CPUI ctx.draw 内部，直接改 HWND 尺寸会
-        // 同步触发 WM_PAINT/WM_ERASEBKGND 重入并冲掉分层位图（四周透明边变纯黑黑框）。
-        // 改由随后到达的 Event::Wake -> App::update() 在绘制外应用，再立即重绘一帧。
-        if self.last_placement != Some(desired_place) {
-            self.shared.wake();
-        }
+        // 交给 CPUI 原生机制改尺寸和位置（在 ctx.draw 之后、View::show 显示窗口之前
+        // 应用；首帧改尺寸时 CPUI 自动延后一帧再 show，避免分层位图尺寸和窗口外框
+        // 不一致而弹出黑底）。不再手动 SetWindowPos 改外层尺寸、也不再设 GWLP_HWNDPARENT
+        // owner，消除跨线程同步窗口消息死锁。尺寸与下方 ui.canvas 保持完全一致。
+        let canvas_w = plan_w.ceil().max(1.0);
+        let canvas_h = plan_h.ceil().max(1.0);
+        ui.set_window_size(canvas_w, canvas_h);
+        let pos_s = pos_scale.max(0.1);
+        ui.set_window_position(want_x as f32 / pos_s, want_y as f32 / pos_s);
         {
             let mut inner = self.shared.lock();
             inner.reposition = reposition;
@@ -859,16 +624,10 @@ impl App for UiApp {
 
         let hover_local = self.hover_local;
         let content = plan.content;
-        let canvas_w = plan_w.ceil().max(1.0);
-        let canvas_h = plan_h.ceil().max(1.0);
         ui.canvas(canvas_w, canvas_h).track_pointer().paint(|p| {
             draw_candidate(p, &plan, &snapshot, hover_local);
             let _ = content;
         });
-        if self.after_show_repaint {
-            self.after_show_repaint = false;
-            ui.request_repaint();
-        }
 
         if let Some(deadline) = deadline {
             let now = Instant::now();

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "HRimeTSF.h"
+#include <cwchar>
 
 STDMETHODIMP HRimeTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {
   return S_OK;
@@ -9,81 +10,50 @@ STDMETHODIMP HRimeTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
   return S_OK;
 }
 
-static std::wstring ContextWndChain(ITfDocumentMgr* pDocMgr) {
-  std::wstring chain;
-  if (!pDocMgr)
-    return chain;
-  com_ptr<ITfContext> pContext;
-  if (FAILED(pDocMgr->GetTop(&pContext)) || !pContext)
-    return chain;
-  com_ptr<ITfContextView> view;
-  if (FAILED(pContext->GetActiveView(&view)) || !view)
-    return chain;
-  HWND wnd = NULL;
-  if (FAILED(view->GetWnd(&wnd)) || !wnd)
-    return chain;
-  for (int depth = 0; wnd && depth < 8; ++depth) {
-    wchar_t cls[128] = {0};
-    ::GetClassNameW(wnd, cls, 128);
-    if (!chain.empty())
-      chain += L">";
-    chain += cls;
-    wnd = ::GetParent(wnd);
-  }
-  return chain;
-}
+// 只读诊断：打印 Win32 真实键盘焦点窗口的类名链、所在线程与键盘布局 HKL。
+// 之前只看 ITfContextView::GetWnd 会拿到外层 CabinetWClass/DefView 或 NULL，
+// 看不到搜索框真实焦点窗口；这里每 250ms 最多记一条，不影响打字。
+static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus) {
+  static DWORD last_log = 0;
+  DWORD now = GetTickCount();
+  if (last_log != 0 && now - last_log < 250)
+    return;
+  last_log = now;
 
-static std::wstring WndChainOf(HWND wnd) {
-  std::wstring chain;
-  for (int depth = 0; wnd && depth < 8; ++depth) {
-    wchar_t cls[128] = {0};
-    ::GetClassNameW(wnd, cls, 128);
-    if (!chain.empty())
-      chain += L">";
-    chain += cls;
-    wnd = ::GetParent(wnd);
+  HWND w = ::GetFocus();
+  DWORD ftid = 0;
+  if (w) {
+    ftid = ::GetWindowThreadProcessId(w, nullptr);
+  } else {
+    GUITHREADINFO gti = {sizeof(gti)};
+    if (::GetGUIThreadInfo(0, &gti) && gti.hwndFocus) {
+      w = gti.hwndFocus;
+      ftid = ::GetWindowThreadProcessId(w, nullptr);
+    }
   }
-  return chain;
+  wchar_t chain[256] = {0};
+  int depth = 0;
+  for (HWND cur = w; cur && depth < 7; ++depth) {
+    wchar_t cls[64] = {0};
+    ::GetClassNameW(cur, cls, 64);
+    if (depth)
+      ::wcsncat_s(chain, 256, L">", _TRUNCATE);
+    ::wcsncat_s(chain, 256, cls, _TRUNCATE);
+    cur = ::GetParent(cur);
+  }
+  char chain8[300] = {0};
+  ::WideCharToMultiByte(CP_UTF8, 0, chain, -1, chain8, (int)sizeof(chain8) - 1,
+                        nullptr, nullptr);
+  unsigned long long hklFocus = (unsigned long long)(::GetKeyboardLayout(ftid));
+  unsigned long long hklSelf = (unsigned long long)(::GetKeyboardLayout(0));
+  TSFLog("focus detail tdim=%p w=%p wt=%lu self=%lu hklF=0x%08I64x hkl0=0x%08I64x chain=%s",
+         (void*)pDocMgrFocus, (void*)w, (unsigned long)ftid,
+         (unsigned long)GetCurrentThreadId(), hklFocus, hklSelf, chain8);
 }
 
 STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                   ITfDocumentMgr* pDocMgrPrevFocus) {
-  com_ptr<ITfContext> topCtx;
-  ITfContext* topPtr = nullptr;
-  if (pDocMgrFocus) {
-    if (SUCCEEDED(pDocMgrFocus->GetTop(&topCtx)) && topCtx != nullptr)
-      topPtr = topCtx.p;
-  }
-  const bool sameAsEditSession =
-      (topPtr != nullptr && _pEditSessionContext != nullptr &&
-       topPtr == _pEditSessionContext.p);
-  const std::wstring chain = ContextWndChain(pDocMgrFocus);
-  TSFLog("doc focus ctx=%p edit_ctx=%p same=%d comp=%d chain=%ls tid=%lu",
-         (void*)topPtr, (void*)_pEditSessionContext.p,
-         sameAsEditSession ? 1 : 0, _status.composing ? 1 : 0, chain.c_str(),
-         (unsigned long)GetCurrentThreadId());
-
-  // 搜索框排查：当 TSF 文档焦点为 NULL 时，看系统当前真正的焦点 HWND、所在线程与
-  // 该线程键盘布局 HKL，确认搜索框是不是跑在另一个线程/另一个输入法布局上。
-  if (topPtr == nullptr || chain.find(L"Edit") == 0) {
-    GUITHREADINFO gti = {};
-    gti.cbSize = sizeof(gti);
-    if (::GetGUIThreadInfo(0, &gti) != FALSE) {
-      DWORD focusPid = 0;
-      const DWORD focusTid = gti.hwndFocus
-                                 ? ::GetWindowThreadProcessId(gti.hwndFocus,
-                                                              &focusPid)
-                                 : 0;
-      const void* hkl = gti.hwndFocus
-                            ? (const void*)::GetKeyboardLayout(focusTid)
-                            : nullptr;
-      const std::wstring fchain = WndChainOf(gti.hwndFocus);
-      TSFLog("focus detail hwnd=%p ftid=%lu fpid=%lu hkl=%p chain=%ls",
-             (void*)gti.hwndFocus, (unsigned long)focusTid,
-             (unsigned long)focusPid, hkl, fchain.c_str());
-    }
-  }
-
+  LogWin32FocusDetail(pDocMgrFocus);
   _InitTextEditSink(pDocMgrFocus);
 
   com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
@@ -91,10 +61,8 @@ STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
   if ((nullptr != pTfContext) &&
       SUCCEEDED(pTfContext->GetDocumentMgr(&pCandidateListDocumentMgr))) {
     if (pCandidateListDocumentMgr != pDocMgrFocus) {
-      // 组合正在当前文档上下文上显示时，不因宿主临时 document 切换误隐藏候选窗。
-      if (!sameAsEditSession)
-        _HideUI();
-    } else if (_status.composing) {
+      _HideUI();
+    } else {
       _ShowUI();
     }
   }

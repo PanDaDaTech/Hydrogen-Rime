@@ -84,8 +84,6 @@ class UI {
   UIStyle style_;
   UIStyle ostyle_;
   bool in_server_;
-  int _show_log_count = 0;
-  int _hide_log_count = 0;
   UICallbackFunc _uiCallback;
 };
 }  // namespace hrime

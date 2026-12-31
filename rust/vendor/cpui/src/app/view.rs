@@ -479,9 +479,18 @@ impl View {
         #[cfg(windows)]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
-            // The window takes drops of its own, which also tell where the pointer is.
-            attributes =
-                attributes.with_skip_taskbar(options.skip_taskbar).with_drag_and_drop(false);
+            // HRime 补丁：无边框窗口若以「无 owner」创建，winit 的 WindowFlags::POPUP 为
+            // false，之后每次 set_visible 的 apply_diff 会把 GWL_STYLE 重写成含
+            // WS_CAPTION|WS_BORDER 且不含 WS_POPUP 的样式，并在 set_visible 时洗掉
+            // WS_EX_LAYERED，使候选窗短暂或持续变成带原生标题栏的黑框。
+            // 传 owner = 0（NULL）让 winit 内部认定 POPUP=true，同时真实 GWLP_HWNDPARENT
+            // 仍为 NULL（不引入与 Explorer 主窗口之间的跨线程 owner 同步消息）。
+            // 显式关闭 undecorated_shadow，保证客户区外框尺寸与分层位图完全一致。
+            attributes = attributes
+                .with_owner_window(0)
+                .with_undecorated_shadow(false)
+                .with_skip_taskbar(options.skip_taskbar)
+                .with_drag_and_drop(false);
         }
         #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
         {

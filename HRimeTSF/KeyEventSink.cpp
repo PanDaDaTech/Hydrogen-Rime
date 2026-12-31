@@ -7,18 +7,19 @@
 static hrime::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
-static void LogCallback(const char* tag, WPARAM wParam, LPARAM lParam,
-                        ITfContext* pContext, BOOL eaten) {
-  TSFLog("cb %s vk=0x%x lp=0x%lx ctx=%p eat=%d tid=%lu", tag, (unsigned)wParam,
-         (unsigned long)lParam, (void*)pContext, (int)eaten,
-         (unsigned long)GetCurrentThreadId());
-}
+static WPARAM s_lastTestDownVk = 0;
+static DWORD s_lastTestDownTick = 0;
+static WPARAM s_lastTestUpVk = 0;
+static DWORD s_lastTestUpTick = 0;
 
-static bool IsModifierKey(WPARAM wParam) {
-  return wParam == VK_SHIFT || wParam == VK_CONTROL || wParam == VK_MENU ||
-         wParam == VK_CAPITAL || wParam == VK_LSHIFT || wParam == VK_RSHIFT ||
-         wParam == VK_LCONTROL || wParam == VK_RCONTROL || wParam == VK_LMENU ||
-         wParam == VK_RMENU;
+// 按键诊断日志限流：每个宿主进程最多每 2 秒记一条。
+static void LogKeyEvent(WPARAM wParam, int state) {
+  static DWORD last_log = 0;
+  DWORD now = GetTickCount();
+  if (last_log != 0 && now - last_log < 2000)
+    return;
+  last_log = now;
+  TSFLog("key w=0x%x state=%d", (unsigned)wParam, state);
 }
 
 void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
@@ -29,14 +30,14 @@ void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
     *pfEaten = FALSE;
-    TSFLog("skip kbd-disabled/closed vk=0x%x", (unsigned)wParam);
+    LogKeyEvent(wParam, 0);
     return;
   }
 
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
     *pfEaten = FALSE;
-    TSFLog("skip server-unreachable vk=0x%x", (unsigned)wParam);
+    LogKeyEvent(wParam, 1);
     return;
   }
   hrime::KeyEvent ke;
@@ -78,19 +79,12 @@ void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
         keyCountToSimulate--;
     }
 
-    // 普通字母抬起 Rime 返回未处理且组合无变化：不再 GetResponseData/入队刷新 UI，
-    // 避免每次按键附带一串 keyup 触发的重复 SetText 与候选窗 show/hide 抖动。
-    const bool isKeyUp = (KeyInfo(lParam).isKeyUp != 0);
-    if (sentKey && (!isKeyUp || *pfEaten || IsModifierKey(wParam))) {
-      if (_CaptureResponse(pContext))
-        _UpdateComposition(pContext);
-    }
+    if (sentKey && _CaptureResponse(pContext))
+      _UpdateComposition(pContext);
 
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
-    TSFLog("key res vk=0x%x eaten=%d comp=%d tid=%lu", (unsigned)wParam,
-           *pfEaten ? 1 : 0, _status.composing ? 1 : 0,
-           (unsigned long)GetCurrentThreadId());
+    LogKeyEvent(wParam, *pfEaten ? 2 : 3);
   }
 }
 
@@ -105,29 +99,23 @@ STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
   return S_OK;
 }
 
-// 宿主回调去重（上游 _fTestKeyDownPending 的防卡死改进版）：
-// - OnTestKeyDown 处理一次后标记已处理（无论 eaten 真假），紧随的 OnKeyDown 直接复用结果，
-//   绝不把同一个字母再发给 Rime 一次；
-// - 重复 OnTestKeyDown（非自动重复）在 250ms 内复用结果；
-// - OnTestKeyUp/OnKeyUp 到来立即清除标记，并设 500ms 兜底超时，永不卡死。
+// 部分程序只发 OnKeyDown 或对同一按键发多次 OnTestKeyDown：
+// 用 _fTestKeyDownPending 去重，保证同一按键只发给服务端一次。
 
 STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
                                      WPARAM wParam,
                                      LPARAM lParam,
                                      BOOL* pfEaten) {
-  const bool prevDown = (lParam & 0x40000000) != 0;  // bit30=1 为长按自动重复
-  LogCallback("td", wParam, lParam, pContext, 0);
-  if (!prevDown && _testDownValid && _testDownVk == wParam &&
-      GetTickCount() - _testDownTick < 250) {
-    *pfEaten = _testDownEaten;
-    LogCallback("td-dup", wParam, lParam, pContext, *pfEaten);
+  _fTestKeyUpPending = FALSE;
+  if (_fTestKeyDownPending) {
+    *pfEaten = TRUE;
     return S_OK;
   }
   _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  _testDownValid = true;
-  _testDownVk = wParam;
-  _testDownEaten = *pfEaten;
-  _testDownTick = GetTickCount();
+  s_lastTestDownVk = wParam;
+  s_lastTestDownTick = GetTickCount();
+  if (*pfEaten)
+    _fTestKeyDownPending = TRUE;
   return S_OK;
 }
 
@@ -135,16 +123,17 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
                                  WPARAM wParam,
                                  LPARAM lParam,
                                  BOOL* pfEaten) {
-  LogCallback("kd", wParam, lParam, pContext, 0);
-  if (_testDownValid && _testDownVk == wParam &&
-      GetTickCount() - _testDownTick < 500) {
-    _testDownValid = false;
-    *pfEaten = _testDownEaten;
-    LogCallback("kd-pair", wParam, lParam, pContext, *pfEaten);
-    return S_OK;
+  _fTestKeyUpPending = FALSE;
+  if (_fTestKeyDownPending) {
+    _fTestKeyDownPending = FALSE;
+    *pfEaten = TRUE;
+  } else if (s_lastTestDownVk == wParam &&
+             GetTickCount() - s_lastTestDownTick < 500) {
+    // 同一按键刚在 OnTestKeyDown 处理过且未被吞，不再二次发给服务端。
+    *pfEaten = FALSE;
+  } else {
+    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
-  _testDownValid = false;
-  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   return S_OK;
 }
 
@@ -152,17 +141,16 @@ STDMETHODIMP HRimeTSF::OnTestKeyUp(ITfContext* pContext,
                                    WPARAM wParam,
                                    LPARAM lParam,
                                    BOOL* pfEaten) {
-  _testDownValid = false;
-  LogCallback("tu", wParam, lParam, pContext, 0);
-  if (_lastUpValid && _lastUpVk == wParam &&
-      GetTickCount() - _lastUpTick < 20) {
-    *pfEaten = FALSE;
+  _fTestKeyDownPending = FALSE;
+  if (_fTestKeyUpPending) {
+    *pfEaten = TRUE;
     return S_OK;
   }
   _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  _lastUpValid = true;
-  _lastUpVk = wParam;
-  _lastUpTick = GetTickCount();
+  s_lastTestUpVk = wParam;
+  s_lastTestUpTick = GetTickCount();
+  if (*pfEaten)
+    _fTestKeyUpPending = TRUE;
   return S_OK;
 }
 
@@ -170,17 +158,16 @@ STDMETHODIMP HRimeTSF::OnKeyUp(ITfContext* pContext,
                                WPARAM wParam,
                                LPARAM lParam,
                                BOOL* pfEaten) {
-  _testDownValid = false;
-  LogCallback("ku", wParam, lParam, pContext, 0);
-  if (_lastUpValid && _lastUpVk == wParam &&
-      GetTickCount() - _lastUpTick < 20) {
+  _fTestKeyDownPending = FALSE;
+  if (_fTestKeyUpPending) {
+    _fTestKeyUpPending = FALSE;
+    *pfEaten = TRUE;
+  } else if (s_lastTestUpVk == wParam &&
+             GetTickCount() - s_lastTestUpTick < 500) {
     *pfEaten = FALSE;
-    return S_OK;
+  } else {
+    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
-  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  _lastUpValid = true;
-  _lastUpVk = wParam;
-  _lastUpTick = GetTickCount();
   return S_OK;
 }
 
@@ -200,8 +187,7 @@ BOOL HRimeTSF::_InitKeyEventSink() {
 
   hr = pKeystrokeMgr->AdviseKeyEventSink(_tfClientId, (ITfKeyEventSink*)this,
                                          TRUE);
-  TSFLog("AdviseKeyEventSink hr=0x%08lx tid=%lu", (unsigned long)hr,
-         (unsigned long)GetCurrentThreadId());
+
   return (hr == S_OK);
 }
 

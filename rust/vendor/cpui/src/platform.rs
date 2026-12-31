@@ -530,7 +530,14 @@ pub(crate) fn show_window(window: &Window, focused: bool, parent: Option<&Window
         }
     }
     #[cfg(not(target_os = "macos"))]
-    window.set_visible(true);
+    {
+        window.set_visible(true);
+        // winit 在 set_visible 里会按内部 WindowFlags 重写 GWL_EXSTYLE，把
+        // TOOLWINDOW / NOACTIVATE 清掉，这里在每次显示后原样补回（只加位不减位，
+        // 不动 Layered 的 WS_EX_LAYERED）。
+        #[cfg(windows)]
+        windows::ensure_overlay_exstyle(window);
+    }
 }
 
 /// Moves `window` to `position`; one not yet shown shows there.

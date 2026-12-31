@@ -68,12 +68,6 @@ foreach ($name in $schemas) {
     # 五笔混输：原先的 reverse_lookup_translator@rime_mint 只对单音节拼音有效，
     # 多音节长句会直接没有候选（候选窗在 inline_preedit 下随之消失）。改用
     # script_translator@rime_mint，直接复用白霜拼音的整句切词引擎。
-    # 注意：上游 rime_mint 块是给「Up+拼音」反查用的（tag: rime_mint、prefix: Up、
-    # recognizer ^Up[a-z]*$），普通字母段只有 abc 标签。只换 script_translator
-    # 不改 tags / extra_tags，会导致直接打拼音永远查不到拼音词典，只能敲 Up 反查！
-    # 这里 tags 同时收 abc 和 rime_mint，并给 abc_segmentor 补 extra_tags: [rime_mint]，
-    # 让普通字母同时进五笔 table_translator 与拼音 script_translator。
-    # prefix: Up 保留给 affix_segmentor 切分 Up 反查段（script_translator 不读 prefix）。
     $text = $text.Replace('- reverse_lookup_translator@rime_mint', '- script_translator@rime_mint')
     $block = [regex]::Match($text, '(?ms)^rime_mint:\r?\n(?:[ \t]+[^\r\n]*\r?\n)*')
     if (-not $block.Success) {
@@ -81,7 +75,7 @@ foreach ($name in $schemas) {
       exit 1
     }
     $replacement = "rime_mint:`r`n" +
-      "  tags: [abc, rime_mint]`r`n" +
+      "  tag: rime_mint`r`n" +
       "  dictionary: rime_mint`r`n" +
       "  prism: rime_mint`r`n" +
       "  enable_user_dict: false`r`n" +
@@ -93,11 +87,6 @@ foreach ($name in $schemas) {
       "  prefix: `"Up`"`r`n" +
       "  tips: 〔拼音〕`r`n"
     $text = $text.Remove($block.Index, $block.Length).Insert($block.Index, $replacement)
-
-    # 顶层 abc_segmentor 配置块（上游只有注释掉的同名块，正则只匹配非注释顶格行）。
-    $text = [regex]::Replace($text, '(?m)^abc_segmentor:\r?\n(?:[ \t]+[^\r\n]*\r?\n|\r?\n)*', '')
-    if (-not $text.EndsWith("`n")) { $text += "`r`n" }
-    $text += "abc_segmentor:`r`n  extra_tags:`r`n    - rime_mint`r`n"
   }
 
   Write-Text $schemaPath $text

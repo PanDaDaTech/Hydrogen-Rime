@@ -195,7 +195,6 @@ if %build_hrime% == 1 (
 )
 if %build_data% == 1 call :build_data
 if %build_opencc% == 1 call :build_opencc_data
-if errorlevel 1 goto error
 
 if %build_hrime% == 0 goto end
 
@@ -253,7 +252,10 @@ if %build_arm64% == 1 (
 )
 
 if %build_installer% == 1 (
-  call :prebuilt_deploy
+  rem 预编译 build 缓存与 data/cn_dicts 源词库重复，单占安装包约 7.5MB（近一半）。
+  rem 默认不预编译/不打包，装后首次部署由服务端自动编一次码表；需要预编译缓存时
+  rem 可显式设 HRIME_PREBUILT=1 恢复旧行为。
+  if /i "%HRIME_PREBUILT%"=="1" call :prebuilt_deploy
   call :make_installer x64
   if errorlevel 1 goto error
   if not defined HRIME_X64_ONLY (
@@ -306,6 +308,8 @@ rem 失败不影响出包（拿不到缓存就是回到老样子）。
 rem -------------------------------------------------------------------------
 rem 按架构出安装包：install.nsi 用 HRIME_ARCH 决定打包哪套组件
 :make_installer
+  call :ensure_emoji_opencc
+  if errorlevel 1 exit /b 1
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DHRIME_VERSION=%HRIME_VERSION% ^
   /DHRIME_BUILD=%HRIME_BUILD% ^
@@ -380,10 +384,10 @@ rem ---------------------------------------------------------------------------
   set oh_my_rime=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime
   if exist "%oh_my_rime%\dicts" xcopy /e /i /y /q "%oh_my_rime%\dicts" "output\data\dicts" >nul
   if exist "%oh_my_rime%\lua" xcopy /e /i /y /q "%oh_my_rime%\lua" "output\data\lua" >nul
-  rem opencc 里的 emoji.json / emoji.txt 等是 oh-my-rime 自带的，librime 预编译包
-  rem 里没有；plum full 配方不一定带上 opencc 目录，这里从克隆目录补齐，
-  rem 后面 trim_data.ps1 会把 opencc 精简到方案实际引用的几张表。
-  if exist "%oh_my_rime%\opencc" xcopy /e /i /y /q "%oh_my_rime%\opencc" "output\data\opencc" >nul
+  rem emoji.json 等四件套只在上游 opencc/ 目录里（不在 librime 预编译 opencc 里），
+  rem trim_data.ps1 白名单已保留它们，这里直接拷进 output\data\opencc。
+  call :ensure_emoji_opencc
+  if errorlevel 1 goto error
   rem 仅打包薄荷拼音与五笔86，其余方案全部移除
   del /q output\data\double_pinyin.schema.yaml output\data\double_pinyin_abc.schema.yaml output\data\double_pinyin_flypy.schema.yaml output\data\double_pinyin_mspy.schema.yaml output\data\double_pinyin_sogou.schema.yaml output\data\double_pinyin_ziguang.schema.yaml 2>nul
   del /q output\data\t9.schema.yaml 2>nul
@@ -410,8 +414,15 @@ rem ---------------------------------------------------------------------------
   del /q output\data\dicts\rime_mint.chars.dict.yaml output\data\dicts\rime_mint.base.dict.yaml output\data\dicts\rime_mint.correlation.dict.yaml output\data\dicts\rime_mint.compatible.dict.yaml output\data\dicts\rime_mint.places.dict.yaml output\data\dicts\rime_mint.ext.dict.yaml 2>nul
   del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt output\data\dicts\rime_ice.others.dict.yaml 2>nul
   del /q output\data\dicts\wubi98_base.dict.yaml 2>nul
-  rem wubi <-> pinyin mixed input 的 abc_segmentor.extra_tags 与 rime_mint
-  rem 翻译器 tags 统一由 resource/trim_data.ps1 写入，避免两处各写一份。
+  rem enable wubi <-> pinyin mixed input: let abc_segmentor also tag rime_mint
+  if exist output\data\wubi86_jidian.schema.yaml (
+    >> output\data\wubi86_jidian.schema.yaml (
+      echo.
+      echo abc_segmentor:
+      echo   extra_tags:
+      echo     - rime_mint
+    )
+  )
   rem 上游 oh-my-rime 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
   rem 只读 hrime.yaml，那份留着没人读、还容易被当成有效配置去改，直接删掉。
   if exist output\data\weasel.yaml del /q output\data\weasel.yaml
@@ -431,19 +442,29 @@ rem ---------------------------------------------------------------------------
     if errorlevel 1 goto error
   )
   cd %HRIME_ROOT%
-  rem 不能清空 output\data\opencc：emoji.json / emoji.txt / spoken.txt / others.txt 来自
-  rem oh-my-rime 的 opencc 目录，librime\share\opencc 里只有简繁表、没有 emoji.json。
-  rem 之前这里先 rd /s /q 再从 librime 拷 emoji.json，拷不到又被 for 循环最后一项成功
-  rem 掩盖了 errorlevel，导致安装包里有 s2t.json 却没有 emoji.json。
-  set oh_my_rime=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime
   if not exist output\data\opencc mkdir output\data\opencc
-  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" "output\data\opencc\%%f" >nul
-  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do copy /y "%oh_my_rime%\opencc\%%f" "output\data\opencc\%%f" >nul
-  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2 emoji.json emoji.txt spoken.txt others.txt) do if not exist "output\data\opencc\%%f" (
-    echo missing opencc file: output\data\opencc\%%f
-    goto error
-  )
+  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" output\data\opencc\ >nul
+  call :ensure_emoji_opencc
+  if errorlevel 1 exit /b 1
   exit /b
+
+rem 从 oh-my-rime 克隆目录补齐 emoji.json 转换链所需的 4 个文件，逐个校验存在。
+:ensure_emoji_opencc
+  if not exist output\data\opencc mkdir output\data\opencc
+  set "EMOJI_OC_SRC=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime\opencc"
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do (
+    if exist "%EMOJI_OC_SRC%\%%f" (
+      copy /y "%EMOJI_OC_SRC%\%%f" "output\data\opencc\%%f" >nul
+    ) else if not exist "output\data\opencc\%%f" (
+      echo missing emoji opencc source: %EMOJI_OC_SRC%\%%f
+      exit /b 1
+    )
+  )
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do if not exist "output\data\opencc\%%f" (
+    echo missing emoji opencc target: output\data\opencc\%%f
+    exit /b 1
+  )
+  exit /b 0
 
 rem ---------------------------------------------------------------------------
 rem %1 : ARCH

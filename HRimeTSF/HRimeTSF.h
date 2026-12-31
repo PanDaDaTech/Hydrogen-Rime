@@ -177,16 +177,10 @@ class HRimeTSF : public ITfTextInputProcessorEx,
     bool inline_preedit = false;
     std::wstring commit;
     com_ptr<ITfContext> tsf_context;
-    // Explorer 搜索框专用：拼音只画在候选窗顶部，不在宿主文本存储里建组合写拼音。
-    bool non_inline_ui_preedit = false;
     bool force_end = false;
     bool clear_text = true;
   };
 
-  bool _IsExplorerSearchContext(ITfContext* pContext);
-  BOOL _InsertCommittedText(TfEditCookie ec,
-                            ITfContext* pContext,
-                            const std::wstring& text);
   bool _CaptureResponse(com_ptr<ITfContext> pContext);
   void _EnqueueForceEnd(com_ptr<ITfContext> pContext, bool clearText);
   void _ClearPendingResponses();
@@ -263,19 +257,7 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfContext> _pTextEditSinkContext;
   DWORD _dwTextEditSinkCookie, _dwTextLayoutSinkCookie;
   BYTE _lpbKeyState[256];
-  // 实例内物理按键配对去重：OnTestKeyDown 处理后记下 (vk, 结果)，随后的 OnKeyDown
-  // 只复用结果而不再重发给 Rime（即使未吞键也不重发）；keyUp 到来或超时自动清除标记，
-  // 宿主只发 OnTestKeyDown 也绝不会卡死吞后续键。
-  WPARAM _testDownVk = 0;
-  BOOL _testDownEaten = FALSE;
-  DWORD _testDownTick = 0;
-  bool _testDownValid = false;
-  // keyup 重复回调去重（20ms 内同 vk 的重复抬起回调只送一次给 Rime）。
-  WPARAM _lastUpVk = 0;
-  DWORD _lastUpTick = 0;
-  bool _lastUpValid = false;
-  // 最近一次 DoEditSession 写完组合/光标的时间戳：豁免紧随其后的宿主 OnEndEdit 自触发中止。
-  DWORD _lastInternalEditTick = 0;
+  BOOL _fTestKeyDownPending, _fTestKeyUpPending;
 
   com_ptr<ITfContext> _pEditSessionContext;
 
@@ -283,8 +265,6 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
 
   com_ptr<ITfComposition> _pComposition;
-  // 记录当前 TSF 组合所属的 ITfContext，避免跨输入框（地址栏/搜索栏）复用组合 range。
-  com_ptr<ITfContext> _pCompositionContext;
 
   com_ptr<CLangBarItemButton> _pLangBarButton;
 

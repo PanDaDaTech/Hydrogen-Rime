@@ -2,53 +2,8 @@
 #include "HRimeTSF.h"
 #include "CandidateList.h"
 #include "ResponseParser.h"
-#include <HRimeUtility.h>
 
-#include <cwchar>
-#include <cwctype>
-#include <string>
 #include <vector>
-
-namespace {
-
-bool IsExplorerProcess() {
-  static int cached = -1;
-  if (cached >= 0)
-    return cached != 0;
-  wchar_t exe[MAX_PATH] = {0};
-  ::GetModuleFileNameW(NULL, exe, MAX_PATH);
-  for (wchar_t* p = exe; *p; ++p)
-    *p = static_cast<wchar_t>(towlower(*p));
-  cached = wcsstr(exe, L"explorer.exe") != nullptr ? 1 : 0;
-  return cached != 0;
-}
-
-// 沿窗口父链拼类名并查找带 search 的容器：Explorer 搜索框容器类名含 Search，
-// 而地址栏位于 ToolbarWindow32 / ComboBoxEx32 下，父链不含 Search。
-bool MatchWindowChain(HWND hwnd, std::wstring& chain, std::wstring& searchCls) {
-  if (!hwnd)
-    return false;
-  bool found = false;
-  for (int depth = 0; hwnd && depth < 10; ++depth) {
-    wchar_t cls[64] = {0};
-    if (::GetClassNameW(hwnd, cls, 64) == 0)
-      break;
-    std::wstring lower(cls);
-    for (auto& ch : lower)
-      ch = static_cast<wchar_t>(towlower(ch));
-    if (lower.find(L"search") != std::wstring::npos && !found) {
-      found = true;
-      searchCls = cls;
-    }
-    if (!chain.empty())
-      chain += L'>';
-    chain += cls;
-    hwnd = ::GetParent(hwnd);
-  }
-  return found;
-}
-
-}  // namespace
 
 com_ptr<ITfContext> HRimeTSF::_GetFocusContext() {
   com_ptr<ITfDocumentMgr> doc;
@@ -59,55 +14,6 @@ com_ptr<ITfContext> HRimeTSF::_GetFocusContext() {
       return ctx;
   }
   return _pEditSessionContext;
-}
-
-bool HRimeTSF::_IsExplorerSearchContext(ITfContext* pContext) {
-  if (!IsExplorerProcess() || pContext == nullptr)
-    return false;
-
-  HWND wnds[3] = {NULL, NULL, NULL};
-  com_ptr<ITfContextView> view;
-  if (SUCCEEDED(pContext->GetActiveView(&view)) && view != nullptr)
-    view->GetWnd(&wnds[0]);
-  wnds[1] = ::GetFocus();
-  GUITHREADINFO gti = {};
-  gti.cbSize = sizeof(gti);
-  if (::GetGUIThreadInfo(::GetCurrentThreadId(), &gti) != FALSE)
-    wnds[2] = gti.hwndFocus;
-
-  bool isSearch = false;
-  std::wstring chain;
-  std::wstring searchCls;
-  for (int i = 0; i < 3; ++i) {
-    std::wstring curChain;
-    std::wstring curSearchCls;
-    const bool hit = MatchWindowChain(wnds[i], curChain, curSearchCls);
-    if (i == 0 || curChain.size() > chain.size())
-      chain = curChain;
-    if (hit && !isSearch) {
-      isSearch = true;
-      searchCls = curSearchCls;
-      if (!curChain.empty())
-        chain = curChain;
-    }
-  }
-
-  static ITfContext* seen[16] = {};
-  static size_t seenIndex = 0;
-  bool logged = false;
-  for (auto item : seen) {
-    if (item == pContext) {
-      logged = true;
-      break;
-    }
-  }
-  if (!logged) {
-    seen[seenIndex] = pContext;
-    seenIndex = (seenIndex + 1) % 16;
-    TSFLog("explorer ctx=%p search=%d cls=%ls chain=%ls", (void*)pContext,
-           isSearch ? 1 : 0, searchCls.c_str(), chain.c_str());
-  }
-  return isSearch;
 }
 
 bool HRimeTSF::_CaptureResponse(com_ptr<ITfContext> pContext) {
@@ -130,25 +36,17 @@ bool HRimeTSF::_CaptureResponse(com_ptr<ITfContext> pContext) {
     static DWORD s_firstSnap = 0;
     static DWORD s_lastSnapLog = 0;
     const DWORD now = GetTickCount();
-    // 上屏或组合开始时必记一笔（带方案 id、ascii 开关、首个候选与上屏词），
-    // 平时 500ms 节流，避免排查“混输为什么上屏这个词”时日志被节流吞掉。
-    if (s_firstSnap == 0 || !item.commit.empty() ||
-        (item.status.composing && now - s_lastSnapLog >= 500)) {
+    if (s_firstSnap == 0 || now - s_lastSnapLog >= 3000) {
       s_firstSnap = 1;
       s_lastSnapLog = now;
-      // 转 UTF-8 用 %s 输出：MSVC 默认 C locale 下 %ls 遇到中文会转换失败。
-      const std::string sSchema = wtou8(item.status.schema_id.substr(0, 32));
-      const std::string sPre = wtou8(item.context->preedit.str.substr(0, 24));
-      const std::string sCommit = wtou8(item.commit.substr(0, 16));
-      const std::string sC0 =
-          item.context->cinfo.candies.empty()
-              ? std::string()
-              : wtou8(item.context->cinfo.candies[0].str.substr(0, 8));
       TSFLog(
-          "snap schema=%s ascii=%d comp=%d pre=%s commit=%s cands=%u c0=%s",
-          sSchema.c_str(), item.status.ascii_mode ? 1 : 0,
-          item.status.composing ? 1 : 0, sPre.c_str(), sCommit.c_str(),
-          (unsigned)item.context->cinfo.candies.size(), sC0.c_str());
+          "snap composing=%d preedit_chars=%u cands=%u style_inline=%d pt=%d "
+          "cfg_inline=%d",
+          item.status.composing ? 1 : 0,
+          (unsigned)item.context->preedit.str.length(),
+          (unsigned)item.context->cinfo.candies.size(),
+          item.style.inline_preedit ? 1 : 0, item.style.font_point,
+          config.inline_preedit ? 1 : 0);
     }
   }
 
@@ -156,7 +54,6 @@ bool HRimeTSF::_CaptureResponse(com_ptr<ITfContext> pContext) {
   if (!pContext)
     pContext = _pEditSessionContext ? _pEditSessionContext : _GetFocusContext();
   item.tsf_context = pContext;
-  item.non_inline_ui_preedit = _IsExplorerSearchContext(item.tsf_context.p);
 
   {
     std::lock_guard<std::mutex> lock(_pendingMutex);
@@ -257,35 +154,7 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
     }
   }
 
-  // 相邻「非上屏、非强制结束、同内联模式」的拼音快照只落最后一条：
-  // 避免在一把写锁内把一串过期拼音状态逐个 SetText 到宿主文本框（搜索建议/撤销栈
-  // 会因此打乱组合范围，留下漏字或空格分隔的裸字母）。
-  {
-    std::vector<PendingResponse> coalesced;
-    coalesced.reserve(batch.size());
-    for (size_t i = 0; i < batch.size(); ++i) {
-      const auto& cur = batch[i];
-      if (!cur.force_end && cur.commit.empty() && i + 1 < batch.size()) {
-        const auto& nxt = batch[i + 1];
-        if (!nxt.force_end && nxt.commit.empty() &&
-            nxt.non_inline_ui_preedit == cur.non_inline_ui_preedit) {
-          continue;
-        }
-      }
-      coalesced.push_back(std::move(batch[i]));
-    }
-    batch.swap(coalesced);
-  }
-
-  // 跨输入框（如地址栏 -> 搜索栏）残留的 TSF 组合不可直接复用，先丢弃本地引用，
-  // 避免拿旧 context 的 range 到新 context 里 SetText / GetTextExt。
-  if (ctx && _IsComposing() && _pCompositionContext != nullptr &&
-      _pCompositionContext.p != ctx.p) {
-    _FinalizeComposition();
-  }
-
   std::shared_ptr<hrime::Context> uiContext;
-  bool nonInlineActive = false;
   if (ctx) {
     for (const auto& item : batch) {
       ITfContext* pContext = ctx;
@@ -294,53 +163,11 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
         _EndCompositionInline(ec, pContext, item.clear_text, TRUE);
         _status.composing = false;
         _committed = TRUE;
-        nonInlineActive = false;
         uiContext = item.context;
         continue;
       }
 
       _status = item.status;
-
-      if (item.non_inline_ui_preedit) {
-        // Explorer 搜索框：不建 TSF 组合、不往宿主文本存储写拼音，避免搜索框文本模型
-        // 与 TSF 内联组合冲突导致漏英文或清掉组合；拼音画在候选窗顶部，选词直接上屏中文。
-        if (_IsComposing())
-          _EndCompositionInline(ec, pContext, FALSE, FALSE);
-        hrime::UIStyle uiStyle = item.style;
-        uiStyle.inline_preedit = false;
-        if (_cand)
-          _cand->UpdateStyle(uiStyle);
-
-        if (!item.commit.empty()) {
-          if (!_InsertCommittedText(ec, pContext, item.commit)) {
-            if (!_IsComposing())
-              _StartCompositionInline(ec, pContext);
-            _InsertTextInline(ec, pContext, item.commit);
-            _EndCompositionInline(ec, pContext, FALSE, !_status.composing);
-          }
-          _committed = TRUE;
-        } else {
-          _committed = FALSE;
-        }
-
-        if (_status.composing && _cand)
-          _cand->StartUI();
-
-        static int s_nonInlineLogCount = 0;
-        if (s_nonInlineLogCount < 12) {
-          ++s_nonInlineLogCount;
-          TSFLog("search non-inline apply composing=%d cands=%u preedit=%u commit=%u",
-                 _status.composing ? 1 : 0,
-                 (unsigned)item.context->cinfo.candies.size(),
-                 (unsigned)item.context->preedit.str.length(),
-                 (unsigned)item.commit.length());
-        }
-
-        nonInlineActive = true;
-        uiContext = item.context;
-        continue;
-      }
-      nonInlineActive = false;
       if (_cand)
         _cand->UpdateStyle(item.style);
 
@@ -372,8 +199,9 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
       uiContext = item.context;
     }
 
-    // 组合（或候选窗内联预编辑）仍在时，直接在当前写锁内取一次光标矩形刷新候选窗位置。
-    if (_status.composing && (_IsComposing() || nonInlineActive)) {
+    // 组合仍在时直接在当前写锁内取一次光标矩形并立即刷新候选窗，
+    // 不再依赖外部 CGetTextExtent 会话决定是否发布 UI。
+    if (_status.composing && _IsComposing()) {
       RECT rc = {0, 0, 0, 0};
       if (_QueryTextExtent(ec, ctx, rc))
         _SetCompositionPosition(rc);
@@ -382,7 +210,6 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
       _UpdateUI(*uiContext, _status);
   }
 
-  _lastInternalEditTick = GetTickCount();
   _UpdateLanguageBar(_status);
 
   if (leftoverCtx)

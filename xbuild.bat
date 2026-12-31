@@ -225,6 +225,8 @@ if %build_installer% == 1 (
 goto end
 
 :make_installer
+  call :ensure_emoji_opencc
+  if errorlevel 1 exit /b 1
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DHRIME_VERSION=%HRIME_VERSION% ^
   /DHRIME_BUILD=%HRIME_BUILD% ^
@@ -232,6 +234,20 @@ goto end
   /DHRIME_ARCH=%1 ^
   output\install.nsi
   exit /b %errorlevel%
+
+rem 补齐 oh-my-rime emoji 转换表，避免 emoji.json not found。
+:ensure_emoji_opencc
+  if not exist output\data\opencc mkdir output\data\opencc
+  set "EMOJI_OC_SRC=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime\opencc"
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do (
+    if exist "%EMOJI_OC_SRC%\%%f" (
+      copy /y "%EMOJI_OC_SRC%\%%f" "output\data\opencc\%%f" >nul
+    ) else if not exist "output\data\opencc\%%f" (
+      echo missing emoji opencc source: %EMOJI_OC_SRC%\%%f
+      exit /b 1
+    )
+  )
+  exit /b 0
 
 :clean
   if exist build (

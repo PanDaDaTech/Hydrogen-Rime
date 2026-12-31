@@ -213,13 +213,9 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
   _ui->Update(ctx, status);
 
-  // 非内联预编辑只有在组合中且确有拼音时才允许无候选先弹窗，避免弹出
-  // cands=0 preedit=0 的空白小框。
-  const bool hasNonInlinePreedit =
-      status.composing && !ctx.preedit.str.empty() &&
+  const bool hasContent =
+      !ctx.cinfo.candies.empty() || !ctx.aux.str.empty() ||
       !_ui->style().inline_preedit;
-  const bool hasContent = !ctx.cinfo.candies.empty() ||
-                          !ctx.aux.str.empty() || hasNonInlinePreedit;
   Show(status.composing && _pbShow && hasContent ? TRUE : FALSE);
 }
 

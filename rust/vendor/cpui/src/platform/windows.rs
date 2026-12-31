@@ -58,6 +58,24 @@ fn hwnd(window: &winit::window::Window) -> Option<HWND> {
     }
 }
 
+/// 给无边框弹出窗补回 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE（防止出现在任务栏、
+/// 防止抢输入焦点）。只往 GWL_EXSTYLE 叠加位，绝不清除 WS_EX_LAYERED 等其它位，
+/// 因此不会触发普通窗口重绘黑底。
+pub(crate) fn ensure_overlay_exstyle(window: &winit::window::Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongW, SetWindowLongW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+    let Some(h) = hwnd(window) else { return };
+    // SAFETY: `h` 是本窗口线程拥有的存活窗口句柄。
+    unsafe {
+        let cur = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let want = cur | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if want != cur {
+            SetWindowLongW(h, GWL_EXSTYLE, want as i32);
+        }
+    }
+}
+
 /// Sets the process's `AppUserModelID`, by which the taskbar groups its windows.
 pub(crate) fn set_app_id(id: &str) {
     let id: Vec<u16> = id.encode_utf16().chain([0]).collect();

@@ -30,7 +30,9 @@ STDMETHODIMP HRimeTSF::OnEndEdit(ITfContext* pContext,
   /* did the selection change? */
   if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
       fSelectionChanged) {
-    if (_IsComposing()) {
+    if (_IsComposing() &&
+        (_pCompositionContext == nullptr ||
+         _pCompositionContext.p == pContext)) {
       /* if the caret moves out of composition range, stop the composition */
       TF_SELECTION tfSelection = {};
       ULONG cFetched = 0;
@@ -44,10 +46,8 @@ STDMETHODIMP HRimeTSF::OnEndEdit(ITfContext* pContext,
         com_ptr<ITfRange> pRangeComposition;
         if (_pComposition->GetRange(&pRangeComposition) == S_OK &&
             pRangeComposition != nullptr && selectionRange != nullptr) {
-          if (!IsRangeCovered(ecReadOnly, selectionRange, pRangeComposition)) {
-            TSFLog("abort on caret move out of composition");
+          if (!IsRangeCovered(ecReadOnly, selectionRange, pRangeComposition))
             _AbortComposition(true);
-          }
         }
       }
     }

@@ -177,10 +177,16 @@ class HRimeTSF : public ITfTextInputProcessorEx,
     bool inline_preedit = false;
     std::wstring commit;
     com_ptr<ITfContext> tsf_context;
+    // Explorer 搜索框专用：拼音只画在候选窗顶部，不在宿主文本存储里建组合写拼音。
+    bool non_inline_ui_preedit = false;
     bool force_end = false;
     bool clear_text = true;
   };
 
+  bool _IsExplorerSearchContext(ITfContext* pContext);
+  BOOL _InsertCommittedText(TfEditCookie ec,
+                            ITfContext* pContext,
+                            const std::wstring& text);
   bool _CaptureResponse(com_ptr<ITfContext> pContext);
   void _EnqueueForceEnd(com_ptr<ITfContext> pContext, bool clearText);
   void _ClearPendingResponses();
@@ -257,19 +263,7 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfContext> _pTextEditSinkContext;
   DWORD _dwTextEditSinkCookie, _dwTextLayoutSinkCookie;
   BYTE _lpbKeyState[256];
-  // 按键去重按实例与 (vk, lParam) 记录，不依赖“宿主一定会在 OnTestKeyDown 后调 OnKeyDown”
-  // 的假设（Explorer 搜索栏等宿主只调 OnTestKeyDown，直接依赖 _fTestKeyDownPending 会吞键）。
-  WPARAM _lastTestDownVk = 0;
-  LPARAM _lastTestDownLParam = 0;
-  DWORD _lastTestDownTick = 0;
-  BOOL _lastTestDownEaten = FALSE;
-  BOOL _lastTestDownValid = FALSE;
-
-  WPARAM _lastTestUpVk = 0;
-  LPARAM _lastTestUpLParam = 0;
-  DWORD _lastTestUpTick = 0;
-  BOOL _lastTestUpEaten = FALSE;
-  BOOL _lastTestUpValid = FALSE;
+  BOOL _fTestKeyDownPending, _fTestKeyUpPending;
 
   com_ptr<ITfContext> _pEditSessionContext;
 
@@ -277,6 +271,8 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
 
   com_ptr<ITfComposition> _pComposition;
+  // 记录当前 TSF 组合所属的 ITfContext，避免跨输入框（地址栏/搜索栏）复用组合 range。
+  com_ptr<ITfContext> _pCompositionContext;
 
   com_ptr<CLangBarItemButton> _pLangBarButton;
 
@@ -302,6 +298,5 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   std::mutex _pendingMutex;
   std::deque<PendingResponse> _pendingResponses;
   bool _editSessionQueued = false;
-  DWORD _editSessionQueuedTick = 0;
   com_ptr<ITfContext> _sessionContext;
 };

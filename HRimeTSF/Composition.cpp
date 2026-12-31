@@ -196,7 +196,7 @@ BOOL HRimeTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
     return FALSE;
   HRESULT hr = E_FAIL;
   HRESULT req = pContext->RequestEditSession(
-      _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
+      _tfClientId, pEditSession, TF_ES_ASYNC | TF_ES_READ, &hr);
   return SUCCEEDED(req) && SUCCEEDED(hr);
 }
 
@@ -247,6 +247,7 @@ BOOL HRimeTSF::_StartCompositionInline(TfEditCookie ec, ITfContext* pContext) {
   }
 
   _SetComposition(pComposition);
+  _pCompositionContext = pContext;
   TF_SELECTION tfSelection = {};
   pRangeComposition->Collapse(ec, TF_ANCHOR_END);
   tfSelection.range = pRangeComposition;
@@ -390,6 +391,38 @@ BOOL HRimeTSF::_InsertTextInline(TfEditCookie ec,
   return TRUE;
 }
 
+BOOL HRimeTSF::_InsertCommittedText(TfEditCookie ec,
+                                    ITfContext* pContext,
+                                    const std::wstring& text) {
+  if (pContext == NULL || text.empty())
+    return FALSE;
+  com_ptr<ITfInsertAtSelection> pInsertAtSelection;
+  if (FAILED(pContext->QueryInterface(IID_ITfInsertAtSelection,
+                                      (LPVOID*)&pInsertAtSelection)) ||
+      pInsertAtSelection == nullptr) {
+    LogCompositionFailure("commit: ITfInsertAtSelection", E_NOINTERFACE);
+    return FALSE;
+  }
+  com_ptr<ITfRange> pRange;
+  // 直接按已提交文本插入（flags=0 非 QUERYONLY），不包一层 ITfComposition，
+  // 避免 Explorer 搜索框把空/临时组合当成异常编辑清掉。
+  HRESULT hr = pInsertAtSelection->InsertTextAtSelection(
+      ec, 0, text.c_str(), static_cast<LONG>(text.length()), &pRange);
+  if (FAILED(hr)) {
+    LogCompositionFailure("commit: InsertTextAtSelection", hr);
+    return FALSE;
+  }
+  if (pRange != nullptr) {
+    pRange->Collapse(ec, TF_ANCHOR_END);
+    TF_SELECTION tfSelection = {};
+    tfSelection.range = pRange;
+    tfSelection.style.ase = TF_AE_NONE;
+    tfSelection.style.fInterimChar = FALSE;
+    pContext->SetSelection(ec, 1, &tfSelection);
+  }
+  return TRUE;
+}
+
 bool HRimeTSF::_IsInlinePreeditActive(const hrime::UIStyle& style,
                                       bool config_inline_preedit) const {
   return config_inline_preedit && style.inline_preedit &&
@@ -400,6 +433,7 @@ bool HRimeTSF::_IsInlinePreeditActive(const hrime::UIStyle& style,
 
 void HRimeTSF::_FinalizeComposition() {
   _pComposition = nullptr;
+  _pCompositionContext = nullptr;
 }
 
 void HRimeTSF::_SetComposition(com_ptr<ITfComposition> pComposition) {

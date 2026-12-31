@@ -182,8 +182,7 @@ struct UiApp {
     hwnd_ready: bool,
     native_hwnd: isize,
     applied_owner: isize,
-    last_pos: Option<(f32, f32)>,
-    last_size: Option<(f32, f32)>,
+    last_placement: Option<[i32; 4]>,
     hover_local: Option<usize>,
     last_pointer: Option<(f32, f32)>,
     pressed_item: Option<usize>,
@@ -198,8 +197,7 @@ impl UiApp {
             hwnd_ready: false,
             native_hwnd: 0,
             applied_owner: 0,
-            last_pos: None,
-            last_size: None,
+            last_placement: None,
             hover_local: None,
             last_pointer: None,
             pressed_item: None,
@@ -210,11 +208,28 @@ impl UiApp {
 
 #[cfg(windows)]
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct WinRect {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: WinRect,
+    rc_work: WinRect,
+    dw_flags: u32,
 }
 
 #[cfg(windows)]
@@ -224,6 +239,8 @@ unsafe extern "system" {
     fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetAncestor(hwnd: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
     fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
+    fn MonitorFromPoint(point: WinPoint, flags: u32) -> *mut std::ffi::c_void;
+    fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut MonitorInfo) -> i32;
     fn SetWindowPos(
         hwnd: *mut std::ffi::c_void,
         insert_after: *mut std::ffi::c_void,
@@ -233,6 +250,12 @@ unsafe extern "system" {
         cy: i32,
         flags: u32,
     ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "shcore")]
+unsafe extern "system" {
+    fn GetScaleFactorForMonitor(monitor: *mut std::ffi::c_void, scale: *mut i32) -> i32;
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
@@ -348,14 +371,13 @@ fn root_of(_owner: isize) -> isize {
     0
 }
 
-/// 把候选窗重新顶到最上层（不激活、不改位置大小，仅强制显示）。
+/// 把候选窗顶到置顶组最前（不激活、不改大小位置、不强制显示隐藏窗口）。
 #[cfg(windows)]
 fn bring_to_top(hwnd: isize) {
     const HWND_TOPMOST: isize = -1;
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_SHOWWINDOW: u32 = 0x0040;
     if hwnd == 0 {
         return;
     }
@@ -367,8 +389,71 @@ fn bring_to_top(hwnd: isize) {
             0,
             0,
             0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// 用物理像素设置窗口位置与尺寸，绕开 CPUI 逻辑屏重排坐标换算（多显示器
+/// 不同缩放时 `physical / scale` 会被二次映射而偏位）。返回是否发生了变更。
+#[cfg(windows)]
+fn place_window_physical(hwnd: isize, x: i32, y: i32, w: i32, h: i32, last: &mut Option<[i32; 4]>) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let changed = last.map_or(true, |prev| prev != [x, y, w, h]);
+    if changed {
+        const HWND_TOPMOST: isize = -1;
+        const SWP_NOACTIVATE: u32 = 0x0010;
+        const SWP_NOSENDCHANGING: u32 = 0x0400;
+        unsafe {
+            SetWindowPos(
+                hwnd as *mut std::ffi::c_void,
+                HWND_TOPMOST as *mut std::ffi::c_void,
+                x,
+                y,
+                w.max(1),
+                h.max(1),
+                SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+            );
+        }
+        *last = Some([x, y, w, h]);
+    }
+    changed
+}
+
+#[cfg(not(windows))]
+fn place_window_physical(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32, _last: &mut Option<[i32; 4]>) -> bool {
+    false
+}
+
+/// 物理坐标点的显示器信息：工作区（物理像素）与缩放倍率。
+#[cfg(windows)]
+fn physical_monitor_at(x: i32, y: i32, fallback_scale: f32) -> Option<(WinRect, f32)> {
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    unsafe {
+        let mon = MonitorFromPoint(WinPoint { x, y }, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return None;
+        }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+            rc_work: WinRect { left: 0, top: 0, right: 0, bottom: 0 },
+            dw_flags: 0,
+        };
+        if GetMonitorInfoW(mon, &mut info) == 0 {
+            return None;
+        }
+        let mut scale_pct: i32 = 0;
+        let scale = if GetScaleFactorForMonitor(mon, &mut scale_pct) == 0 && scale_pct > 0 {
+            scale_pct as f32 / 100.0
+        } else if fallback_scale > 0.0 {
+            fallback_scale
+        } else {
+            1.0
+        };
+        Some((info.rc_work, scale))
     }
 }
 
@@ -433,6 +518,7 @@ impl App for UiApp {
             return;
         }
         if visible && !self.shown {
+            self.last_placement = None;
             app.show_window(Window::MAIN);
             self.shown = true;
         } else if !visible && self.shown {
@@ -489,27 +575,13 @@ impl App for UiApp {
         let plan_w = plan.window_w;
         let plan_h = plan.window_h;
 
-        // 逻辑屏幕坐标：CPUI 的窗口位置/尺寸以逻辑像素计，物理光标矩形除以缩放。
-        // 每帧按窗口所在显示器取缩放：首帧窗口还在屏幕外时可能拿到主屏的
-        // 缩放，挪到目标显示器后要跟着更新，否则高 DPI 屏上位置会偏。
-        let scale = ui
+        // 全程在物理屏幕像素下计算位置与尺寸；排版结果 plan_w/plan_h 是 96DPI
+        // 逻辑像素，乘目标显示器缩放得到物理像素。
+        let fallback_scale = ui
             .window_monitor()
             .map(|monitor| monitor.scale)
             .filter(|scale| *scale > 0.0)
             .unwrap_or(if scale_hint > 0.0 { scale_hint } else { 1.0 });
-        let logical_rect = |rect: [i32; 4]| -> (f32, f32, f32, f32) {
-            (
-                rect[0] as f32 / scale,
-                rect[1] as f32 / scale,
-                rect[2] as f32 / scale,
-                rect[3] as f32 / scale,
-            )
-        };
-
-        let mut reposition = false;
-        let (mut want_x, mut want_y) = self.last_pos.unwrap_or((-10000.0, -10000.0));
-        // 宿主没给光标矩形（剪贴板/Explorer 搜索框等 TSF 取不到 TextExt 的情况）
-        // 时贴着 owner 顶层窗口显示，绝不能把窗口留在屏幕外 (-10000,-10000)。
         let cursor_phys = input_phys.or_else(|| {
             if preview {
                 None
@@ -517,79 +589,72 @@ impl App for UiApp {
                 fallback_cursor(owner)
             }
         });
-        if preview {
-            if let Some(anchor) = anchor {
-                let (l, t, r, b) = logical_rect(anchor);
-                want_x = l + ((r - l) - plan_w) / 2.0;
-                want_y = t + ((b - t) - plan_h) / 2.0;
-            }
-        } else if let Some(cursor) = cursor_phys {
-            let (l, t, r, b) = logical_rect(cursor);
-            let _ = r;
-            want_x = l;
-            want_y = b;
-            let monitor = ui
-                .monitors()
-                .iter()
-                .find(|m| m.work_area.contains(l, t))
-                .copied()
-                .or_else(|| ui.window_monitor());
-            if let Some(monitor) = monitor {
-                let area = monitor.work_area;
-                let right = area.x + area.w - plan_w;
-                let bottom = area.y + area.h - plan_h;
-                if want_x > right {
-                    want_x = right;
-                }
-                if want_x < area.x {
-                    want_x = area.x;
-                }
-                if want_y > bottom {
-                    want_y = t - plan_h - 6.0;
-                    reposition = true;
-                }
-                if want_y < area.y {
-                    want_y = area.y;
+        let target_rect = if preview { anchor.or(cursor_phys) } else { cursor_phys };
+        let (want_x, want_y, phys_w, phys_h, reposition) = {
+            let probe = target_rect.map_or((0, 0), |r| ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2));
+            let (work, scale) = match physical_monitor_at(probe.0, probe.1, fallback_scale) {
+                Some((work, scale)) => (work, scale),
+                None => (
+                    WinRect { left: 0, top: 0, right: 1920, bottom: 1040 },
+                    fallback_scale.max(0.1),
+                ),
+            };
+            let pw = (plan_w * scale).round().max(1.0) as i32;
+            let ph = (plan_h * scale).round().max(1.0) as i32;
+            let mut wx = work.left;
+            let mut wy = work.top;
+            let mut flipped = false;
+            if let Some(rect) = target_rect {
+                let (l, t, r, b) = (rect[0], rect[1], rect[2], rect[3]);
+                if preview {
+                    wx = (l + r) / 2 - pw / 2;
+                    wy = (t + b) / 2 - ph / 2;
+                } else {
+                    wx = l;
+                    wy = b;
+                    if wy + ph > work.bottom {
+                        wy = t - ph;
+                        flipped = true;
+                    }
                 }
             }
-        }
-        if !preview && cursor_phys.is_none() {
-            // 既没有光标矩形也没有可用 owner（罕见宿主）时，至少落在主屏
-            // 工作区里，不能留在屏幕外 (-10000,-10000) 让人以为没显示。
-            if let Some(monitor) = ui.window_monitor() {
-                want_x = monitor.work_area.x + 120.0;
-                want_y = monitor.work_area.y + 120.0;
+            if wx + pw > work.right {
+                wx = work.right - pw;
             }
-        }
+            if wx < work.left {
+                wx = work.left;
+            }
+            if wy + ph > work.bottom {
+                wy = work.bottom - ph;
+            }
+            if wy < work.top {
+                wy = work.top;
+            }
+            (wx, wy, pw, ph, flipped)
+        };
+
         if !self.logged_show {
             self.logged_show = true;
             crate::log_ui(&format!(
-                "show owner=0x{:x} root=0x{:x} cursor_phys={:?} pos=({:.1},{:.1}) size=({:.1},{:.1}) scale={:.2}",
+                "show owner=0x{:x} root=0x{:x} cursor_phys={:?} pos=({},{}) size=({},{})",
                 owner as usize,
                 root_of(owner) as usize,
                 input_phys,
                 want_x,
                 want_y,
-                plan_w,
-                plan_h,
-                scale
+                phys_w,
+                phys_h
             ));
         }
-        if want_x != self.last_pos.map(|p| p.0).unwrap_or(f32::NAN)
-            || want_y != self.last_pos.map(|p| p.1).unwrap_or(f32::NAN)
-        {
-            ui.set_window_position(want_x, want_y);
-            self.last_pos = Some((want_x, want_y));
-        }
-        if (plan_w - self.last_size.map(|s| s.0).unwrap_or(-1.0)).abs() > 0.01
-            || (plan_h - self.last_size.map(|s| s.1).unwrap_or(-1.0)).abs() > 0.01
-        {
-            ui.set_window_size(plan_w, plan_h);
-            self.last_size = Some((plan_w, plan_h));
-        }
-        // 宿主（Explorer 搜索框的搜索建议弹层等）可能在我们之后弹出新的置顶
-        // 窗口；原 C++ 每次跟随光标都重新 SetWindowPos(HWND_TOPMOST)，这里同样
-        // 每帧都顶一次（不激活、不改位置和大小）。
+        let changed = place_window_physical(
+            self.native_hwnd,
+            want_x,
+            want_y,
+            phys_w,
+            phys_h,
+            &mut self.last_placement,
+        );
+        let _ = changed;
         if self.native_hwnd != 0 {
             #[cfg(windows)]
             bring_to_top(self.native_hwnd);
@@ -807,9 +872,10 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
     // 透明），避免输入初期闪出一个空白候选框。
     let context = &snapshot.context;
     let has_candidates = !plan.items.is_empty();
+    let inline_preedit = layout::is_inline_preedit(style);
     let context_empty = context.preedit.str_.is_empty() && context.aux.str_.is_empty() && !has_candidates;
-    let should_draw_background = (!context_empty && !style.inline_preedit)
-        || (style.inline_preedit && (has_candidates || !context.aux.str_.is_empty()));
+    let should_draw_background = (!context_empty && !inline_preedit)
+        || (inline_preedit && (has_candidates || !context.aux.str_.is_empty()));
     if !should_draw_background {
         return;
     }
@@ -982,27 +1048,36 @@ fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, h
     }
 
     if let Some(pages) = &plan.pages {
-        let prev_color = to_color(style.prevpage_color);
-        let next_color = to_color(style.nextpage_color);
-        let disabled_color = to_color(style.text_color);
-        if prev_color.a > 0.0 {
-            let color = if pages.show_prev { prev_color } else { disabled_color };
-            p.text(
-                Font::ui(plan.fonts.preedit.max(8.0)),
-                (pages.prev.x, pages.prev.y),
-                "<",
-                color,
-            );
-        }
-        if next_color.a > 0.0 {
-            let color = if pages.show_next { next_color } else { disabled_color };
-            p.text(
-                Font::ui(plan.fonts.preedit.max(8.0)),
-                (pages.next.x, pages.next.y),
-                ">",
-                color,
-            );
-        }
+        let prev_or_next_color_valid = |raw: i32| (raw as u32) >> 24 != 0;
+        let text_color = to_color(style.text_color);
+        let fallback_page_color = if prev_or_next_color_valid(style.prevpage_color) {
+            to_color(style.prevpage_color)
+        } else {
+            text_color
+        };
+        let next_page_color = if prev_or_next_color_valid(style.nextpage_color) {
+            to_color(style.nextpage_color)
+        } else {
+            text_color
+        };
+        let dim = |mut c: Color| {
+            c.a *= 0.4;
+            c
+        };
+        let prev_color = if pages.show_prev { fallback_page_color } else { dim(fallback_page_color) };
+        let next_color = if pages.show_next { next_page_color } else { dim(next_page_color) };
+        p.text(
+            Font::ui(plan.fonts.preedit.max(8.0)),
+            (pages.prev.x, pages.prev.y),
+            "<",
+            prev_color,
+        );
+        p.text(
+            Font::ui(plan.fonts.preedit.max(8.0)),
+            (pages.next.x, pages.next.y),
+            ">",
+            next_color,
+        );
     }
 }
 

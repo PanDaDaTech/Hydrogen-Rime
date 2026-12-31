@@ -1632,24 +1632,29 @@ fn show_help() {
     }
 }
 
-fn show_message(title: &str, text: &str) {
+/// 失败提示框提供「是」按钮直接打开日志目录（Fluxdown 风格）。
+fn show_error_with_logs(title: &str, text: &str) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            MB_ICONINFORMATION, MB_OK, MessageBoxW,
+            IDYES, MB_ICONERROR, MB_YESNO, MessageBoxW,
         };
         let wide = |value: &str| -> Vec<u16> {
             value.encode_utf16().chain(std::iter::once(0)).collect()
         };
-        let message = wide(text);
+        let body = format!("{text}\n\n是否打开日志目录查看详情？");
+        let message = wide(&body);
         let caption = wide(title);
-        unsafe {
+        let choice = unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),
                 message.as_ptr(),
                 caption.as_ptr(),
-                MB_ICONINFORMATION | MB_OK,
-            );
+                MB_ICONERROR | MB_YESNO,
+            )
+        };
+        if choice == IDYES {
+            system::explore_folder(&paths::log_dir());
         }
     }
     #[cfg(not(windows))]
@@ -1768,6 +1773,7 @@ fn main() -> Result<(), cpui::Error> {
                 }
                 Err(err) => {
                     crate::log_line!("deploy failed: {}", err);
+                    show_error_with_logs("HRime 重新部署", &format!("重新部署失败：{err}"));
                     1
                 }
             };
@@ -1784,7 +1790,7 @@ fn main() -> Result<(), cpui::Error> {
                 }
                 Err(err) => {
                     crate::log_line!("sync failed: {}", err);
-                    show_message("HRime 同步", &format!("同步失败：{err}"));
+                    show_error_with_logs("HRime 同步", &format!("同步失败：{err}"));
                 }
             }
             return Ok(());

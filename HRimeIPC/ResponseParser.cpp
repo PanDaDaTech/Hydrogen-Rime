@@ -19,20 +19,18 @@ ResponseParser::ResponseParser(std::wstring* commit,
 }
 
 bool ResponseParser::operator()(LPWSTR buffer, UINT length) {
-  wbufferstream bs(buffer, length);
+  if (!buffer || length == 0)
+    return false;
+  wbufferstream bs(buffer, static_cast<std::streamsize>(length));
   std::wstring line;
-  while (bs.good()) {
-    std::getline(bs, line);
-    if (!bs.good())
-      return false;
-
-    // file ends
+  while (std::getline(bs, line)) {
+    if (!line.empty() && line.back() == L'\r')
+      line.pop_back();
     if (line == L".")
-      break;
-
+      return true;
     Feed(line);
   }
-  return bs.good();
+  return false;
 }
 
 void ResponseParser::Feed(const std::wstring& line) {

@@ -158,6 +158,16 @@ STDMETHODIMP HRimeTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP HRimeTSF::Deactivate() {
+  _ClearPendingResponses();
+  {
+    std::lock_guard<std::mutex> lock(_pendingMutex);
+    _editSessionQueued = false;
+    _sessionContext = nullptr;
+  }
+  _pEditSessionContext = nullptr;
+  _status.composing = false;
+  _pComposition = nullptr;
+
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -171,7 +181,7 @@ STDMETHODIMP HRimeTSF::Deactivate() {
 
   _UninitCompartment();
 
-  _UninitThreadMgrEventSink();
+  _UninitThreadFocusSink();
 
   _pThreadMgr = NULL;
 
@@ -278,10 +288,13 @@ BOOL HRimeTSF::_InitThreadFocusSink() {
 }
 void HRimeTSF::_UninitThreadFocusSink() {
   com_ptr<ITfSource> pSource;
+  if (_pThreadMgr == nullptr || _dwThreadFocusSinkCookie == TF_INVALID_COOKIE)
+    return;
   if (FAILED(_pThreadMgr->QueryInterface(&pSource)))
     return;
   if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
     return;
+  _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
 }
 
 STDMETHODIMP HRimeTSF::OnActivated(REFCLSID clsid,
@@ -348,8 +361,8 @@ void HRimeTSF::_EnsureServerRunning() {
            servers);
     return;
   }
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"HRimeDeployerExclusiveMutex");
-  bool deployer_running = (GetLastError() == ERROR_ALREADY_EXISTS);
+  HANDLE hMutex = OpenMutexW(SYNCHRONIZE, FALSE, L"HRimeDeployerMutex");
+  bool deployer_running = (hMutex != NULL);
   if (hMutex)
     CloseHandle(hMutex);
   if (deployer_running) {

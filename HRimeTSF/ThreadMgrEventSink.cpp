@@ -52,7 +52,7 @@ BOOL HRimeTSF::_InitThreadMgrEventSink() {
 
 void HRimeTSF::_UninitThreadMgrEventSink() {
   ITfSource* pSource;
-  if (_dwThreadMgrEventSinkCookie == TF_INVALID_COOKIE)
+  if (_dwThreadMgrEventSinkCookie == TF_INVALID_COOKIE || !_pThreadMgr)
     return;
   if (SUCCEEDED(_pThreadMgr->QueryInterface(IID_ITfSource, (void**)&pSource))) {
     pSource->UnadviseSink(_dwThreadMgrEventSinkCookie);

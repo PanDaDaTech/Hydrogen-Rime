@@ -3,6 +3,8 @@
 #include "Globals.h"
 #include <HRimeIPC.h>
 #include <HRimeIPCData.h>
+#include <deque>
+#include <mutex>
 
 // 诊断日志（追加写 %TEMP%\\hrime_tsf.log），实现见 HRimeTSF.cpp。
 void TSFLog(const char* fmt, ...);
@@ -113,26 +115,22 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   HRESULT _SetCompartmentDWORD(const DWORD& value, const GUID guid);
 
   /* Composition */
-  void _StartComposition(com_ptr<ITfContext> pContext,
-                         BOOL fCUASWorkaroundEnabled);
+  // 通过队列提交一次结束本地 TSF 组合的请求（不在只读回调里直接写文本）。
   void _EndComposition(com_ptr<ITfContext> pContext,
                        BOOL clear,
                        BOOL endUI = TRUE);
-  BOOL _ShowInlinePreedit(com_ptr<ITfContext> pContext,
-                          const std::shared_ptr<hrime::Context> context);
   void _UpdateComposition(com_ptr<ITfContext> pContext);
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
   void _SetComposition(com_ptr<ITfComposition> pComposition);
   void _SetCompositionPosition(const RECT& rc);
+  bool _QueryTextExtent(TfEditCookie ec, ITfContext* pContext, RECT& rc);
 
   /* 标点配对：插入会话写入前后各问一次，见 Composition.cpp */
   bool _TakeAutoPairPending(wchar_t close);
   void _SetAutoPairPending(wchar_t close);
   void _ClearAutoPairPending();
   BOOL _UpdateCompositionWindow(com_ptr<ITfContext> pContext);
-  // Publish UI data after the composition position has been updated.
-  void _FlushPendingUI();
   void _FinalizeComposition();
   void _AbortComposition(bool clear = true);
 
@@ -168,6 +166,39 @@ class HRimeTSF : public ITfTextInputProcessorEx,
                         bool* const scroll_next);
 
  private:
+  friend class CCandidateList;
+
+  // 每次 IPC 后立即解析出的独立响应快照；写入会话只消费这里的快照，
+  // 不再异步回读管道缓冲区（避免快速打字时多条响应互相覆盖）。
+  struct PendingResponse {
+    std::shared_ptr<hrime::Context> context;
+    hrime::Status status;
+    hrime::UIStyle style;
+    bool inline_preedit = false;
+    std::wstring commit;
+    com_ptr<ITfContext> tsf_context;
+    bool force_end = false;
+    bool clear_text = true;
+  };
+
+  bool _CaptureResponse(com_ptr<ITfContext> pContext);
+  void _EnqueueForceEnd(com_ptr<ITfContext> pContext, bool clearText);
+  void _ClearPendingResponses();
+  com_ptr<ITfContext> _GetFocusContext();
+  BOOL _StartCompositionInline(TfEditCookie ec, ITfContext* pContext);
+  void _EndCompositionInline(TfEditCookie ec,
+                             ITfContext* pContext,
+                             BOOL clear,
+                             BOOL endUI);
+  BOOL _InsertTextInline(TfEditCookie ec,
+                         ITfContext* pContext,
+                         const std::wstring& text);
+  BOOL _ShowInlinePreeditInline(TfEditCookie ec,
+                                ITfContext* pContext,
+                                const hrime::Context& context);
+  bool _IsInlinePreeditActive(const hrime::UIStyle& style,
+                              bool config_inline_preedit) const;
+
   /* ui callback functions private */
   void _SelectCandidateOnCurrentPage(const size_t index);
   void _HandleMouseHoverEvent(const size_t index);
@@ -184,7 +215,10 @@ class HRimeTSF : public ITfTextInputProcessorEx,
 
   BOOL _InitKeyEventSink();
   void _UninitKeyEventSink();
-  void _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
+  void _ProcessKeyEvent(ITfContext* pContext,
+                        WPARAM wParam,
+                        LPARAM lParam,
+                        BOOL* pfEaten);
 
   BOOL _InitPreservedKey();
   void _UninitPreservedKey();
@@ -194,8 +228,6 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   void _UpdateLanguageBar(hrime::Status stat);
   void _ShowLanguageBar(BOOL show);
   void _EnableLanguageBar(BOOL enable);
-
-  BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
 
   // 表格类程序里方向键是「确认并移动单元格」，配对后光标退不回中间，
   // 所以这些程序不做标点配对。
@@ -228,7 +260,6 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   BOOL _fTestKeyDownPending, _fTestKeyUpPending;
 
   com_ptr<ITfContext> _pEditSessionContext;
-  std::wstring _editSessionText;
 
   com_ptr<CCompartmentEventSink> _pKeyboardCompartmentSink;
   com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
@@ -253,10 +284,11 @@ class HRimeTSF : public ITfTextInputProcessorEx,
 
   // guidatom for the display attibute.
   TfGuidAtom _gaDisplayAttributeInput;
-  BOOL _async_edit = false;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
-  std::shared_ptr<hrime::Context> _pendingUIContext;
-  hrime::Status _pendingUIStatus;
-  bool _hasPendingUI = false;
+
+  std::mutex _pendingMutex;
+  std::deque<PendingResponse> _pendingResponses;
+  bool _editSessionQueued = false;
+  com_ptr<ITfContext> _sessionContext;
 };

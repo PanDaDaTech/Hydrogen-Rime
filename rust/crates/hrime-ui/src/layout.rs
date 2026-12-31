@@ -3,6 +3,22 @@
 use hrime_ipc::model::{LayoutAlignType, LayoutType, UIStyle};
 use hrime_ipc::model::Context;
 
+/// 与 `include/HRimeUI.h` 的 `INLINE_PREEDIT_CAPABLE` 一致。
+pub const INLINE_PREEDIT_CAPABLE: i32 = 1;
+
+/// 与 C++ `StandardLayout::IsInlinePreedit()` 一致：开关、客户端能力与非全屏
+/// 布局三者同时满足才算内联预编辑。
+pub fn is_inline_preedit(style: &UIStyle) -> bool {
+    style.inline_preedit
+        && (style.client_caps & INLINE_PREEDIT_CAPABLE) != 0
+        && !matches!(
+            style.layout_type,
+            LayoutType::LAYOUT_HORIZONTAL_FULLSCREEN
+                | LayoutType::LAYOUT_VERTICAL_FULLSCREEN
+                | LayoutType::LAYOUT_VERTICAL_TEXT_FULLSCREEN
+        )
+}
+
 /// 与 `view::CandidateView` 一致的排列方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -334,7 +350,8 @@ pub fn compute(
         });
     }
 
-    let preedit_shown = !style.inline_preedit && !context.preedit.str_.is_empty();
+    let inline_preedit = is_inline_preedit(style);
+    let preedit_shown = !inline_preedit && !context.preedit.str_.is_empty();
     let aux_shown = !context.aux.str_.is_empty();
     let preedit_h = line_height(fonts.preedit, style.linespacing);
     let preedit_w = if preedit_shown {
@@ -578,9 +595,10 @@ pub fn compute(
         }
     }
 
-    // 分页指示符：与 C++ 一致，非内联预编辑、有候选、页数大于 1 才画。
+    // 分页指示符：与 C++ `_CalcPageIndicator` 一致，非内联预编辑且有候选就画，
+    // `total_pages` 服务端给 0，不能拿它当分页显示条件。
     let mut pages = None;
-    if !style.inline_preedit && count > 0 && cinfo.total_pages > 1 {
+    if !inline_preedit && count > 0 {
         let page_h = line_height(fonts.preedit, style.linespacing);
         let prev_w = measure(fonts.preedit, "<");
         let next_w = measure(fonts.preedit, ">");
@@ -749,12 +767,21 @@ mod tests {
     fn inline_preedit_hides_preedit_and_pages() {
         let mut style = style_horizontal();
         style.inline_preedit = true;
+        style.client_caps |= INLINE_PREEDIT_CAPABLE;
         let plan = compute(&ctx(), &style, &fake_measure);
         assert!(plan.preedit.is_none());
         assert!(plan.pages.is_none());
         // 没画预编辑行，窗口应比显示预编辑时矮。
         let with_preedit = compute(&ctx(), &style_horizontal(), &fake_measure);
         assert!(plan.window_h < with_preedit.window_h);
+        // 客户端不支持内联或全屏布局时退回非内联。
+        let mut no_cap = style.clone();
+        no_cap.client_caps = 0;
+        assert!(!is_inline_preedit(&no_cap));
+        assert!(compute(&ctx(), &no_cap, &fake_measure).preedit.is_some());
+        let mut fullscreen = style;
+        fullscreen.layout_type = LayoutType::LAYOUT_HORIZONTAL_FULLSCREEN;
+        assert!(!is_inline_preedit(&fullscreen));
     }
 
     #[test]

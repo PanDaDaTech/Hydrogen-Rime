@@ -5,6 +5,7 @@
 #include "HRimeTSF.h"
 #include "LanguageBar.h"
 #include "CandidateList.h"
+#include "ResponseParser.h"
 #include <HRimeUtility.h>
 
 static const DWORD LANGBARITEMSINK_COOKIE = 0x42424242;
@@ -296,8 +297,8 @@ void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
                             dir) == ERROR_SUCCESS) {
         if (wID == ID_HRIMETRAY_RERUN_SERVICE) {
           std::thread th([dir]() {
-            ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                          NULL, dir.c_str(), SW_HIDE);
+            ShellExecuteW(NULL, L"open", (dir + L"\\HRimeServer.exe").c_str(),
+                          NULL, dir.c_str(), SW_SHOWNORMAL);
           });
           th.detach();
         } else
@@ -327,6 +328,12 @@ void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
         _Reconnect();
       }
       m_client.TrayCommand(wID);
+      {
+        hrime::ResponseParser parser(NULL, NULL, &_status, NULL,
+                                     &_cand->style());
+        if (m_client.GetResponseData(std::ref(parser)))
+          _UpdateLanguageBar(_status);
+      }
       break;
   }
 }

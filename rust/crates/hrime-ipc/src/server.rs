@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -148,23 +148,39 @@ pub fn accept() -> Option<Connection> {
 }
 
 impl Connection {
-    /// 读一条消息；连接断开或消息不完整时返回 `None`。
+    /// 读一条消息（消息模式下大于 64KB 的消息按 `ERROR_MORE_DATA` 续读拼完整）；
+    /// 连接断开或帧不完整时返回 `None`。
     pub fn read_request(&self) -> Option<Request> {
+        const MAX_MESSAGE: usize = 4 * 1024 * 1024;
         let mut buffer = vec![0u8; BUFFER_SIZE as usize];
-        let mut read = 0u32;
-        let ok = unsafe {
-            ReadFile(
-                self.handle,
-                buffer.as_mut_ptr(),
-                buffer.len() as u32,
-                &mut read,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 || (read as usize) < MESSAGE_SIZE {
+        let mut all = Vec::with_capacity(BUFFER_SIZE as usize);
+        loop {
+            let mut read = 0u32;
+            let ok = unsafe {
+                ReadFile(
+                    self.handle,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                all.extend_from_slice(&buffer[..read as usize]);
+                break;
+            }
+            let err = std::io::Error::last_os_error()
+                .raw_os_error()
+                .map(|code| code as u32);
+            if err != Some(ERROR_MORE_DATA) || all.len() + buffer.len() > MAX_MESSAGE {
+                return None;
+            }
+            all.extend_from_slice(&buffer);
+        }
+        if all.len() < MESSAGE_SIZE {
             return None;
         }
-        parse_request(&buffer[..read as usize])
+        parse_request(&all)
     }
 
     /// 回一条消息：4 字节结果 + 可选 UTF-16 正文。

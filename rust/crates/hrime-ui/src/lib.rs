@@ -52,7 +52,6 @@ pub unsafe extern "C" fn hrime_ui_set_owner(handle: *mut UiHandle, owner: *mut c
             .owner
             .swap(owner as isize, std::sync::atomic::Ordering::SeqCst);
         if previous != owner as isize {
-            ui.shared.lock().input_phys = None;
             log_ui(&format!("set_owner 0x{:x} -> 0x{:x}", previous as usize, owner as usize));
         }
         ui.shared.wake();

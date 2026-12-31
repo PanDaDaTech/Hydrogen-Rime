@@ -27,7 +27,10 @@ static void LogKeyEvent(WPARAM wParam, int state) {
   TSFLog("key w=0x%x state=%d", (unsigned)wParam, state);
 }
 
-void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
+                                WPARAM wParam,
+                                LPARAM lParam,
+                                BOOL* pfEaten) {
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
@@ -55,8 +58,11 @@ void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
     }
-    if (!keyCountToSimulate)
+    bool sentKey = false;
+    if (!keyCountToSimulate) {
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
+      sentKey = true;
+    }
 
     if (ke.keycode == ibus::Caps_Lock) {
       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
@@ -78,6 +84,9 @@ void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
         keyCountToSimulate--;
     }
 
+    if (sentKey && _CaptureResponse(pContext))
+      _UpdateComposition(pContext);
+
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
     LogKeyEvent(wParam, *pfEaten ? 2 : 3);
@@ -95,15 +104,8 @@ STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
   return S_OK;
 }
 
-/* Some apps sends strange OnTestKeyDown/OnKeyDown combinations:
- *  Some sends OnKeyDown() only. (QQ2012)
- *  Some sends multiple OnTestKeyDown() for a single key event. (MS WORD 2010
- * x64)
- *
- * We assume every key event will eventually cause a OnKeyDown() call.
- * We use _fTestKeyDownPending to omit multiple OnTestKeyDown() calls,
- *  and for OnKeyDown() to check if the key has already been sent to the server.
- */
+// 部分程序只发 OnKeyDown 或对同一按键发多次 OnTestKeyDown：
+// 用 _fTestKeyDownPending 去重，保证同一按键只发给服务端一次。
 
 STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
                                      WPARAM wParam,
@@ -118,8 +120,7 @@ STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
+  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
@@ -139,8 +140,7 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
   } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    _UpdateComposition(pContext);
+    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
   return S_OK;
 }
@@ -158,8 +158,7 @@ STDMETHODIMP HRimeTSF::OnTestKeyUp(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
+  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
@@ -179,9 +178,7 @@ STDMETHODIMP HRimeTSF::OnKeyUp(ITfContext* pContext,
     _fTestKeyUpPending = FALSE;
     *pfEaten = TRUE;
   } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    if (!_async_edit)
-      _UpdateComposition(pContext);
+    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
   return S_OK;
 }

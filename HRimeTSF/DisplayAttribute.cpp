@@ -4,51 +4,48 @@
 
 void HRimeTSF::_ClearCompositionDisplayAttributes(TfEditCookie ec,
                                                   _In_ ITfContext* pContext) {
-  ITfRange* pRangeComposition = nullptr;
-  ITfProperty* pDisplayAttributeProperty = nullptr;
-
-  if (FAILED(_pComposition->GetRange(&pRangeComposition))) {
+  if (pContext == nullptr || _pComposition == nullptr)
     return;
-  }
 
+  com_ptr<ITfRange> pRangeComposition;
+  if (FAILED(_pComposition->GetRange(&pRangeComposition)) ||
+      pRangeComposition == nullptr)
+    return;
+
+  com_ptr<ITfProperty> pDisplayAttributeProperty;
   if (SUCCEEDED(pContext->GetProperty(GUID_PROP_ATTRIBUTE,
-                                      &pDisplayAttributeProperty))) {
+                                      &pDisplayAttributeProperty)) &&
+      pDisplayAttributeProperty != nullptr) {
     pDisplayAttributeProperty->Clear(ec, pRangeComposition);
-
-    pDisplayAttributeProperty->Release();
   }
-
-  pRangeComposition->Release();
 }
 
 BOOL HRimeTSF::_SetCompositionDisplayAttributes(TfEditCookie ec,
                                                 _In_ ITfContext* pContext,
                                                 ITfRange* pRangeComposition) {
-  ITfProperty* pDisplayAttributeProperty = nullptr;
-  HRESULT hr = S_OK;
-
-  if (pRangeComposition == nullptr)
-    hr = _pComposition->GetRange(&pRangeComposition);
-  if (FAILED(hr)) {
+  if (pContext == nullptr)
     return FALSE;
+
+  com_ptr<ITfRange> ownRange;
+  if (pRangeComposition == nullptr) {
+    if (_pComposition == nullptr ||
+        FAILED(_pComposition->GetRange(&ownRange)) || ownRange == nullptr)
+      return FALSE;
+    pRangeComposition = ownRange;
   }
 
-  hr = E_FAIL;
+  com_ptr<ITfProperty> pDisplayAttributeProperty;
+  if (FAILED(pContext->GetProperty(GUID_PROP_ATTRIBUTE,
+                                   &pDisplayAttributeProperty)) ||
+      pDisplayAttributeProperty == nullptr)
+    return FALSE;
 
-  if (SUCCEEDED(pContext->GetProperty(GUID_PROP_ATTRIBUTE,
-                                      &pDisplayAttributeProperty))) {
-    VARIANT var;
-    var.vt = VT_I4;  // we're going to set a TfGuidAtom
-    var.lVal = _gaDisplayAttributeInput;
-
-    hr = pDisplayAttributeProperty->SetValue(ec, pRangeComposition, &var);
-
-    pDisplayAttributeProperty->Release();
-  }
-
-  // DO NOT release range composition here
-  // it will be released in another function
-  // pRangeComposition->Release();
+  VARIANT var;
+  VariantInit(&var);
+  var.vt = VT_I4;  // we're going to set a TfGuidAtom
+  var.lVal = _gaDisplayAttributeInput;
+  HRESULT hr = pDisplayAttributeProperty->SetValue(ec, pRangeComposition, &var);
+  VariantClear(&var);
   return (hr == S_OK);
 }
 

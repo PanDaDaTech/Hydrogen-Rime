@@ -13,11 +13,12 @@ void Styler::Store(hrime::Deserializer::KeyType const& key,
   if (!m_pTarget->p_style)
     return;
 
-  UIStyle& sty = *m_pTarget->p_style;
   std::wstringstream ss(value);
   boost::archive::text_wiarchive ia(ss);
 
-  TryDeserialize(ia, sty);
+  UIStyle sty;
+  if (TryDeserialize(ia, sty))
+    *m_pTarget->p_style = sty;
 }
 
 hrime::Deserializer::Ptr Styler::Create(hrime::ResponseParser* pTarget) {

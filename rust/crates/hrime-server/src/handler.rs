@@ -64,6 +64,7 @@ pub struct Handler {
     sessions: HashMap<u32, Session>,
     active: u32,
     base_ipc: u32,
+    next_ipc_id: u32,
     base_style: UIStyle,
     disabled: bool,
     dark_mode: bool,
@@ -103,12 +104,13 @@ fn deployer_running() -> bool {
 }
 
 impl Handler {
-    pub fn new(rime: &'static Rime, shutdown: Arc<AtomicBool>) -> Self {
-        let mut handler = Handler {
+    fn build(rime: &'static Rime, shutdown: Arc<AtomicBool>) -> Self {
+        Handler {
             rime,
             sessions: HashMap::new(),
             active: 0,
             base_ipc: base_ipc_id(),
+            next_ipc_id: base_ipc_id(),
             base_style: UIStyle::default(),
             disabled: true,
             dark_mode: style::is_user_dark_mode(),
@@ -118,14 +120,23 @@ impl Handler {
             last_schema_id: String::new(),
             shutdown,
             tray: None,
-        };
+        }
+    }
+
+    pub fn new(rime: &'static Rime, shutdown: Arc<AtomicBool>) -> Self {
+        let mut handler = Self::build(rime, shutdown);
         handler.initialize();
         handler
     }
 
+    /// 先建占位 handler（管道立即开始监听），再在后台锁内调用 `initialize`。
+    pub fn new_deferred(rime: &'static Rime, shutdown: Arc<AtomicBool>) -> Self {
+        Self::build(rime, shutdown)
+    }
+
     /// 对应 `RimeWithHRimeHandler::Initialize`：部署程序在跑就暂停服务，
     /// 否则拉起 librime、必要时等维护部署结束，然后重新读一遍配置。
-    fn initialize(&mut self) {
+    pub fn initialize(&mut self) {
         self.disabled = deployer_running();
         if self.disabled {
             crate::log_line!("init: disabled (deployer running)");
@@ -162,24 +173,6 @@ impl Handler {
         self.push_tray();
     }
 
-    /// 服务启动后在后台预热一次 librime：创建临时会话并读一遍状态/上下文，
-    /// 让首个 TSF 客户端不必在激活时同步等方案词典（五笔混输要加载 19MB 的
-    /// 白霜词表）加载完。失败或维护中都直接跳过。
-    pub fn prewarm(&mut self) {
-        if self.disabled {
-            return;
-        }
-        let session = self.rime.create_session();
-        if session == 0 {
-            crate::log_line!("prewarm: create_session failed");
-            return;
-        }
-        let _ = self.rime.get_status(session);
-        let _ = self.rime.get_context(session);
-        self.rime.destroy_session(session);
-        crate::log_line!("prewarm: done");
-    }
-
     /// 把当前活动会话（没有会话就用基础样式）的托盘相关状态推给托盘线程。
     /// 与 `HRimeTrayIconState::From(style, status)` 取同一组字段。
     fn push_tray(&self) {
@@ -203,12 +196,16 @@ impl Handler {
         });
     }
 
-    fn generate_ipc_id(&self) -> u32 {
-        if self.sessions.is_empty() {
-            return self.base_ipc.wrapping_add(1);
+    /// 单调递增分配会话 id，不复用刚释放的号，避免旧客户端拿残留 id 串进新会话。
+    fn generate_ipc_id(&mut self) -> u32 {
+        for _ in 0..1024 {
+            self.next_ipc_id = self.next_ipc_id.wrapping_add(1);
+            if self.next_ipc_id != 0 && !self.sessions.contains_key(&self.next_ipc_id) {
+                return self.next_ipc_id;
+            }
         }
-        let max_key = *self.sessions.keys().max().unwrap_or(&self.base_ipc);
-        max_key.wrapping_add(1)
+        self.next_ipc_id = self.base_ipc.wrapping_add(1);
+        self.next_ipc_id
     }
 
     fn session_rime(&self, ipc_id: u32) -> Option<usize> {
@@ -274,8 +271,10 @@ impl Handler {
                 (0, String::new())
             }
             HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE => {
-                self.select_candidate_on_current_page(ipc_id, request.w_param as usize);
-                (0, String::new())
+                let result =
+                    self.select_candidate_on_current_page(ipc_id, request.w_param as usize);
+                let body = self.respond(ipc_id).unwrap_or_default();
+                (if result { 1 } else { 0 }, body)
             }
             HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE => {
                 let result =
@@ -294,9 +293,11 @@ impl Handler {
                 match request.w_param {
                     hrime_ipc::TRAY_MENU_ENABLE_ASCII => {
                         self.set_option(request.l_param, "ascii_mode", true);
+                        return (0, self.respond(request.l_param).unwrap_or_default());
                     }
                     hrime_ipc::TRAY_MENU_DISABLE_ASCII => {
                         self.set_option(request.l_param, "ascii_mode", false);
+                        return (0, self.respond(request.l_param).unwrap_or_default());
                     }
                     hrime_ipc::TRAY_MENU_SETTINGS => crate::launcher::launch_deployer(None),
                     hrime_ipc::TRAY_MENU_DICT_MANAGEMENT => crate::launcher::launch_deployer(Some("/dict")),
@@ -511,14 +512,18 @@ impl Handler {
         }
     }
 
-    fn select_candidate_on_current_page(&mut self, ipc_id: u32, index: usize) {
+    fn select_candidate_on_current_page(&mut self, ipc_id: u32, index: usize) -> bool {
         if self.disabled {
-            return;
+            return false;
         }
-        if let Some(rime_session) = self.session_rime(ipc_id) {
-            self.rime
-                .select_candidate_on_current_page(rime_session, index);
-        }
+        let Some(rime_session) = self.session_rime(ipc_id) else {
+            return false;
+        };
+        let result = self
+            .rime
+            .select_candidate_on_current_page(rime_session, index);
+        self.active = ipc_id;
+        result
     }
 
     fn highlight_candidate_on_current_page(&mut self, ipc_id: u32, index: usize) -> bool {
@@ -550,7 +555,7 @@ impl Handler {
 
     fn focus_out(&mut self) {
         self.active = 0;
-        if !self.disabled {
+        if !self.disabled && self.sessions.len() > 64 {
             self.rime.cleanup_stale_sessions();
         }
     }

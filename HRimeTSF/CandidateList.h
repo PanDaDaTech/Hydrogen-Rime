@@ -86,7 +86,6 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
 
   BOOL _pbShow;
   bool _uiStarted = false;
-  hrime::UIStyle _style;
   bool _ui_warmed_up = false;
 
   com_ptr<ITfContext> _pContextDocument;

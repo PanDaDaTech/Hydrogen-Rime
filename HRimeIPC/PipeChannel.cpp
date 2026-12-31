@@ -82,112 +82,189 @@ HANDLE PipeChannelBase::_TryConnect() {
   return INVALID_HANDLE_VALUE;
 }
 
+namespace {
+
+// 在 OVERLAPPED 管道句柄上完成一次读：阻塞到读完、超时取消或抛 DWORD 错误。
+// `more_data` 仅在管道消息大于本次缓冲时置 TRUE。
+DWORD ReadPipeOnce(HANDLE pipe,
+                   LPVOID buf,
+                   DWORD size,
+                   DWORD timeoutMs,
+                   BOOL* more_data) {
+  *more_data = FALSE;
+  HANDLE hEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!hEvent)
+    throw static_cast<DWORD>(::GetLastError());
+  OVERLAPPED ov{};
+  ov.hEvent = hEvent;
+  DWORD read_bytes = 0;
+  BOOL ok = ::ReadFile(pipe, buf, size, &read_bytes, &ov);
+  DWORD err = ok ? ERROR_SUCCESS : ::GetLastError();
+  if (!ok && err == ERROR_IO_PENDING) {
+    DWORD wait_ms = (timeoutMs == 0) ? INFINITE : timeoutMs;
+    if (::WaitForSingleObject(hEvent, wait_ms) != WAIT_OBJECT_0) {
+      ::CancelIoEx(pipe, &ov);
+      ::WaitForSingleObject(hEvent, 1000);
+      ::CloseHandle(hEvent);
+      throw static_cast<DWORD>(ERROR_TIMEOUT);
+    }
+  }
+  if (!ok) {
+    // 不论同步 ERROR_MORE_DATA 还是异步完成后，统一取真实传输字节数与最终错误。
+    DWORD transferred = 0;
+    BOOL got = ::GetOverlappedResult(pipe, &ov, &transferred, FALSE);
+    read_bytes = transferred;
+    err = got ? ERROR_SUCCESS : ::GetLastError();
+  }
+  ::CloseHandle(hEvent);
+  if (!ok) {
+    if (err == ERROR_MORE_DATA) {
+      *more_data = TRUE;
+      return read_bytes;
+    }
+    throw err ? err : static_cast<DWORD>(ERROR_READ_FAULT);
+  }
+  return read_bytes;
+}
+
+}  // namespace
+
 size_t PipeChannelBase::_WritePipe(HANDLE pipe,
                                    size_t s,
                                    char* b,
                                    DWORD timeoutMs) {
-  DWORD lwritten;
   if (timeoutMs == 0) {
-    if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
-      _ThrowLastError;
+    // 服务端同步句柄：不带 OVERLAPPED 直接写。
+    size_t total = 0;
+    while (total < s) {
+      DWORD written = 0;
+      if (!::WriteFile(pipe, b + total, static_cast<DWORD>(s - total),
+                       &written, NULL) ||
+          written == 0) {
+        _ThrowLastError;
+      }
+      total += written;
     }
     ::FlushFileBuffers(pipe);
-    return lwritten;
+    return total;
   }
-  // Bounded write: a full pipe buffer must never block a UI thread forever.
-  HANDLE hEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (!hEvent) {
-    _ThrowLastError;
-  }
-  OVERLAPPED ov{};
-  ov.hEvent = hEvent;
-  BOOL success = ::WriteFile(pipe, b, static_cast<DWORD>(s), &lwritten, &ov);
-  if (!success && ::GetLastError() == ERROR_IO_PENDING) {
-    if (::WaitForSingleObject(hEvent, timeoutMs) == WAIT_TIMEOUT) {
-      ::CancelIoEx(pipe, &ov);
-      ::WaitForSingleObject(hEvent, 1000);
-      ::CloseHandle(hEvent);
-      HANDLE* phandle = _GetPipeHandle();
-      _FinalizePipe(*phandle);
-      _ThrowCode(ERROR_TIMEOUT);
+
+  size_t written_total = 0;
+  while (written_total < s) {
+    HANDLE hEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!hEvent)
+      _ThrowLastError;
+    OVERLAPPED ov{};
+    ov.hEvent = hEvent;
+    DWORD lwritten = 0;
+    BOOL success = ::WriteFile(pipe, b + written_total,
+                               static_cast<DWORD>(s - written_total),
+                               &lwritten, &ov);
+    DWORD err = success ? ERROR_SUCCESS : ::GetLastError();
+    if (!success && err == ERROR_IO_PENDING) {
+      DWORD wait_ms = (timeoutMs == 0) ? INFINITE : timeoutMs;
+      if (::WaitForSingleObject(hEvent, wait_ms) != WAIT_OBJECT_0) {
+        ::CancelIoEx(pipe, &ov);
+        ::WaitForSingleObject(hEvent, 1000);
+        ::CloseHandle(hEvent);
+        _FinalizePipe(*_GetPipeHandle());
+        _ThrowCode(ERROR_TIMEOUT);
+      }
+      success = ::GetOverlappedResult(pipe, &ov, &lwritten, FALSE);
+      err = success ? ERROR_SUCCESS : ::GetLastError();
     }
-    success = ::GetOverlappedResult(pipe, &ov, &lwritten, FALSE);
-  }
-  ::CloseHandle(hEvent);
-  if (!success || lwritten <= 0) {
-    _ThrowLastError;
+    ::CloseHandle(hEvent);
+    if (!success || lwritten == 0)
+      throw (err ? err : static_cast<DWORD>(ERROR_WRITE_FAULT));
+    written_total += lwritten;
   }
   ::FlushFileBuffers(pipe);
-  return lwritten;
+  return written_total;
 }
 
 void PipeChannelBase::_FinalizePipe(HANDLE& p) {
-  if (!_Invalid(p)) {
-    DisconnectNamedPipe(p);
+  if (!_Invalid(p) && p != NULL) {
+    CancelIoEx(p, NULL);
     CloseHandle(p);
   }
   p = INVALID_HANDLE_VALUE;
 }
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
-  DWORD lread;
-  BOOL success = ::ReadFile(pipe, msg, rec_len, &lread, NULL);
+  auto ctx = _GetContext();
+  ctx->response_body_bytes = 0;
+  DWORD lread = 0;
+  BOOL success = ::ReadFile(pipe, msg, static_cast<DWORD>(rec_len), &lread, NULL);
   if (!success) {
     _ThrowIfNot(ERROR_MORE_DATA);
-
-    auto ctx = _GetContext();
-    memset(ctx->buffer.get(), 0, buff_size);
-    success = ::ReadFile(pipe, ctx->buffer.get(), buff_size, &lread, NULL);
-    if (!success) {
-      _ThrowLastError;
+    // 前 rec_len 字节已读进 msg，剩余正文接着放在 rec_len 之后（与 ReceiveBuffer 对应）。
+    size_t offset = 0;
+    for (;;) {
+      size_t pos = rec_len + offset;
+      if (pos + 65536 + sizeof(wchar_t) > ctx->buffer.size())
+        ctx->buffer.resize(pos + 65536 + sizeof(wchar_t), 0);
+      DWORD got = 0;
+      BOOL ok = ::ReadFile(pipe, ctx->buffer.data() + pos, 65536, &got, NULL);
+      offset += got;
+      if (!ok) {
+        if (::GetLastError() != ERROR_MORE_DATA)
+          _ThrowLastError;
+        if (offset > 4 * 1024 * 1024)
+          throw static_cast<DWORD>(ERROR_BUFFER_OVERFLOW);
+        continue;
+      }
+      break;
     }
+    ctx->response_body_bytes = offset;
   }
-  _GetContext()->has_body = false;
+  ctx->has_body = false;
 }
 
 void PipeChannelBase::_ReceiveWithTimeout(HANDLE pipe,
                                           LPVOID msg,
                                           size_t rec_len,
                                           DWORD timeoutMs) {
-  HANDLE hEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (!hEvent) {
-    _ThrowLastError;
-  }
-  OVERLAPPED ov{};
-  ov.hEvent = hEvent;
-  DWORD lread = 0;
-  BOOL success =
-      ::ReadFile(pipe, msg, static_cast<DWORD>(rec_len), &lread, &ov);
-  if (!success && ::GetLastError() == ERROR_IO_PENDING) {
-    if (::WaitForSingleObject(hEvent, timeoutMs) == WAIT_TIMEOUT) {
-      // Server is not responding. Cancel the read, drop the connection and
-      // report failure so the caller degrades instead of freezing.
-      ::CancelIoEx(pipe, &ov);
-      ::WaitForSingleObject(hEvent, 1000);
-      ::CloseHandle(hEvent);
-      HANDLE* phandle = _GetPipeHandle();
-      _FinalizePipe(*phandle);
-      _ThrowCode(ERROR_TIMEOUT);
+  auto ctx = _GetContext();
+  ctx->response_body_bytes = 0;
+  if (rec_len > ctx->buffer.size())
+    ctx->buffer.resize(rec_len, 0);
+
+  DWORD deadline_tick = ::GetTickCount();
+  BOOL more_data = FALSE;
+  DWORD got = ReadPipeOnce(pipe, msg, static_cast<DWORD>(rec_len), timeoutMs,
+                           &more_data);
+  (void)got;
+  if (more_data) {
+    // 正文从 _ResSize 之后连续存放，直到读完本消息全部剩余分片。
+    size_t offset = 0;
+    const size_t max_body = 4 * 1024 * 1024;
+    for (;;) {
+      if (ctx->buffer.size() < rec_len + offset + 65536 + sizeof(wchar_t))
+        ctx->buffer.resize(rec_len + offset + 65536 + sizeof(wchar_t), 0);
+      size_t room = ctx->buffer.size() - rec_len - offset - sizeof(wchar_t);
+      if (room > 65536)
+        room = 65536;
+      DWORD elapsed = ::GetTickCount() - deadline_tick;
+      DWORD remain =
+          (timeoutMs == 0) ? 0 : ((elapsed >= timeoutMs) ? 1 : (timeoutMs - elapsed));
+      DWORD chunk = ReadPipeOnce(pipe, ctx->buffer.data() + rec_len + offset,
+                                 static_cast<DWORD>(room), remain,
+                                 &more_data);
+      offset += chunk;
+      if (offset > max_body)
+        throw static_cast<DWORD>(ERROR_BUFFER_OVERFLOW);
+      if (!more_data)
+        break;
     }
-    success = ::GetOverlappedResult(pipe, &ov, &lread, FALSE);
+    ctx->response_body_bytes = offset;
+    // 预留结尾 NUL（HandleResponseData 会再写一次）。
+    reinterpret_cast<wchar_t*>(ctx->buffer.data() + rec_len)[offset / sizeof(wchar_t)] = L'\0';
+  } else {
+    // 无正文时清掉旧正文头两个字符，HandleResponseData 也会因长度 0 直接返回。
+    if (ctx->buffer.size() >= rec_len + sizeof(wchar_t))
+      memset(ctx->buffer.data() + rec_len, 0, sizeof(wchar_t));
   }
-  if (!success && ::GetLastError() == ERROR_MORE_DATA) {
-    // Response larger than the result struct: read the remainder into the
-    // channel buffer, same as the synchronous path.
-    auto ctx = _GetContext();
-    memset(ctx->buffer.get(), 0, buff_size);
-    success = ::ReadFile(pipe, ctx->buffer.get(), static_cast<DWORD>(buff_size),
-                         &lread, NULL);
-    if (!success) {
-      ::CloseHandle(hEvent);
-      _ThrowLastError;
-    }
-  } else if (!success) {
-    ::CloseHandle(hEvent);
-    _ThrowLastError;
-  }
-  ::CloseHandle(hEvent);
-  _GetContext()->has_body = false;
+  ctx->has_body = false;
 }
 
 HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {

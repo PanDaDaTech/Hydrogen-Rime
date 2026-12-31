@@ -9,7 +9,10 @@ using namespace std;
 using namespace hrime;
 
 CCandidateList::CCandidateList(com_ptr<HRimeTSF> pTextService)
-    : _ui(make_unique<UI>()), _tsf(pTextService), _pbShow(TRUE) {
+    : _ui(make_unique<UI>()),
+      _tsf(pTextService),
+      uiid(0),
+      _pbShow(TRUE) {
   _cRef = 1;
 }
 
@@ -57,14 +60,15 @@ STDMETHODIMP_(ULONG) CCandidateList::Release(void) {
 }
 
 STDMETHODIMP CCandidateList::GetDescription(BSTR* pbstr) {
-  static auto str = SysAllocString(L"Candidate List");
-  if (pbstr) {
-    *pbstr = str;
-  }
-  return S_OK;
+  if (!pbstr)
+    return E_INVALIDARG;
+  *pbstr = SysAllocString(L"Candidate List");
+  return *pbstr ? S_OK : E_OUTOFMEMORY;
 }
 
 STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
+  if (!pguid)
+    return E_INVALIDARG;
   /// 36c3c795-7159-45aa-ab12-30229a51dbd3
   *pguid = {0x36c3c795,
             0x7159,
@@ -118,15 +122,16 @@ STDMETHODIMP CCandidateList::GetSelection(UINT* pSelectedCandidateIndex) {
 }
 
 STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) {
+  if (!pbstr)
+    return E_INVALIDARG;
   *pbstr = nullptr;
   auto& cinfo = _ui->ctx().cinfo;
   if (uIndex >= cinfo.candies.size())
     return E_INVALIDARG;
 
   auto& str = cinfo.candies[uIndex].str;
-  *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()) + 1);
-
-  return S_OK;
+  *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()));
+  return *pbstr ? S_OK : E_OUTOFMEMORY;
 }
 
 STDMETHODIMP CCandidateList::GetPageIndex(UINT* pIndex,
@@ -151,12 +156,16 @@ STDMETHODIMP CCandidateList::SetPageIndex(UINT* pIndex, UINT uPageCnt) {
 }
 
 STDMETHODIMP CCandidateList::GetCurrentPage(UINT* puPage) {
-  *puPage = 0;
+  if (!puPage)
+    return E_INVALIDARG;
+  *puPage = static_cast<UINT>(_ui->ctx().cinfo.currentPage);
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
-  _ui->ctx().cinfo.highlighted = nIndex;
+  if (nIndex >= _ui->ctx().cinfo.candies.size())
+    return E_INVALIDARG;
+  _tsf->_HandleMouseHoverEvent(nIndex);
   return S_OK;
 }
 
@@ -181,10 +190,12 @@ STDMETHODIMP CCandidateList::GetSelectionStyle(
   return S_OK;
 }
 
-STDMETHODIMP CCandidateList::OnKeyDown(WPARAM wParam,
-                                       LPARAM lParam,
+STDMETHODIMP CCandidateList::OnKeyDown(WPARAM /*wParam*/,
+                                       LPARAM /*lParam*/,
                                        BOOL* pIsEaten) {
-  *pIsEaten = TRUE;
+  // 按键统一交给 ITfKeyEventSink 处理，这里绝不吞键。
+  if (pIsEaten)
+    *pIsEaten = FALSE;
   return S_OK;
 }
 
@@ -199,27 +210,21 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
-  if (_ui->style().inline_preedit) {
-    _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
-  } else {
-    _ui->style().client_caps &= ~hrime::INLINE_PREEDIT_CAPABLE;
-  }
+  _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
 
-  /// In UWP, candidate window will only be shown
-  /// if it is owned by active view window
-  //_UpdateOwner();
   _ui->Update(ctx, status);
   if (_uiStarted)
     _UpdateUIElement();
 
-  if (status.composing)
-    Show(_pbShow);
-  else
-    Show(FALSE);
+  const bool hasContent =
+      !ctx.cinfo.candies.empty() || !ctx.aux.str.empty() ||
+      !_ui->style().inline_preedit;
+  Show(status.composing && _pbShow && hasContent ? TRUE : FALSE);
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
   _ui->style() = sty;
+  _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
 }
 
 void CCandidateList::UpdateInputPosition(RECT const& rc) {
@@ -238,8 +243,7 @@ void CCandidateList::DestroyAll() {
   _DisposeUIWindowAll();
 }
 UIStyle& CCandidateList::style() {
-  // return _ui->style();
-  return _style;
+  return _ui->style();
 }
 
 HWND CCandidateList::_GetActiveWnd() {
@@ -313,9 +317,8 @@ void CCandidateList::StartUI() {
   _uiStarted = true;
   TSFLog("BeginUIElement show=%d (force own candidate window)", (int)_pbShow);
   _pbShow = TRUE;
-  // pUIElementMgr->UpdateUIElement(uiid);
   if (_pbShow) {
-    _ui->style() = _style;
+    _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
     _MakeUIWindow();
     if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
       // Warm up render resources before first visible paint in TSF path.
@@ -400,15 +403,8 @@ void HRimeTSF::_DeleteCandidateList() {
 
 void HRimeTSF::_SelectCandidateOnCurrentPage(size_t index) {
   m_client.SelectCandidateOnCurrentPage(index);
-  // simulate a VK_SELECT presskey to get data back and DoEditSession
-  // the simulated keycode must be the one make TranslateKeycode Non-Zero return
-  // fix me: are there any better ways?
-  INPUT inputs[2];
-  inputs[0].type = INPUT_KEYBOARD;
-  inputs[0].ki = {VK_SELECT, 0, 0, 0, 0};
-  inputs[1].type = INPUT_KEYBOARD;
-  inputs[1].ki = {VK_SELECT, 0, KEYEVENTF_KEYUP, 0, 0};
-  ::SendInput(sizeof(inputs) / sizeof(INPUT), inputs, sizeof(INPUT));
+  if (_CaptureResponse(nullptr))
+    _UpdateComposition(_pEditSessionContext);
 }
 
 void HRimeTSF::_HandleMousePageEvent(bool* const nextPage,
@@ -433,10 +429,11 @@ void HRimeTSF::_HandleMousePageEvent(bool* const nextPage,
         m_client.ProcessKeyEvent(ke);
       }
     }
-  } else {  // from click event
+  } else if (nextPage) {  // from click event
     m_client.ChangePage(!(*nextPage));
   }
-  _UpdateComposition(_pEditSessionContext);
+  if (_CaptureResponse(nullptr))
+    _UpdateComposition(_pEditSessionContext);
 }
 
 void HRimeTSF::_HandleMouseHoverEvent(const size_t index) {
@@ -445,7 +442,8 @@ void HRimeTSF::_HandleMouseHoverEvent(const size_t index) {
 
   if (index != current_select) {
     m_client.HighlightCandidateOnCurrentPage(index);
-    _UpdateComposition(_pEditSessionContext);
+    if (_CaptureResponse(nullptr))
+      _UpdateComposition(_pEditSessionContext);
   }
 }
 

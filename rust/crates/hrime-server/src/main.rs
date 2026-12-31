@@ -285,9 +285,11 @@ fn main() {
     );
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    hrime_server::log_line!("rime loaded, creating handler");
-    let handler = Arc::new(Mutex::new(Handler::new(rime, Arc::clone(&shutdown))));
-    hrime_server::log_line!("handler ready");
+    hrime_server::log_line!("rime loaded, starting pipe before engine init");
+    let handler = Arc::new(Mutex::new(Handler::new_deferred(
+        rime,
+        Arc::clone(&shutdown),
+    )));
     // 托盘线程独立于管道循环：图标跟随当前会话的样式与状态刷新。
     if let Some(tray) = hrime_server::tray::TrayNotifier::start() {
         hrime_server::log_line!("tray started");
@@ -301,18 +303,30 @@ fn main() {
         hrime_server::log_line!("tray start failed");
     }
 
-    hrime_server::log_line!("pipe listening");
-    // 后台预热默认方案的词典/引擎，避免首个 TSF 进程激活时同步等待加载。
+    // 引擎初始化与预热在后台线程进行；预热直接操作 librime 临时会话，不占用
+    // handler 全局锁，避免预热词表期间阻塞其他客户端按键。
     {
-        let warm_handler = Arc::clone(&handler);
+        let init_handler = Arc::clone(&handler);
         std::thread::spawn(move || {
-            let mut guard = match warm_handler.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.prewarm();
+            {
+                let mut guard = match init_handler.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.initialize();
+            }
+            hrime_server::log_line!("engine init done, prewarming");
+            let session = rime.create_session();
+            if session != 0 {
+                let _ = rime.get_status(session);
+                let _ = rime.get_context(session);
+                rime.destroy_session(session);
+                hrime_server::log_line!("prewarm done");
+            }
         });
     }
+
+    hrime_server::log_line!("pipe listening");
     while !shutdown.load(Ordering::SeqCst) {
         let Some(connection) = hrime_ipc::server::accept() else {
             std::thread::sleep(Duration::from_millis(50));

@@ -246,10 +246,8 @@ HRESULT HRimeTSF::_HandleCompartment(REFGUID guidCompartment) {
     if (_isToOpenClose) {
       BOOL isOpen = _IsKeyboardOpen();
       // clear composition when close keyboard
-      if (!isOpen && _pEditSessionContext) {
-        m_client.ClearComposition();
-        _EndComposition(_pEditSessionContext, true);
-      }
+      if (!isOpen)
+        _AbortComposition(true);
       _EnableLanguageBar(isOpen);
       _UpdateLanguageBar(_status);
     } else {
@@ -259,8 +257,7 @@ HRESULT HRimeTSF::_HandleCompartment(REFGUID guidCompartment) {
         _EnableLanguageBar(true);
       _HandleLangBarMenuSelect(_status.ascii_mode ? ID_HRIMETRAY_ENABLE_ASCII
                                                   : ID_HRIMETRAY_DISABLE_ASCII);
-      if (_pEditSessionContext)
-        m_client.ClearComposition();
+      _AbortComposition(true);
       _UpdateLanguageBar(_status);
     }
   } else if (IsEqualGUID(guidCompartment,

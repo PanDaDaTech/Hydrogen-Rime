@@ -66,9 +66,7 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   hrime::UIStyle& style();
 
  private:
-  // void _UpdateOwner();
   HWND _GetActiveWnd();
-  HRESULT _UpdateUIElement();
 
   // for CCandidateList::EndUI(), after ending composition ||
   // HRimeTSF::_EndUI()
@@ -80,13 +78,11 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   std::unique_ptr<hrime::UI> _ui;
   DWORD _cRef;
   com_ptr<HRimeTSF> _tsf;
-  DWORD uiid;
   TfIntegratableCandidateListSelectionStyle _selectionStyle =
       STYLE_ACTIVE_SELECTION;
 
   BOOL _pbShow;
   bool _uiStarted = false;
-  bool _ui_warmed_up = false;
 
   com_ptr<ITfContext> _pContextDocument;
 };

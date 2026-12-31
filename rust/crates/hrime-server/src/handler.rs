@@ -54,7 +54,6 @@ fn format_label(format: &str, label: &str) -> String {
 struct Session {
     rime_session: usize,
     style: UIStyle,
-    synced: bool,
     ascii_mode: bool,
 }
 
@@ -374,7 +373,6 @@ impl Handler {
             Session {
                 rime_session,
                 style: self.base_style.clone(),
-                synced: false,
                 ascii_mode: false,
             },
         );
@@ -383,7 +381,6 @@ impl Handler {
             self.last_schema_id = status.schema_id.clone();
             if let Some(session) = self.sessions.get_mut(&ipc_id) {
                 session.ascii_mode = status.ascii_mode;
-                session.synced = false;
             }
             self.load_schema_style(ipc_id, &status.schema_id);
         }
@@ -666,7 +663,6 @@ impl Handler {
 
         if let Some(session) = self.sessions.get_mut(&ipc_id) {
             session.style = new_style;
-            session.synced = false;
         }
     }
 
@@ -721,9 +717,6 @@ impl Handler {
             }
             if status.schema_id != self.last_schema_id {
                 self.last_schema_id = status.schema_id.clone();
-                if let Some(session) = self.sessions.get_mut(&ipc_id) {
-                    session.synced = false;
-                }
                 self.load_schema_style(ipc_id, &status.schema_id);
             }
         }
@@ -773,17 +766,10 @@ impl Handler {
             if style.inline_preedit { 1 } else { 0 }
         ));
 
-        let mut need_style = false;
-        if let Some(session) = self.sessions.get_mut(&ipc_id) {
-            if !session.synced {
-                session.synced = true;
-                need_style = true;
-            }
-        }
-        if need_style {
-            response.action("style");
-            response.push(&format!("style={}\n", archive::ui_style(&style)));
-        }
+        // style 每次都下发：StartSession 等响应正文可能被调用方丢弃，
+        // 若只在首次发送会导致客户端一直停留在默认样式（全透明颜色）。
+        response.action("style");
+        response.push(&format!("style={}\n", archive::ui_style(&style)));
 
         let body = response.finish();
         self.push_tray();

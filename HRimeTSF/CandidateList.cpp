@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 
 #include "HRimeTSF.h"
 #include "CandidateList.h"
@@ -9,10 +9,7 @@ using namespace std;
 using namespace hrime;
 
 CCandidateList::CCandidateList(com_ptr<HRimeTSF> pTextService)
-    : _ui(make_unique<UI>()),
-      _tsf(pTextService),
-      uiid(0),
-      _pbShow(TRUE) {
+    : _ui(make_unique<UI>()), _tsf(pTextService), _pbShow(TRUE) {
   _cRef = 1;
 }
 
@@ -24,15 +21,18 @@ STDMETHODIMP CCandidateList::QueryInterface(REFIID riid, void** ppvObj) {
   }
 
   *ppvObj = nullptr;
-
-  if (IsEqualIID(riid, IID_ITfUIElement) ||
-      IsEqualIID(riid, IID_ITfCandidateListUIElement) ||
-      IsEqualIID(riid, IID_ITfCandidateListUIElementBehavior)) {
-    *ppvObj = (ITfCandidateListUIElementBehavior*)this;
-  } else if (IsEqualIID(riid, IID_IUnknown) ||
-             IsEqualIID(riid,
+  auto pBehavior = static_cast<ITfCandidateListUIElementBehavior*>(this);
+  if (IsEqualIID(riid, IID_IUnknown)) {
+    *ppvObj = static_cast<IUnknown*>(pBehavior);
+  } else if (IsEqualIID(riid, IID_ITfUIElement)) {
+    *ppvObj = static_cast<ITfUIElement*>(pBehavior);
+  } else if (IsEqualIID(riid, IID_ITfCandidateListUIElement)) {
+    *ppvObj = static_cast<ITfCandidateListUIElement*>(pBehavior);
+  } else if (IsEqualIID(riid, IID_ITfCandidateListUIElementBehavior)) {
+    *ppvObj = pBehavior;
+  } else if (IsEqualIID(riid,
                         __uuidof(ITfIntegratableCandidateListUIElement))) {
-    *ppvObj = (ITfIntegratableCandidateListUIElement*)this;
+    *ppvObj = static_cast<ITfIntegratableCandidateListUIElement*>(this);
   }
 
   if (*ppvObj) {
@@ -211,10 +211,7 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
-
   _ui->Update(ctx, status);
-  if (_uiStarted)
-    _UpdateUIElement();
 
   const bool hasContent =
       !ctx.cinfo.candies.empty() || !ctx.aux.str.empty() ||
@@ -272,78 +269,28 @@ HWND CCandidateList::_GetActiveWnd() {
   return w;
 }
 
-HRESULT CCandidateList::_UpdateUIElement() {
-  HRESULT hr = S_OK;
-
-  com_ptr<ITfUIElementMgr> pUIElementMgr;
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
-  if (nullptr == pThreadMgr) {
-    return S_OK;
-  }
-  hr = pThreadMgr->QueryInterface(IID_ITfUIElementMgr, (void**)&pUIElementMgr);
-
-  if (hr == S_OK) {
-    pUIElementMgr->UpdateUIElement(uiid);
-  }
-
-  return S_OK;
-}
-
 void CCandidateList::StartUI() {
   if (_uiStarted)
     return;
-
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
-  if (!pThreadMgr) {
-    return;
-  }
-
-  com_ptr<ITfUIElementMgr> pUIElementMgr;
-  auto hr = pThreadMgr->QueryInterface(&pUIElementMgr);
-  if (FAILED(hr))
-    return;
-
-  if (pUIElementMgr == NULL) {
-    return;
-  }
 
   if (!_ui->uiCallback())
     _ui->SetUICallBack([this](size_t* const sel, size_t* const hov,
                               bool* const next, bool* const scroll_next) {
       _tsf->HandleUICallback(sel, hov, next, scroll_next);
     });
-  if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
-    return;
-  _uiStarted = true;
-  TSFLog("BeginUIElement show=%d (force own candidate window)", (int)_pbShow);
+  // 自绘候选窗不经 ITfUIElementMgr 注册：避免宿主候选列表集成回调
+  // Abort/Finalize 清掉 Rime 组合，或与自绘窗抢焦点。按键统一走 KeyEventSink。
   _pbShow = TRUE;
-  if (_pbShow) {
-    _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
-    _MakeUIWindow();
-    if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
-      // Warm up render resources before first visible paint in TSF path.
-      _ui->Refresh();
-      _ui->Hide();
-      _ui_warmed_up = true;
-    }
-  }
+  _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
+  _MakeUIWindow();
+  _uiStarted = true;
 }
 
 void CCandidateList::EndUI() {
   if (!_uiStarted)
     return;
-
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
-  if (pThreadMgr) {
-    com_ptr<ITfUIElementMgr> emgr;
-    auto hr = pThreadMgr->QueryInterface(&emgr);
-    if (FAILED(hr))
-      return;
-    if (emgr != NULL)
-      emgr->EndUIElement(uiid);
-  }
   _uiStarted = false;
-  _DisposeUIWindow();
+  Show(FALSE);
 }
 
 com_ptr<ITfContext> CCandidateList::GetContextDocument() {
@@ -365,7 +312,6 @@ void CCandidateList::_DisposeUIWindowAll() {
 
   // call _ui->Destroy(true) to clean resources
   _ui->Destroy(true);
-  _ui_warmed_up = false;
 }
 
 void CCandidateList::_MakeUIWindow() {

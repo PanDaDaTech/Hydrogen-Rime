@@ -515,6 +515,7 @@ impl App for UiApp {
                 app.hide_window(Window::MAIN);
                 self.shown = false;
             }
+            self.logged_show = false;
             return;
         }
         if visible && !self.shown {
@@ -635,15 +636,19 @@ impl App for UiApp {
 
         if !self.logged_show {
             self.logged_show = true;
+            let preedit_len = snapshot.context.preedit.str_.chars().count();
             crate::log_ui(&format!(
-                "show owner=0x{:x} root=0x{:x} cursor_phys={:?} pos=({},{}) size=({},{})",
+                "show owner=0x{:x} root=0x{:x} cursor_phys={:?} pos=({},{}) size=({},{}) cands={} preedit_chars={} inline={}",
                 owner as usize,
                 root_of(owner) as usize,
                 input_phys,
                 want_x,
                 want_y,
                 phys_w,
-                phys_h
+                phys_h,
+                plan.items.len(),
+                preedit_len,
+                layout::is_inline_preedit(&style)
             ));
         }
         let changed = place_window_physical(

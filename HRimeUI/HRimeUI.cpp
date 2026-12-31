@@ -50,11 +50,11 @@ typedef void* (*HwndFn)(UiHandle);
 
 const UINT kCallbackMessage = WM_APP + 0x4A1;
 
-HMODULE TryLoadUi(const std::wstring& path) {
+HMODULE TryLoadUi(const std::wstring& path, bool quiet = false) {
   HMODULE module = LoadLibraryW(path.c_str());
   if (module) {
     LogUi(L"loaded %s", path.c_str());
-  } else {
+  } else if (!quiet) {
     LogUi(L"LoadLibrary(%s) failed: %lu", path.c_str(), GetLastError());
   }
   return module;
@@ -104,12 +104,13 @@ HMODULE LoadUiModule() {
     }
   }
   if (variant) {
+    // 带架构后缀的名字在多数安装里不存在，静默尝试即可，避免误导性报错日志。
     if (!directory.empty()) {
-      if (HMODULE module = TryLoadUi(directory + variant)) {
+      if (HMODULE module = TryLoadUi(directory + variant, true)) {
         return module;
       }
     }
-    if (HMODULE module = TryLoadUi(variant)) {
+    if (HMODULE module = TryLoadUi(variant, true)) {
       return module;
     }
   }

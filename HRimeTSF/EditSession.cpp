@@ -32,6 +32,24 @@ bool HRimeTSF::_CaptureResponse(com_ptr<ITfContext> pContext) {
     return false;
   }
 
+  {
+    static DWORD s_firstSnap = 0;
+    static DWORD s_lastSnapLog = 0;
+    const DWORD now = GetTickCount();
+    if (s_firstSnap == 0 || now - s_lastSnapLog >= 3000) {
+      s_firstSnap = 1;
+      s_lastSnapLog = now;
+      TSFLog(
+          "snap composing=%d preedit_chars=%u cands=%u style_inline=%d pt=%d "
+          "cfg_inline=%d",
+          item.status.composing ? 1 : 0,
+          (unsigned)item.context->preedit.str.length(),
+          (unsigned)item.context->cinfo.candies.size(),
+          item.style.inline_preedit ? 1 : 0, item.style.font_point,
+          config.inline_preedit ? 1 : 0);
+    }
+  }
+
   item.inline_preedit = config.inline_preedit;
   if (!pContext)
     pContext = _pEditSessionContext ? _pEditSessionContext : _GetFocusContext();

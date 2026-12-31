@@ -151,6 +151,64 @@ bool HRimeTSF::_QueryTextExtent(TfEditCookie ec,
       rc.bottom = rc.top + 24;
   }
 
+  // 组合刚建立/布局尚未更新时，Edit 控件的 GetTextExt 偶发返回远在控件之外的旧坐标
+  // （实测地址栏首键返回 y=223..253，而地址栏实际在 y=369..422，导致候选窗飞到窗口上方桌面）。
+  // 结果必须落在当前 view 的 GetScreenExt 可视区域附近；越界时依次用选区矩形和系统光标矩形兜底。
+  RECT viewScreen = {0, 0, 0, 0};
+  const bool hasViewScreen =
+      SUCCEEDED(pContextView->GetScreenExt(&viewScreen)) &&
+      viewScreen.right > viewScreen.left && viewScreen.bottom > viewScreen.top;
+  auto insideView = [&viewScreen, hasViewScreen](const RECT& r) -> bool {
+    if (!hasViewScreen)
+      return true;
+    return r.left >= viewScreen.left - 32 && r.right <= viewScreen.right + 64 &&
+           r.top >= viewScreen.top - 12 && r.bottom <= viewScreen.bottom + 32;
+  };
+  if (!insideView(rc)) {
+    const RECT badRc = rc;
+    bool fixed = false;
+    if (selectionRange != nullptr) {
+      RECT selRc = {0, 0, 0, 0};
+      BOOL selClipped = FALSE;
+      if (SUCCEEDED(pContextView->GetTextExt(ec, selectionRange, &selRc,
+                                            &selClipped))) {
+        selRc = PhysicalTextRect(pContextView, selRc);
+        if (selRc.right <= selRc.left)
+          selRc.right = selRc.left + 2;
+        if (selRc.bottom <= selRc.top)
+          selRc.bottom = selRc.top + 24;
+        if (insideView(selRc)) {
+          rc = selRc;
+          fixed = true;
+        }
+      }
+    }
+    if (!fixed) {
+      GUITHREADINFO gti = {};
+      gti.cbSize = sizeof(gti);
+      if (::GetGUIThreadInfo(::GetCurrentThreadId(), &gti) != FALSE &&
+          gti.hwndCaret != NULL) {
+        POINT pt = {gti.rcCaret.left, gti.rcCaret.top};
+        if (::ClientToScreen(gti.hwndCaret, &pt)) {
+          ::LogicalToPhysicalPointForPerMonitorDPI(gti.hwndCaret, &pt);
+          RECT caretRc = {pt.x, pt.y, pt.x + 2,
+                          pt.y + (gti.rcCaret.bottom > gti.rcCaret.top
+                                      ? gti.rcCaret.bottom - gti.rcCaret.top
+                                      : 24)};
+          if (insideView(caretRc)) {
+            rc = caretRc;
+            fixed = true;
+          }
+        }
+      }
+    }
+    TSFLog("extent fallback fixed=%d raw=[%ld,%ld,%ld,%ld] view=[%ld,%ld,%ld,%ld] "
+           "new=[%ld,%ld,%ld,%ld]",
+           fixed ? 1 : 0, badRc.left, badRc.top, badRc.right, badRc.bottom,
+           viewScreen.left, viewScreen.top, viewScreen.right, viewScreen.bottom,
+           rc.left, rc.top, rc.right, rc.bottom);
+  }
+
   if (_cand && _cand->style().enhanced_position) {
     const HWND hwnd = ::GetForegroundWindow();
     RECT fg = {0};

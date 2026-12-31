@@ -187,6 +187,10 @@ struct UiApp {
     last_pointer: Option<(f32, f32)>,
     pressed_item: Option<usize>,
     logged_show: bool,
+    /// `ui()` 计算出的目标物理位置/尺寸，由 `update()` 在 `ctx.draw` 外统一应用。
+    pending_place: Option<[i32; 4]>,
+    /// 首帧 show 之后再请求一帧重绘，抵消 winit `set_visible(true)` 洗掉的 WS_EX_LAYERED。
+    after_show_repaint: bool,
 }
 
 impl UiApp {
@@ -202,6 +206,8 @@ impl UiApp {
             last_pointer: None,
             pressed_item: None,
             logged_show: false,
+            pending_place: None,
+            after_show_repaint: false,
         }
     }
 }
@@ -405,6 +411,8 @@ fn place_window_physical(hwnd: isize, x: i32, y: i32, w: i32, h: i32, last: &mut
     if changed {
         const HWND_TOPMOST: isize = -1;
         const SWP_NOACTIVATE: u32 = 0x0010;
+        const SWP_NOREDRAW: u32 = 0x0008;
+        const SWP_DEFERERASE: u32 = 0x2000;
         const SWP_NOSENDCHANGING: u32 = 0x0400;
         unsafe {
             SetWindowPos(
@@ -414,7 +422,7 @@ fn place_window_physical(hwnd: isize, x: i32, y: i32, w: i32, h: i32, last: &mut
                 y,
                 w.max(1),
                 h.max(1),
-                SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_NOREDRAW | SWP_DEFERERASE,
             );
         }
         *last = Some([x, y, w, h]);
@@ -522,9 +530,30 @@ impl App for UiApp {
             self.last_placement = None;
             app.show_window(Window::MAIN);
             self.shown = true;
+            self.after_show_repaint = true;
         } else if !visible && self.shown {
             app.hide_window(Window::MAIN);
             self.shown = false;
+            self.logged_show = false;
+        }
+
+        // 在 ctx.draw 之外用原生 SetWindowPos 定位/改尺寸（带 SWP_NOREDRAW），
+        // 避免在 ui() 绘制回调里改 HWND 触发同步 WM_PAINT/WM_ERASEBKGND 重入，
+        // 导致分层窗口透明留白区域短暂显示成不透明黑框。
+        if visible && self.native_hwnd != 0 {
+            if let Some([x, y, w, h]) = self.pending_place {
+                if place_window_physical(
+                    self.native_hwnd,
+                    x,
+                    y,
+                    w,
+                    h,
+                    &mut self.last_placement,
+                ) {
+                    #[cfg(windows)]
+                    bring_to_top(self.native_hwnd);
+                }
+            }
         }
     }
 
@@ -652,18 +681,13 @@ impl App for UiApp {
                 layout::is_inline_preedit(&style)
             ));
         }
-        let changed = place_window_physical(
-            self.native_hwnd,
-            want_x,
-            want_y,
-            phys_w,
-            phys_h,
-            &mut self.last_placement,
-        );
-        let _ = changed;
-        if self.native_hwnd != 0 {
-            #[cfg(windows)]
-            bring_to_top(self.native_hwnd);
+        let desired_place = [want_x, want_y, phys_w, phys_h];
+        self.pending_place = Some(desired_place);
+        // 不在 ui() 里直接 SetWindowPos：这里正处于 CPUI ctx.draw 内部，直接改 HWND 尺寸会
+        // 同步触发 WM_PAINT/WM_ERASEBKGND 重入并冲掉分层位图（四周透明边变纯黑黑框）。
+        // 改由随后到达的 Event::Wake -> App::update() 在绘制外应用，再立即重绘一帧。
+        if self.last_placement != Some(desired_place) {
+            self.shared.wake();
         }
         {
             let mut inner = self.shared.lock();
@@ -751,6 +775,10 @@ impl App for UiApp {
             draw_candidate(p, &plan, &snapshot, hover_local);
             let _ = content;
         });
+        if self.after_show_repaint {
+            self.after_show_repaint = false;
+            ui.request_repaint();
+        }
 
         if let Some(deadline) = deadline {
             let now = Instant::now();

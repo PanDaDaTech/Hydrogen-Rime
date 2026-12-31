@@ -261,9 +261,40 @@ impl Deployer {
 
     fn save(&mut self) {
         match self.save_all() {
-            Ok(()) => self.status = "已保存".to_string(),
+            Ok(()) => {
+                // 文件已落盘，先同步快照，避免部署失败后再点保存漏写文件。
+                self.mark_saved();
+                // 光写 *.custom.yaml 不重编 build/ 也不重载服务端引擎，用户会看到
+                // “显示已保存但方案没换”。与 C++ 旧设置页一致，保存后立即重新部署
+                // （服务端维护结束后 initialize 重载引擎并清空旧会话）。
+                match system::deploy() {
+                    Ok(()) => self.status = "已保存并重新部署生效".to_string(),
+                    Err(err) => {
+                        self.status =
+                            format!("已保存配置，但自动部署失败（请到「算法服务」手动重新部署）：{err}")
+                    }
+                }
+            }
             Err(err) => self.status = format!("保存失败：{err}"),
         }
+    }
+
+    fn mark_saved(&mut self) {
+        self.initial_color_mode = self.color_mode;
+        self.initial_scheme = self.scheme.clone();
+        self.initial_corner_radius = self.corner_radius;
+        self.initial_shadow_radius = self.shadow_radius;
+        self.initial_font_family = self.font_family.clone();
+        self.initial_font_point = self.font_point;
+        for row in &mut self.style_rows {
+            row.initial = row.value.clone();
+        }
+        self.initial_schema_mode = self.schema_mode;
+        self.initial_word_assoc = self.word_assoc;
+        self.initial_user_dict = self.user_dict;
+        self.initial_spelling_hints = self.spelling_hints;
+        self.initial_cmd_ascii = self.cmd_ascii;
+        self.initial_app_schemas = self.app_schemas.clone();
     }
 
     fn save_all(&mut self) -> Result<(), String> {
@@ -371,18 +402,15 @@ impl Deployer {
     /// 方案选择（`default.custom.yaml`）与各方案自己的 `*.custom.yaml` 开关。
     fn save_schema_files(&self) -> Result<(), String> {
         let default_file = self.user_dir.join("default.custom.yaml");
-        let desired: Vec<String> = self
-            .schema_mode
-            .ids()
-            .iter()
-            .map(|id| (*id).to_string())
-            .collect();
-        // 混输还要求五笔排在前面；旧窗口发现顺序反了会在保存时顺手纠正。
-        if self.schema_mode != self.initial_schema_mode || self.schema_mode == SchemaMode::Mixed {
+        // 只在用户主动切换模式时重写 schema_list；没切就一个字不动。
+        // 以前只要处于 Mixed 就会在校验顺序不符时改回五笔在前，把用户手动
+        // 换好的默认拼音方案/自定义顺序在保存其它设置时悄悄冲掉。
+        if self.schema_mode != self.initial_schema_mode {
             let text = std::fs::read_to_string(&default_file).unwrap_or_default();
             let current = schemas::read_schema_list(&text);
-            if self.schema_mode != self.initial_schema_mode || current != desired {
-                let new_text = schemas::write_schema_list(&text, self.schema_mode.ids());
+            let next = self.schema_mode.plan_ids(&current);
+            if current != next {
+                let new_text = schemas::write_schema_list(&text, &next);
                 write_file(&default_file, &new_text).map_err(|err| err.to_string())?;
             }
         }
@@ -780,7 +808,7 @@ impl Deployer {
                             self.status = "方案已选，点「保存」写入".to_string();
                         }
                     });
-                    ui.text("五笔混输以五笔为主方案，拼音（白霜词库）走反查，两种编码都能直接打").muted();
+                    ui.text("五笔混输内嵌白霜拼音词库，五笔码与拼音不用加前缀直接混打；已有混输列表时保留你的方案顺序").muted();
                     ui.row().gap(12).items_center().children(|ui| {
                         ui.text("临时切换");
                         ui.text("Ctrl + `").muted();

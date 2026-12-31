@@ -16,25 +16,6 @@ void LogCompositionFailure(const char* what, HRESULT hr) {
   TSFLog("%s failed hr=0x%08lx", what, (unsigned long)hr);
 }
 
-RECT PhysicalTextRect(ITfContextView* view, RECT rc) {
-  HWND wnd = NULL;
-  if (FAILED(view->GetWnd(&wnd)) || wnd == NULL)
-    return rc;
-  HWND root = ::GetAncestor(wnd, GA_ROOT);
-  if (root == NULL)
-    root = wnd;
-  POINT start = {rc.left, rc.top};
-  POINT end = {rc.right, rc.bottom};
-  if (!::LogicalToPhysicalPointForPerMonitorDPI(root, &start) ||
-      !::LogicalToPhysicalPointForPerMonitorDPI(root, &end))
-    return rc;
-  rc.left = start.x;
-  rc.top = start.y;
-  rc.right = end.x;
-  rc.bottom = end.y;
-  return rc;
-}
-
 // 全角、半角两套都配，中文引号用直引号成对。
 struct AutoPairEntry {
   wchar_t open;
@@ -126,90 +107,105 @@ bool HRimeTSF::_QueryTextExtent(TfEditCookie ec,
   if (FAILED(pContext->GetActiveView(&pContextView)) || pContextView == nullptr)
     return false;
 
+  // GetTextExt 返回的就是屏幕坐标（与上游 Weasel 一致直接下传，不再套
+  // LogicalToPhysicalPointForPerMonitorDPI —— 那函数会把屏幕坐标再缩放/偏移一次）。
   RECT rc = {0, 0, 0, 0};
   BOOL clipped = FALSE;
   if (pContextView->GetTextExt(ec, pRange, &rc, &clipped) != S_OK)
     return false;
 
-  const bool point = !clipped && rc.left == rc.right && rc.top == rc.bottom;
-  if (point) {
-    RECT doc = {0, 0, 0, 0};
-    const bool valid =
-        SUCCEEDED(pContextView->GetScreenExt(&doc)) && doc.right > doc.left &&
-        doc.bottom > doc.top && rc.left >= doc.left && rc.left < doc.right &&
-        rc.top >= doc.top && rc.top < doc.bottom;
-    if (!valid)
-      return false;
+  // 可视范围优先用宿主输入窗口自身的屏幕矩形（地址栏 Edit 的 GetWindowRect），
+  // 而不是宽泛的 ITfContextView::GetScreenExt（后者可能是包含整个 Address Band
+  // 的大矩形，导致控件上方桌面坐标 y=223 也被误判成“在可视区内”）。
+  HWND viewWnd = NULL;
+  RECT viewBox = {0, 0, 0, 0};
+  bool hasViewBox =
+      SUCCEEDED(pContextView->GetWnd(&viewWnd)) && viewWnd != NULL &&
+      ::GetWindowRect(viewWnd, &viewBox) != FALSE &&
+      viewBox.right > viewBox.left && viewBox.bottom > viewBox.top;
+  if (!hasViewBox) {
+    hasViewBox = SUCCEEDED(pContextView->GetScreenExt(&viewBox)) &&
+                 viewBox.right > viewBox.left && viewBox.bottom > viewBox.top;
   }
-  rc = PhysicalTextRect(pContextView, rc);
-  if (point) {
-    rc.bottom = rc.top + 1;
-  } else {
-    if (rc.right < rc.left)
-      rc.right = rc.left;
-    if (rc.bottom <= rc.top)
-      rc.bottom = rc.top + 24;
-  }
-
-  // 组合刚建立/布局尚未更新时，Edit 控件的 GetTextExt 偶发返回远在控件之外的旧坐标
-  // （实测地址栏首键返回 y=223..253，而地址栏实际在 y=369..422，导致候选窗飞到窗口上方桌面）。
-  // 结果必须落在当前 view 的 GetScreenExt 可视区域附近；越界时依次用选区矩形和系统光标矩形兜底。
-  RECT viewScreen = {0, 0, 0, 0};
-  const bool hasViewScreen =
-      SUCCEEDED(pContextView->GetScreenExt(&viewScreen)) &&
-      viewScreen.right > viewScreen.left && viewScreen.bottom > viewScreen.top;
-  auto insideView = [&viewScreen, hasViewScreen](const RECT& r) -> bool {
-    if (!hasViewScreen)
-      return true;
-    return r.left >= viewScreen.left - 32 && r.right <= viewScreen.right + 64 &&
-           r.top >= viewScreen.top - 12 && r.bottom <= viewScreen.bottom + 32;
+  auto normalize = [](RECT& r) {
+    if (r.right < r.left)
+      r.right = r.left;
+    if (r.bottom <= r.top)
+      r.bottom = r.top + 24;
   };
+  normalize(rc);
+  auto insideView = [&viewBox, hasViewBox](const RECT& r) -> bool {
+    if (!hasViewBox)
+      return true;
+    // 水平方向允许候选窗光标略靠左/右，但纵向必须基本落在输入控件范围内
+    // （允许顶部略高 8px、底部延伸 24px），防止飞到地址栏上方的桌面。
+    return r.bottom >= viewBox.top - 8 && r.top <= viewBox.bottom + 24 &&
+           r.right >= viewBox.left - 32 && r.left <= viewBox.right + 32;
+  };
+
   if (!insideView(rc)) {
     const RECT badRc = rc;
-    bool fixed = false;
+    int src = 0;
     if (selectionRange != nullptr) {
       RECT selRc = {0, 0, 0, 0};
       BOOL selClipped = FALSE;
       if (SUCCEEDED(pContextView->GetTextExt(ec, selectionRange, &selRc,
                                             &selClipped))) {
-        selRc = PhysicalTextRect(pContextView, selRc);
-        if (selRc.right <= selRc.left)
-          selRc.right = selRc.left + 2;
-        if (selRc.bottom <= selRc.top)
-          selRc.bottom = selRc.top + 24;
+        normalize(selRc);
         if (insideView(selRc)) {
           rc = selRc;
-          fixed = true;
+          src = 1;
         }
       }
     }
-    if (!fixed) {
+    if (src == 0) {
       GUITHREADINFO gti = {};
       gti.cbSize = sizeof(gti);
       if (::GetGUIThreadInfo(::GetCurrentThreadId(), &gti) != FALSE &&
           gti.hwndCaret != NULL) {
-        POINT pt = {gti.rcCaret.left, gti.rcCaret.top};
-        if (::ClientToScreen(gti.hwndCaret, &pt)) {
-          ::LogicalToPhysicalPointForPerMonitorDPI(gti.hwndCaret, &pt);
-          RECT caretRc = {pt.x, pt.y, pt.x + 2,
-                          pt.y + (gti.rcCaret.bottom > gti.rcCaret.top
-                                      ? gti.rcCaret.bottom - gti.rcCaret.top
-                                      : 24)};
-          if (insideView(caretRc)) {
-            rc = caretRc;
-            fixed = true;
+        // rcCaret 在不同宿主下可能是屏幕坐标也可能是 hwndCaret 客户区坐标，
+        // 两种解释都算出来，取落在控件可视范围内的那一个。
+        const int h = (gti.rcCaret.bottom > gti.rcCaret.top)
+                          ? (gti.rcCaret.bottom - gti.rcCaret.top)
+                          : 24;
+        POINT asScreen = {gti.rcCaret.left, gti.rcCaret.top};
+        RECT r1 = {asScreen.x, asScreen.y, asScreen.x + 2, asScreen.y + h};
+        if (insideView(r1)) {
+          rc = r1;
+          src = 2;
+        } else {
+          POINT pt = asScreen;
+          if (::ClientToScreen(gti.hwndCaret, &pt)) {
+            RECT r2 = {pt.x, pt.y, pt.x + 2, pt.y + h};
+            if (insideView(r2)) {
+              rc = r2;
+              src = 3;
+            }
           }
         }
       }
     }
-    TSFLog("extent fallback fixed=%d raw=[%ld,%ld,%ld,%ld] view=[%ld,%ld,%ld,%ld] "
+    if (src == 0) {
+      // 所有坐标来源都不靠谱时，宁可落在宿主输入框左下角外侧，也绝不返回坏坐标。
+      if (hasViewBox) {
+        rc.left = viewBox.left + 16;
+        rc.right = rc.left + 2;
+        rc.top = viewBox.bottom;
+        rc.bottom = rc.top + 24;
+        src = 4;
+      } else {
+        return false;
+      }
+    }
+    TSFLog("extent fallback src=%d raw=[%ld,%ld,%ld,%ld] view=[%ld,%ld,%ld,%ld] "
            "new=[%ld,%ld,%ld,%ld]",
-           fixed ? 1 : 0, badRc.left, badRc.top, badRc.right, badRc.bottom,
-           viewScreen.left, viewScreen.top, viewScreen.right, viewScreen.bottom,
-           rc.left, rc.top, rc.right, rc.bottom);
+           src, badRc.left, badRc.top, badRc.right, badRc.bottom, viewBox.left,
+           viewBox.top, viewBox.right, viewBox.bottom, rc.left, rc.top, rc.right,
+           rc.bottom);
   }
 
-  if (_cand && _cand->style().enhanced_position) {
+  // 已经有可信的控件内光标矩形时不再做 enhanced_position 二次偏移。
+  if (!hasViewBox && _cand && _cand->style().enhanced_position) {
     const HWND hwnd = ::GetForegroundWindow();
     RECT fg = {0};
     if (hwnd != NULL && ::GetWindowRect(hwnd, &fg)) {

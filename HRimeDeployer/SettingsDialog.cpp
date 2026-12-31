@@ -1936,10 +1936,10 @@ LRESULT SettingsDialog::OnOK(WORD, WORD, HWND, BOOL&) {
   bool ok = settings_->ApplyStylePatches();
   ok = settings_->ApplyColorPatches(original_color_scheme_) && ok;
   // 输入方案与词语联想写的是 rime 自己的文件，不走样式补丁，单独落盘。
-  // 只有真改过（或者混输的列表顺序还是旧的「拼音在前」）才写：每保存一次都
-  // 重写 schema_list，mtime 一变就要重编一次 prism，纯属白等。
+  // 只有真改过模式才写：每保存一次都重写 schema_list 不仅白等重编，
+  // 还会把用户自己排好的默认方案顺序强行改回五笔在前。
   bool redeploy = false;
-  if (schema_mode_ != schema_mode_initial_ || settings_->SchemaOrderStale()) {
+  if (schema_mode_ != schema_mode_initial_) {
     ok = settings_->SetSchemaMode(schema_mode_) && ok;
     redeploy = true;
   }

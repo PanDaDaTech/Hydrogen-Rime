@@ -14,11 +14,12 @@ pub enum SchemaMode {
 }
 
 impl SchemaMode {
-    /// 与旧窗口 `GetSchemaMode` 一致：两个都在是混输，有五笔是五笔，其余算拼音。
+    /// 五笔在内嵌拼音混输后，方案列表里五笔 + 任意其它方案都算混输；
+    /// 其它方案 ID 不硬编码成 rime_mint，用户自换拼音方案也能识别出来。
     pub fn from_ids(ids: &[String]) -> Self {
-        let pinyin = ids.iter().any(|id| id == PINYIN_SCHEMA);
         let wubi = ids.iter().any(|id| id == WUBI_SCHEMA);
-        if pinyin && wubi {
+        let other = ids.iter().any(|id| id != WUBI_SCHEMA);
+        if wubi && other {
             SchemaMode::Mixed
         } else if wubi {
             SchemaMode::Wubi
@@ -27,13 +28,38 @@ impl SchemaMode {
         }
     }
 
-    /// 写进 `schema_list` 的顺序：混输必须五笔在前，rime 拿第一项当默认方案，
-    /// 拼音是挂在五笔方案里反查的（与 `SetSchemaMode` 注释一致）。
-    pub fn ids(self) -> &'static [&'static str] {
+    /// 主动切换模式时生成新的 `schema_list`：
+    /// - 已是混输（列表里已有五笔和至少一个其它方案）时原样保留用户的列表与顺序，
+    ///   绝不把用户刻意排在前面的默认拼音方案改回五笔在前，也不丢额外方案；
+    /// - 从纯拼音切混输时保留当前拼音方案 ID（不一定是 rime_mint），排在五笔后面。
+    pub fn plan_ids(self, current: &[String]) -> Vec<String> {
+        let has_wubi = current.iter().any(|id| id == WUBI_SCHEMA);
+        let others: Vec<String> = current
+            .iter()
+            .filter(|id| id.as_str() != WUBI_SCHEMA)
+            .cloned()
+            .collect();
         match self {
-            SchemaMode::Pinyin => &[PINYIN_SCHEMA],
-            SchemaMode::Wubi => &[WUBI_SCHEMA],
-            SchemaMode::Mixed => &[WUBI_SCHEMA, PINYIN_SCHEMA],
+            SchemaMode::Wubi => vec![WUBI_SCHEMA.to_string()],
+            SchemaMode::Pinyin => {
+                if let Some(first) = others.into_iter().next() {
+                    vec![first]
+                } else {
+                    vec![PINYIN_SCHEMA.to_string()]
+                }
+            }
+            SchemaMode::Mixed => {
+                if has_wubi && !others.is_empty() {
+                    return current.to_vec();
+                }
+                let mut out = vec![WUBI_SCHEMA.to_string()];
+                if others.is_empty() {
+                    out.push(PINYIN_SCHEMA.to_string());
+                } else {
+                    out.extend(others);
+                }
+                out
+            }
         }
     }
 }
@@ -57,7 +83,7 @@ pub fn read_schema_list(text: &str) -> Vec<String> {
 
 /// 只替换 `patch:` 段里的 `schema_list` 块（连同它下面的列表项）；没有就插到
 /// `patch:` 段末尾；连 `patch:` 都没有就在文件末尾补一个。换行统一成 CRLF。
-pub fn write_schema_list(text: &str, ids: &[&str]) -> String {
+pub fn write_schema_list<S: AsRef<str>>(text: &str, ids: &[S]) -> String {
     let mut lines: Vec<String> = split_lines(text)
         .iter()
         .map(|line| (*line).to_string())
@@ -90,10 +116,10 @@ pub fn write_schema_list(text: &str, ids: &[&str]) -> String {
     join_crlf(lines)
 }
 
-fn schema_block(ids: &[&str]) -> Vec<String> {
+fn schema_block<S: AsRef<str>>(ids: &[S]) -> Vec<String> {
     let mut block = vec!["  schema_list:".to_string()];
     for id in ids {
-        block.push(format!("    - schema: {id}"));
+        block.push(format!("    - schema: {}", id.as_ref()));
     }
     block
 }
@@ -151,11 +177,40 @@ mod tests {
             SchemaMode::Mixed
         );
         assert_eq!(SchemaMode::from_ids(&[]), SchemaMode::Pinyin);
-        // 混输写出来五笔在前
+        // 用户自换拼音方案 ID 时，五笔 + 其它方案也是混输，不是纯五笔。
         assert_eq!(
-            SchemaMode::Mixed.ids(),
-            &["wubi86_jidian", "rime_mint"]
+            SchemaMode::from_ids(&ids(&["wubi86_jidian", "my_pinyin"])),
+            SchemaMode::Mixed
         );
+        assert_eq!(
+            SchemaMode::from_ids(&ids(&["my_pinyin"])),
+            SchemaMode::Pinyin
+        );
+    }
+
+    #[test]
+    fn plan_ids_respects_user_order_and_custom_pinyin() {
+        // 已混输且用户把拼音排第一：原样保留，绝不改回五笔在前。
+        let pinyin_first = ids(&["rime_mint", "wubi86_jidian"]);
+        assert_eq!(SchemaMode::Mixed.plan_ids(&pinyin_first), pinyin_first);
+        // 带额外方案的原列表也不丢项。
+        let with_extra = ids(&["my_pinyin", "wubi86_jidian", "other"]);
+        assert_eq!(SchemaMode::Mixed.plan_ids(&with_extra), with_extra);
+        // 从纯拼音（自定义方案 ID）切混输：保留该拼音方案 ID。
+        assert_eq!(
+            SchemaMode::Mixed.plan_ids(&ids(&["my_pinyin"])),
+            ids(&["wubi86_jidian", "my_pinyin"])
+        );
+        assert_eq!(
+            SchemaMode::Mixed.plan_ids(&[]),
+            ids(&["wubi86_jidian", "rime_mint"])
+        );
+        // 从混输切纯拼音：若用户把自定义拼音放第一位就取它，否则取列表里非五笔的第一项。
+        assert_eq!(
+            SchemaMode::Pinyin.plan_ids(&ids(&["wubi86_jidian", "my_pinyin"])),
+            ids(&["my_pinyin"])
+        );
+        assert_eq!(SchemaMode::Wubi.plan_ids(&pinyin_first), ids(&["wubi86_jidian"]));
     }
 
     #[test]

@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string>
+#include <vector>
 
 UIStyleSettings::UIStyleSettings() {
   api_ = (RimeLeversApi*)rime_get_api()->find_module("levers")->get_api();
@@ -830,18 +832,18 @@ UIStyleSettings::SchemaMode UIStyleSettings::GetSchemaMode() {
     return SchemaMode::kMixed;
   RimeSchemaList selected = {0};
   api_->get_selected_schema_list(handle.settings, &selected);
-  bool pinyin = false;
+  bool other = false;
   bool wubi = false;
   for (size_t i = 0; i < selected.size; ++i) {
     const char* id = selected.list[i].schema_id;
     if (!id)
       continue;
-    if (!strcmp(id, kPinyinSchemaId))
-      pinyin = true;
-    else if (!strcmp(id, kWubiSchemaId))
+    if (!strcmp(id, kWubiSchemaId))
       wubi = true;
+    else
+      other = true;
   }
-  if (pinyin && wubi)
+  if (wubi && other)
     return SchemaMode::kMixed;
   if (wubi)
     return SchemaMode::kWubi;
@@ -852,18 +854,46 @@ bool UIStyleSettings::SetSchemaMode(SchemaMode mode) {
   SwitcherHandle handle;
   if (!OpenSwitcher(api_, &handle))
     return false;
-  // 混输必须把五笔排在最前：rime 只用第一项作为默认方案，而「混打」是靠
-  // 五笔方案里的 abc_segmentor.extra_tags + reverse_lookup 反查拼音实现的。
-  // 反过来（拼音在前）用户只会得到纯拼音，UI 上写着混输却怎么打都不出五笔。
-  const char* selection[2] = {nullptr, nullptr};
-  int count = 0;
+  RimeSchemaList cur = {0};
+  api_->get_selected_schema_list(handle.settings, &cur);
+  std::vector<std::string> curIds;
+  bool hasWubi = false;
+  std::string firstOther;
+  for (size_t i = 0; i < cur.size; ++i) {
+    if (cur.list && cur.list[i].schema_id) {
+      const char* id = cur.list[i].schema_id;
+      curIds.push_back(id);
+      if (!strcmp(id, kWubiSchemaId))
+        hasWubi = true;
+      else if (firstOther.empty())
+        firstOther = id;
+    }
+  }
+  // 混输依赖五笔方案内嵌的拼音混输（abc 段同时打 rime_mint 标签），不再要求
+  // 五笔必须排第一。若当前列表已经同时有五笔和其它（拼音）方案，保留用户
+  // 自己排的顺序与额外方案；否则按五笔在前 + 当前拼音方案补齐。
+  if (mode == SchemaMode::kMixed && hasWubi && curIds.size() >= 2) {
+    std::vector<const char*> ptrs;
+    for (const auto& s : curIds)
+      ptrs.push_back(s.c_str());
+    if (!api_->select_schemas(handle.settings, ptrs.data(),
+                              static_cast<int>(ptrs.size())))
+      return false;
+    return api_->save_settings(
+        reinterpret_cast<RimeCustomSettings*>(handle.settings));
+  }
+  std::vector<std::string> ids;
   if (mode == SchemaMode::kWubi || mode == SchemaMode::kMixed)
-    selection[count++] = kWubiSchemaId;
+    ids.push_back(kWubiSchemaId);
   if (mode == SchemaMode::kPinyin || mode == SchemaMode::kMixed)
-    selection[count++] = kPinyinSchemaId;
-  if (!count)
+    ids.push_back(firstOther.empty() ? std::string(kPinyinSchemaId) : firstOther);
+  if (ids.empty())
     return false;
-  if (!api_->select_schemas(handle.settings, selection, count))
+  std::vector<const char*> ptrs;
+  for (const auto& s : ids)
+    ptrs.push_back(s.c_str());
+  if (!api_->select_schemas(handle.settings, ptrs.data(),
+                            static_cast<int>(ptrs.size())))
     return false;
   return api_->save_settings(
       reinterpret_cast<RimeCustomSettings*>(handle.settings));

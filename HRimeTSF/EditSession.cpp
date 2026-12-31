@@ -2,6 +2,7 @@
 #include "HRimeTSF.h"
 #include "CandidateList.h"
 #include "ResponseParser.h"
+#include <HRimeUtility.h>
 
 #include <cwchar>
 #include <cwctype>
@@ -129,17 +130,25 @@ bool HRimeTSF::_CaptureResponse(com_ptr<ITfContext> pContext) {
     static DWORD s_firstSnap = 0;
     static DWORD s_lastSnapLog = 0;
     const DWORD now = GetTickCount();
-    if (s_firstSnap == 0 || now - s_lastSnapLog >= 3000) {
+    // 上屏或组合开始时必记一笔（带方案 id、ascii 开关、首个候选与上屏词），
+    // 平时 500ms 节流，避免排查“混输为什么上屏这个词”时日志被节流吞掉。
+    if (s_firstSnap == 0 || !item.commit.empty() ||
+        (item.status.composing && now - s_lastSnapLog >= 500)) {
       s_firstSnap = 1;
       s_lastSnapLog = now;
+      // 转 UTF-8 用 %s 输出：MSVC 默认 C locale 下 %ls 遇到中文会转换失败。
+      const std::string sSchema = wtou8(item.status.schema_id.substr(0, 32));
+      const std::string sPre = wtou8(item.context->preedit.str.substr(0, 24));
+      const std::string sCommit = wtou8(item.commit.substr(0, 16));
+      const std::string sC0 =
+          item.context->cinfo.candies.empty()
+              ? std::string()
+              : wtou8(item.context->cinfo.candies[0].str.substr(0, 8));
       TSFLog(
-          "snap composing=%d preedit_chars=%u cands=%u style_inline=%d pt=%d "
-          "cfg_inline=%d",
-          item.status.composing ? 1 : 0,
-          (unsigned)item.context->preedit.str.length(),
-          (unsigned)item.context->cinfo.candies.size(),
-          item.style.inline_preedit ? 1 : 0, item.style.font_point,
-          config.inline_preedit ? 1 : 0);
+          "snap schema=%s ascii=%d comp=%d pre=%s commit=%s cands=%u c0=%s",
+          sSchema.c_str(), item.status.ascii_mode ? 1 : 0,
+          item.status.composing ? 1 : 0, sPre.c_str(), sCommit.c_str(),
+          (unsigned)item.context->cinfo.candies.size(), sC0.c_str());
     }
   }
 

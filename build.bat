@@ -379,6 +379,10 @@ rem ---------------------------------------------------------------------------
   set oh_my_rime=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime
   if exist "%oh_my_rime%\dicts" xcopy /e /i /y /q "%oh_my_rime%\dicts" "output\data\dicts" >nul
   if exist "%oh_my_rime%\lua" xcopy /e /i /y /q "%oh_my_rime%\lua" "output\data\lua" >nul
+  rem opencc 里的 emoji.json / emoji.txt 等是 oh-my-rime 自带的，librime 预编译包
+  rem 里没有；plum full 配方不一定带上 opencc 目录，这里从克隆目录补齐，
+  rem 后面 trim_data.ps1 会把 opencc 精简到方案实际引用的几张表。
+  if exist "%oh_my_rime%\opencc" xcopy /e /i /y /q "%oh_my_rime%\opencc" "output\data\opencc" >nul
   rem 仅打包薄荷拼音与五笔86，其余方案全部移除
   del /q output\data\double_pinyin.schema.yaml output\data\double_pinyin_abc.schema.yaml output\data\double_pinyin_flypy.schema.yaml output\data\double_pinyin_mspy.schema.yaml output\data\double_pinyin_sogou.schema.yaml output\data\double_pinyin_ziguang.schema.yaml 2>nul
   del /q output\data\t9.schema.yaml 2>nul
@@ -405,15 +409,8 @@ rem ---------------------------------------------------------------------------
   del /q output\data\dicts\rime_mint.chars.dict.yaml output\data\dicts\rime_mint.base.dict.yaml output\data\dicts\rime_mint.correlation.dict.yaml output\data\dicts\rime_mint.compatible.dict.yaml output\data\dicts\rime_mint.places.dict.yaml output\data\dicts\rime_mint.ext.dict.yaml 2>nul
   del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt output\data\dicts\rime_ice.others.dict.yaml 2>nul
   del /q output\data\dicts\wubi98_base.dict.yaml 2>nul
-  rem enable wubi <-> pinyin mixed input: let abc_segmentor also tag rime_mint
-  if exist output\data\wubi86_jidian.schema.yaml (
-    >> output\data\wubi86_jidian.schema.yaml (
-      echo.
-      echo abc_segmentor:
-      echo   extra_tags:
-      echo     - rime_mint
-    )
-  )
+  rem wubi <-> pinyin mixed input 的 abc_segmentor.extra_tags 与 rime_mint
+  rem 翻译器 tags 统一由 resource/trim_data.ps1 写入，避免两处各写一份。
   rem 上游 oh-my-rime 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
   rem 只读 hrime.yaml，那份留着没人读、还容易被当成有效配置去改，直接删掉。
   if exist output\data\weasel.yaml del /q output\data\weasel.yaml

@@ -97,8 +97,9 @@ DWORD ReadPipeOnce(HANDLE pipe,
     throw static_cast<DWORD>(::GetLastError());
   OVERLAPPED ov{};
   ov.hEvent = hEvent;
-  DWORD read_bytes = 0;
-  BOOL ok = ::ReadFile(pipe, buf, size, &read_bytes, &ov);
+  // OVERLAPPED 句柄上系统不会回填 lpNumberOfBytesRead，必须传 NULL 并用
+  // GetOverlappedResult 取真实字节数，否则同步读返回 TRUE 时字节数仍是 0。
+  BOOL ok = ::ReadFile(pipe, buf, size, NULL, &ov);
   DWORD err = ok ? ERROR_SUCCESS : ::GetLastError();
   if (!ok && err == ERROR_IO_PENDING) {
     DWORD wait_ms = (timeoutMs == 0) ? INFINITE : timeoutMs;
@@ -109,22 +110,19 @@ DWORD ReadPipeOnce(HANDLE pipe,
       throw static_cast<DWORD>(ERROR_TIMEOUT);
     }
   }
-  if (!ok) {
-    // 不论同步 ERROR_MORE_DATA 还是异步完成后，统一取真实传输字节数与最终错误。
-    DWORD transferred = 0;
-    BOOL got = ::GetOverlappedResult(pipe, &ov, &transferred, FALSE);
-    read_bytes = transferred;
-    err = got ? ERROR_SUCCESS : ::GetLastError();
-  }
+  DWORD transferred = 0;
+  BOOL got = ::GetOverlappedResult(pipe, &ov, &transferred, FALSE);
+  err = got ? ERROR_SUCCESS : ::GetLastError();
   ::CloseHandle(hEvent);
-  if (!ok) {
+  if (!got) {
     if (err == ERROR_MORE_DATA) {
       *more_data = TRUE;
-      return read_bytes;
+      return transferred;
     }
     throw err ? err : static_cast<DWORD>(ERROR_READ_FAULT);
   }
-  return read_bytes;
+  (void)ok;
+  return transferred;
 }
 
 }  // namespace
@@ -156,10 +154,10 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe,
       _ThrowLastError;
     OVERLAPPED ov{};
     ov.hEvent = hEvent;
-    DWORD lwritten = 0;
+    // 同样通过 GetOverlappedResult 取字节数，避免同步写成功但 lwritten 为 0 误判。
     BOOL success = ::WriteFile(pipe, b + written_total,
-                               static_cast<DWORD>(s - written_total),
-                               &lwritten, &ov);
+                               static_cast<DWORD>(s - written_total), NULL,
+                               &ov);
     DWORD err = success ? ERROR_SUCCESS : ::GetLastError();
     if (!success && err == ERROR_IO_PENDING) {
       DWORD wait_ms = (timeoutMs == 0) ? INFINITE : timeoutMs;
@@ -167,18 +165,17 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe,
         ::CancelIoEx(pipe, &ov);
         ::WaitForSingleObject(hEvent, 1000);
         ::CloseHandle(hEvent);
-        _FinalizePipe(*_GetPipeHandle());
         _ThrowCode(ERROR_TIMEOUT);
       }
-      success = ::GetOverlappedResult(pipe, &ov, &lwritten, FALSE);
-      err = success ? ERROR_SUCCESS : ::GetLastError();
     }
+    DWORD lwritten = 0;
+    success = ::GetOverlappedResult(pipe, &ov, &lwritten, FALSE);
+    err = success ? ERROR_SUCCESS : ::GetLastError();
     ::CloseHandle(hEvent);
     if (!success || lwritten == 0)
       throw (err ? err : static_cast<DWORD>(ERROR_WRITE_FAULT));
     written_total += lwritten;
   }
-  ::FlushFileBuffers(pipe);
   return written_total;
 }
 

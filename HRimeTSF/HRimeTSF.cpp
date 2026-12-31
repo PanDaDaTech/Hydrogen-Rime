@@ -390,19 +390,27 @@ void HRimeTSF::_EnsureServerRunning() {
 }
 
 bool HRimeTSF::_EnsureServerConnected() {
+  // 会话与管道都在就直接发按键，省掉每键一次 Echo 往返。
+  if (m_client.IsSessionActive())
+    return true;
+
   if (InServerBackoff())
     return false;
 
-  if (m_client.Echo())
-    return true;
+  if (m_client.IsConnected()) {
+    m_client.StartSession();
+    if (m_client.Echo())
+      return true;
+  }
+
   _Reconnect();
   if (m_client.Echo()) {
     TSFLog("ensure: connected after reconnect");
     return true;
   }
 
-  TSFLog("ensure: unreachable after reconnect, backoff 2s");
-  EnterServerBackoff(2);
+  TSFLog("ensure: unreachable after reconnect, backoff 1s");
+  EnterServerBackoff(1);
   _EnsureServerRunning();
   return false;
 }

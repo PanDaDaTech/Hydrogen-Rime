@@ -197,7 +197,7 @@ LRESULT ClientImpl::_SendMessage(HRIME_IPC_COMMAND Msg,
   try {
     PipeMessage req{Msg, wParam, lParam};
     return channel.Transact(req);
-  } catch (DWORD /* ex */) {
+  } catch (...) {
     return 0;
   }
 }
@@ -279,6 +279,14 @@ void Client::TrayCommand(UINT menuId) {
 
 bool Client::Echo() {
   return m_pImpl->Echo();
+}
+
+bool Client::IsConnected() const {
+  return m_pImpl->IsConnected();
+}
+
+bool Client::IsSessionActive() const {
+  return m_pImpl->IsSessionActive();
 }
 
 bool Client::GetResponseData(ResponseHandler handler) {

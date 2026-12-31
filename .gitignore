@@ -59,3 +59,5 @@ arm64x_wrapper/*.lib
 arm64x_wrapper/*.exp
 # Rust 迁移工作区
 rust/target/
+
+.workbuddy/

@@ -204,14 +204,9 @@ class PipeChannel : public PipeChannelBase {
     try {
       _WritePipe(pipe, data_sz, pbuff, io_timeout_ms_);
     } catch (...) {
+      // 写失败时部分字节可能已被服务端消费，不能换管道静默重发；句柄由 Transact 统一关闭。
       ClearBufferStream();
-      _Reconnect();
-      try {
-        _WritePipe(*_GetPipeHandle(), data_sz, pbuff, io_timeout_ms_);
-      } catch (...) {
-        ClearBufferStream();
-        throw;
-      }
+      throw;
     }
     ClearBufferStream();
   }

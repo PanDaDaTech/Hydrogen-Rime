@@ -18,7 +18,8 @@ $schemas = @('rime_mint.schema.yaml', 'wubi86_jidian.schema.yaml')
 
 # Top-level blocks that belong to dropped schemes or dropped reverse lookups.
 $blocks = @('wubi98_mint', 'stroke', 'radical_reverse_lookup', 'reverse_lookup',
-            'melt_eng', 'cn_en', 'reduce_english_filter')
+            'melt_eng', 'cn_en', 'reduce_english_filter', 'lua_translator',
+            'lua_filter')
 
 # Dependency entries, segmentors, translators and filters pointing at dropped
 # parts. radical_reverse_lookup is the translator that consumed radical_pinyin.
@@ -53,8 +54,8 @@ foreach ($name in $schemas) {
   $text = [regex]::Replace($text, "(?m)^[ \t]*-[ \t]+[A-Za-z_]+@($dropped)\b.*\r?\n", '')
   $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+table_translator@(melt_eng|cn_en)\b.*\r?\n', '')
 
-  # English-only lua filters: nothing left for them to work on.
-  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+lua_filter@\*(autocap_filter|reduce_english_filter)\b.*\r?\n', '')
+  # 内置 librime 未编译 librime-lua 插件，所有 lua_translator / lua_filter 引用一律剥掉。
+  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+lua_(translator|filter)(?:@\S+)?[^\r\n]*\r?\n', '')
 
   # Drop recognizer patterns that point at the removed reverse-lookup tags.
   $text = [regex]::Replace($text, '(?m)^[ \t]+(wubi98_mint|stroke|radical_lookup):[ \t]*".*"[ \t]*\r?\n', '')
@@ -148,5 +149,5 @@ $junk = @(
 foreach ($rel in $junk) {
   Remove-Item -LiteralPath (Join-Path $DataDir $rel) -Force -ErrorAction SilentlyContinue
 }
-Remove-Item -LiteralPath (Join-Path $DataDir 'lua/aux_code') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $DataDir 'lua') -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output 'removed unused data files'

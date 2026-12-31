@@ -7,6 +7,10 @@
 static hrime::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
+static WPARAM s_lastTestDownVk = 0;
+static DWORD s_lastTestDownTick = 0;
+static WPARAM s_lastTestUpVk = 0;
+static DWORD s_lastTestUpTick = 0;
 
 static bool IsContextWritable(ITfContext* context) {
   if (!context)
@@ -121,6 +125,8 @@ STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
     return S_OK;
   }
   _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
+  s_lastTestDownVk = wParam;
+  s_lastTestDownTick = GetTickCount();
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
@@ -139,6 +145,10 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
   if (_fTestKeyDownPending) {
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
+  } else if (s_lastTestDownVk == wParam &&
+             GetTickCount() - s_lastTestDownTick < 500) {
+    // 同一按键刚在 OnTestKeyDown 处理过且未被吞，不再二次发给服务端。
+    *pfEaten = FALSE;
   } else {
     _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
@@ -159,6 +169,8 @@ STDMETHODIMP HRimeTSF::OnTestKeyUp(ITfContext* pContext,
     return S_OK;
   }
   _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
+  s_lastTestUpVk = wParam;
+  s_lastTestUpTick = GetTickCount();
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
@@ -177,6 +189,9 @@ STDMETHODIMP HRimeTSF::OnKeyUp(ITfContext* pContext,
   if (_fTestKeyUpPending) {
     _fTestKeyUpPending = FALSE;
     *pfEaten = TRUE;
+  } else if (s_lastTestUpVk == wParam &&
+             GetTickCount() - s_lastTestUpTick < 500) {
+    *pfEaten = FALSE;
   } else {
     _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }

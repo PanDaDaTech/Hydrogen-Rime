@@ -156,6 +156,9 @@ STDMETHODIMP HRimeTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP HRimeTSF::Deactivate() {
+  TSFLog("deactivate tid=%lu", (unsigned long)GetCurrentThreadId());
+  _testDownValid = false;
+  _lastUpValid = false;
   _ClearPendingResponses();
   {
     std::lock_guard<std::mutex> lock(_pendingMutex);

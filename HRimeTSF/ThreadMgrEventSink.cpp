@@ -9,8 +9,47 @@ STDMETHODIMP HRimeTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
   return S_OK;
 }
 
+static std::wstring ContextWndChain(ITfDocumentMgr* pDocMgr) {
+  std::wstring chain;
+  if (!pDocMgr)
+    return chain;
+  com_ptr<ITfContext> pContext;
+  if (FAILED(pDocMgr->GetTop(&pContext)) || !pContext)
+    return chain;
+  com_ptr<ITfContextView> view;
+  if (FAILED(pContext->GetActiveView(&view)) || !view)
+    return chain;
+  HWND wnd = NULL;
+  if (FAILED(view->GetWnd(&wnd)) || !wnd)
+    return chain;
+  for (int depth = 0; wnd && depth < 8; ++depth) {
+    wchar_t cls[128] = {0};
+    ::GetClassNameW(wnd, cls, 128);
+    if (!chain.empty())
+      chain += L">";
+    chain += cls;
+    wnd = ::GetParent(wnd);
+  }
+  return chain;
+}
+
 STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                   ITfDocumentMgr* pDocMgrPrevFocus) {
+  com_ptr<ITfContext> topCtx;
+  ITfContext* topPtr = nullptr;
+  if (pDocMgrFocus) {
+    if (SUCCEEDED(pDocMgrFocus->GetTop(&topCtx)) && topCtx != nullptr)
+      topPtr = topCtx.p;
+  }
+  const bool sameAsEditSession =
+      (topPtr != nullptr && _pEditSessionContext != nullptr &&
+       topPtr == _pEditSessionContext.p);
+  const std::wstring chain = ContextWndChain(pDocMgrFocus);
+  TSFLog("doc focus ctx=%p edit_ctx=%p same=%d comp=%d chain=%ls tid=%lu",
+         (void*)topPtr, (void*)_pEditSessionContext.p,
+         sameAsEditSession ? 1 : 0, _status.composing ? 1 : 0, chain.c_str(),
+         (unsigned long)GetCurrentThreadId());
+
   _InitTextEditSink(pDocMgrFocus);
 
   com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
@@ -18,8 +57,10 @@ STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
   if ((nullptr != pTfContext) &&
       SUCCEEDED(pTfContext->GetDocumentMgr(&pCandidateListDocumentMgr))) {
     if (pCandidateListDocumentMgr != pDocMgrFocus) {
-      _HideUI();
-    } else {
+      // 组合正在当前文档上下文上显示时，不因宿主临时 document 切换误隐藏候选窗。
+      if (!sameAsEditSession)
+        _HideUI();
+    } else if (_status.composing) {
       _ShowUI();
     }
   }

@@ -248,6 +248,26 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
     }
   }
 
+  // 相邻「非上屏、非强制结束、同内联模式」的拼音快照只落最后一条：
+  // 避免在一把写锁内把一串过期拼音状态逐个 SetText 到宿主文本框（搜索建议/撤销栈
+  // 会因此打乱组合范围，留下漏字或空格分隔的裸字母）。
+  {
+    std::vector<PendingResponse> coalesced;
+    coalesced.reserve(batch.size());
+    for (size_t i = 0; i < batch.size(); ++i) {
+      const auto& cur = batch[i];
+      if (!cur.force_end && cur.commit.empty() && i + 1 < batch.size()) {
+        const auto& nxt = batch[i + 1];
+        if (!nxt.force_end && nxt.commit.empty() &&
+            nxt.non_inline_ui_preedit == cur.non_inline_ui_preedit) {
+          continue;
+        }
+      }
+      coalesced.push_back(std::move(batch[i]));
+    }
+    batch.swap(coalesced);
+  }
+
   // 跨输入框（如地址栏 -> 搜索栏）残留的 TSF 组合不可直接复用，先丢弃本地引用，
   // 避免拿旧 context 的 range 到新 context 里 SetText / GetTextExt。
   if (ctx && _IsComposing() && _pCompositionContext != nullptr &&

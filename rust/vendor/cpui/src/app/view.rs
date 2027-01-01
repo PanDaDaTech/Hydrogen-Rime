@@ -827,6 +827,12 @@ impl View {
         }
         let parent = self.parent.as_ref().and_then(|(_, parent)| parent.upgrade());
         platform::show_window(window, self.options.focused, parent.as_deref());
+        #[cfg(windows)]
+        if self.options.transparent {
+            // set_visible 会按 WindowFlags 洗掉 WS_EX_LAYERED；在 window_changed 重投
+            // 位图前先补回分层样式，配合调用方的防擦背景处理杜绝中间态黑框。
+            platform::ensure_layered_style(window);
+        }
         if std::mem::take(&mut self.focus_on_show) {
             platform::focus_window(window, None);
         }

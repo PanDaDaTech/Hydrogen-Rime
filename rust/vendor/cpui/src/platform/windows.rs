@@ -76,6 +76,19 @@ pub(crate) fn ensure_overlay_exstyle(window: &winit::window::Window) {
     }
 }
 
+/// Adds `WS_EX_LAYERED` back without clearing other bits (winit's `set_visible` drops it).
+pub(crate) fn ensure_layered_exstyle(window: &winit::window::Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, SetWindowLongW, WS_EX_LAYERED};
+    let Some(h) = hwnd(window) else { return };
+    // SAFETY: `h` is a live window handle owned by this thread.
+    unsafe {
+        let cur = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if cur & WS_EX_LAYERED == 0 {
+            SetWindowLongW(h, GWL_EXSTYLE, (cur | WS_EX_LAYERED) as i32);
+        }
+    }
+}
+
 /// Sets the process's `AppUserModelID`, by which the taskbar groups its windows.
 pub(crate) fn set_app_id(id: &str) {
     let id: Vec<u16> = id.encode_utf16().chain([0]).collect();

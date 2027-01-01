@@ -540,6 +540,13 @@ pub(crate) fn show_window(window: &Window, focused: bool, parent: Option<&Window
     }
 }
 
+/// Restores `WS_EX_LAYERED` immediately after `set_visible(true)` stripped it, so the
+/// window never stays non-layered between showing and presenting the layered bitmap.
+#[cfg(windows)]
+pub(crate) fn ensure_layered_style(window: &Window) {
+    windows::ensure_layered_exstyle(window);
+}
+
 /// Moves `window` to `position`; one not yet shown shows there.
 #[cfg_attr(
     not(all(unix, not(any(target_vendor = "apple", target_os = "android")))),

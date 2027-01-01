@@ -252,8 +252,9 @@ unsafe extern "system" {
     fn GetWindow(hwnd: *mut std::ffi::c_void, cmd: u32) -> *mut std::ffi::c_void;
     fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
     fn GetClassNameW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max: i32) -> i32;
-    fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
     fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, value: i32) -> i32;
+    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
     fn SetWindowPos(
         hwnd: *mut std::ffi::c_void,
         insert_after: *mut std::ffi::c_void,
@@ -476,6 +477,42 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn SetWindowSubclass(
+        hwnd: *mut std::ffi::c_void,
+        callback: Option<
+            unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize, usize, usize) -> isize,
+        >,
+        subclass_id: usize,
+        data: usize,
+    ) -> i32;
+    fn DefSubclassProc(
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn no_erase_subclass(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _subclass_id: usize,
+    _data: usize,
+) -> isize {
+    // WM_ERASEBKGND：分层窗口位图只由 UpdateLayeredWindow 提交，禁止系统擦背景色，
+    // 避免样式/可见性切换瞬间以非分层方式擦出黑底造成黑闪。
+    if msg == 0x0014 {
+        return 1;
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
 /// 关掉窗口的 DWM 过渡动画：候选窗只是跟着光标出现/消失，不需要淡入淡出。
 /// 在窗口第一次显示前调用（TSF 输入里每次显示都做动画会很碍眼）。
 #[cfg(windows)]
@@ -545,7 +582,17 @@ impl App for UiApp {
                     self.native_hwnd = hwnd;
                     self.shared.hwnd.store(hwnd, Ordering::SeqCst);
                     #[cfg(windows)]
-                    disable_dwm_transitions(hwnd);
+                    {
+                        disable_dwm_transitions(hwnd);
+                        unsafe {
+                            SetWindowSubclass(
+                                hwnd as *mut std::ffi::c_void,
+                                Some(no_erase_subclass),
+                                0x4852_494d,
+                                0,
+                            );
+                        }
+                    }
                     self.hwnd_ready = true;
                 }
             }
@@ -802,6 +849,12 @@ impl App for UiApp {
             return;
         }
         let mut swp_ok = 1;
+        // Win32 owner 与 main 分支 CreateWindowEx(..., parent) 对齐：owned 弹窗在 Z 序上
+        // 始终高于其 owner，无 owner 的置顶窗会被 SearchApp / TextInputHost 的高阶置顶窗盖住。
+        // 注意这里绝不主动 ShowWindow：尺寸变化的首帧 CPUI 会故意延迟 show，等下一帧按新尺寸
+        // 画好分层位图再显示；提前强行 ShowWindow 会把尚未提交位图的窗口拉出来造成黑闪。
+        let want_owner = normalize_owner(self.shared.owner.load(Ordering::SeqCst));
+        let cur_owner = unsafe { GetWindowLongPtrW(hwnd, -8) }; // GWLP_HWNDPARENT = -8
         unsafe {
             // 只往扩展样式补位（TOPMOST | TOOLWINDOW | NOACTIVATE），绝不清除 WS_EX_LAYERED。
             let ex = GetWindowLongW(hwnd, -20) as u32;
@@ -809,9 +862,12 @@ impl App for UiApp {
             if want_ex != ex {
                 SetWindowLongW(hwnd, -20, want_ex as i32);
             }
-            if IsWindowVisible(hwnd) == 0 {
-                ShowWindow(hwnd, 8); // SW_SHOWNA：显示但不激活、不抢输入焦点
-                crate::log_ui("after-frame recovered hidden window with SW_SHOWNA");
+            if cur_owner != want_owner {
+                SetWindowLongPtrW(hwnd, -8, want_owner);
+                crate::log_ui(&format!(
+                    "after-frame set GWLP_HWNDPARENT 0x{:x} -> 0x{:x}",
+                    cur_owner as usize, want_owner as usize
+                ));
             }
             if let Some((want_x, want_y)) = self.last_want_pos {
                 // HWND_TOP(0) 移到置顶组内部最顶端（HWND_TOPMOST 对已置顶窗口不改 Z 序）。
@@ -839,12 +895,15 @@ impl App for UiApp {
             let (above_n, above_list) = windows_above_us(hwnd, &r);
             let (input_phys, cands, composing) = self.last_dbg_info;
             let (want_x, want_y) = self.last_want_pos.unwrap_or((r.left, r.top));
+            let cur_own = unsafe { GetWindowLongPtrW(hwnd, -8) };
             crate::log_ui(&format!(
-                "win-state(after) hwnd=0x{:x} vis32={} swp={} ex={:x} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
+                "win-state(after) hwnd=0x{:x} vis32={} swp={} ex={:x} own=0x{:x} wown=0x{:x} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
                 hwnd_val as usize,
                 vis32,
                 swp_ok,
                 exstyle,
+                cur_own as usize,
+                want_owner as usize,
                 above_n,
                 above_list,
                 r.left,

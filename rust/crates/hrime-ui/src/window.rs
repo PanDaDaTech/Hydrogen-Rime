@@ -239,6 +239,10 @@ unsafe extern "system" {
     fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
     fn MonitorFromPoint(point: WinPoint, flags: u32) -> *mut std::ffi::c_void;
     fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut MonitorInfo) -> i32;
+    fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
+    fn GetTopWindow(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn GetWindow(hwnd: *mut std::ffi::c_void, cmd: u32) -> *mut std::ffi::c_void;
+    fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
     fn SetWindowPos(
         hwnd: *mut std::ffi::c_void,
         insert_after: *mut std::ffi::c_void,
@@ -248,6 +252,49 @@ unsafe extern "system" {
         cy: i32,
         flags: u32,
     ) -> i32;
+}
+
+/// 返回从 Z 序顶端到我们窗口之间、矩形与我们相交的可见窗口（最多 3 个），
+/// 用来一眼判断候选窗是不是被别的置顶弹窗盖住了。
+#[cfg(windows)]
+fn windows_above_us(
+    me: *mut std::ffi::c_void,
+    mr: &WinRect,
+) -> (usize, String) {
+    unsafe {
+        let mut cur = GetTopWindow(std::ptr::null_mut());
+        let mut count_above = 0usize;
+        let mut list = String::new();
+        let mut steps = 0;
+        while !cur.is_null() && cur != me && steps < 512 {
+            steps += 1;
+            if IsWindowVisible(cur) != 0 {
+                let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+                if GetWindowRect(cur, &mut r) != 0
+                    && r.left < mr.right
+                    && r.right > mr.left
+                    && r.top < mr.bottom
+                    && r.bottom > mr.top
+                {
+                    count_above += 1;
+                    if count_above <= 3 {
+                        let mut pid: u32 = 0;
+                        GetWindowThreadProcessId(cur, &mut pid);
+                        let ex = GetWindowLongW(cur, -20) as u32; // GWL_EXSTYLE
+                        if !list.is_empty() {
+                            list.push(',');
+                        }
+                        list.push_str(&format!(
+                            "0x{:x}/pid{}/ex{:x}({},{},{},{})",
+                            cur as usize, pid, ex, r.left, r.top, r.right, r.bottom
+                        ));
+                    }
+                }
+            }
+            cur = GetWindow(cur, 2); // GW_HWNDNEXT
+        }
+        (count_above, list)
+    }
 }
 
 #[cfg(windows)]
@@ -556,21 +603,39 @@ impl App for UiApp {
         let pos_s = pos_scale.max(0.1);
         ui.set_window_position(want_x as f32 / pos_s, want_y as f32 / pos_s);
 
-        // 直接在候选窗自己的 UI 线程上按物理像素设定位置并置顶到 HWND_TOPMOST：
-        // 1. 避免 CPUI 逻辑坐标再经多显示器换算造成的偏差；
-        // 2. SearchApp 搜索面板本身也是置顶弹窗，不重提 HWND_TOPMOST 时会被压在底下。
-        // 不激活（SWP_NOACTIVATE）也不改尺寸（SWP_NOSIZE），尺寸交给 CPUI 避免黑框。
+        // 直接在候选窗自己的 UI 线程上按物理像素设定位置并提到 Z 序最顶端。
+        // 注意 Win32 语义：HWND_TOPMOST(-1) 对「已经是置顶窗口」的窗口不改变其
+        // Z 序位置（文档明确写在所有置顶窗口之后、非置顶窗口之前），因此永远抬
+        // 不过 SearchApp 搜索面板这种同为置顶且后激活的窗口。
+        // 必须传 HWND_TOP(0)：已带 WS_EX_TOPMOST 属性的窗口会被移到置顶组最顶，
+        // 同时保留置顶属性。SWP_NOACTIVATE 不抢焦点，SWP_NOSIZE 不改外框尺寸。
+        #[cfg(windows)]
+        let mut swp_ok = 1;
         #[cfg(windows)]
         if self.native_hwnd != 0 {
+            let hwnd = self.native_hwnd as *mut std::ffi::c_void;
             unsafe {
-                SetWindowPos(
-                    self.native_hwnd as *mut std::ffi::c_void,
-                    -1isize as *mut std::ffi::c_void, // HWND_TOPMOST
+                let exstyle = GetWindowLongW(hwnd, -20) as u32; // GWL_EXSTYLE
+                if exstyle & 0x0008 == 0 {
+                    // WS_EX_TOPMOST 被意外洗掉时先恢复标志，再由下面 HWND_TOP 提到最顶。
+                    SetWindowPos(
+                        hwnd,
+                        -1isize as *mut std::ffi::c_void, // HWND_TOPMOST
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x0001 | 0x0002 | 0x0010, // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+                    );
+                }
+                swp_ok = SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(), // HWND_TOP：移到 Z 序最顶（含置顶组内最顶）
                     want_x,
                     want_y,
                     0,
                     0,
-                    0x0001 | 0x0010, // SWP_NOSIZE | SWP_NOACTIVATE
+                    0x0001 | 0x0010 | 0x0200, // SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
                 );
             }
             let need_check = self
@@ -579,14 +644,19 @@ impl App for UiApp {
             if need_check {
                 self.last_win_check = Some(Instant::now());
                 let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
-                let vis32 = unsafe {
-                    GetWindowRect(self.native_hwnd as *mut std::ffi::c_void, &mut r);
-                    IsWindowVisible(self.native_hwnd as *mut std::ffi::c_void)
+                let (vis32, exstyle) = unsafe {
+                    GetWindowRect(hwnd, &mut r);
+                    (IsWindowVisible(hwnd), GetWindowLongW(hwnd, -20) as u32)
                 };
+                let (above_n, above_list) = windows_above_us(hwnd, &r);
                 crate::log_ui(&format!(
-                    "win-state hwnd=0x{:x} vis32={} rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
+                    "win-state hwnd=0x{:x} vis32={} swp={} ex={:x} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
                     self.native_hwnd as usize,
                     vis32,
+                    swp_ok,
+                    exstyle,
+                    above_n,
+                    above_list,
                     r.left,
                     r.top,
                     r.right,

@@ -190,6 +190,8 @@ struct UiApp {
     last_want_pos: Option<(i32, i32)>,
     last_sent_logical: Option<(i32, i32)>,
     last_dbg_info: (Option<[i32; 4]>, usize, bool),
+    #[cfg(windows)]
+    attached_owner_tid: u32,
 }
 
 impl UiApp {
@@ -208,6 +210,8 @@ impl UiApp {
             last_want_pos: None,
             last_sent_logical: None,
             last_dbg_info: (None, 0, false),
+            #[cfg(windows)]
+            attached_owner_tid: 0,
         }
     }
 }
@@ -255,6 +259,7 @@ unsafe extern "system" {
     fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, value: i32) -> i32;
     fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
     fn SetWindowPos(
         hwnd: *mut std::ffi::c_void,
         insert_after: *mut std::ffi::c_void,
@@ -269,6 +274,8 @@ unsafe extern "system" {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetLastError() -> u32;
+    fn SetLastError(err: u32);
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
     fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
     fn QueryFullProcessImageNameW(
@@ -549,6 +556,19 @@ impl App for UiApp {
         let mut visible = inner.visible;
         if visible && inner.deadline.is_some_and(|deadline| now >= deadline) {
             visible = false;
+        }
+        #[cfg(windows)]
+        if !visible && self.attached_owner_tid != 0 && self.native_hwnd != 0 {
+            let wnd_tid = unsafe {
+                GetWindowThreadProcessId(
+                    self.native_hwnd as *mut std::ffi::c_void,
+                    std::ptr::null_mut(),
+                )
+            };
+            if wnd_tid != 0 {
+                unsafe { AttachThreadInput(wnd_tid, self.attached_owner_tid, 0) };
+            }
+            self.attached_owner_tid = 0;
         }
         if visible != inner.visible {
             drop(inner);
@@ -845,42 +865,131 @@ impl App for UiApp {
             let inner = self.shared.lock();
             inner.visible && !inner.closed
         };
+        // owner 直接用 TSF 活动视图窗口原值（与 main 分支 CreateWindowEx(..., parent) 一致）：
+        // 爬 GA_ROOT 会爬到别的顶层窗口上，反而失去相对输入框宿主的 Z 序约束。
+        let raw_owner = self.shared.owner.load(Ordering::SeqCst);
+        let want_owner = unsafe {
+            if raw_owner != 0
+                && raw_owner != hwnd_val
+                && IsWindow(raw_owner as *mut std::ffi::c_void) != 0
+            {
+                raw_owner
+            } else {
+                0
+            }
+        };
+        let wnd_tid = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+
+        // 跨线程 owner 维护：Windows 不允许在输入队列未共享时跨线程 SetWindowLongPtr(GWLP_HWNDPARENT)
+        // （本机实测报 1400 ERROR_INVALID_WINDOW_HANDLE，导致 SearchApp 下 own 恒为 0、候选窗被面板压住）。
+        // AttachThreadInput 共享两线程输入队列后即可正常设置；窗口隐藏或 owner 变化时及时解绑。
+        let target_attach_tid = if should_show && want_owner != 0 {
+            let t = unsafe { GetWindowThreadProcessId(want_owner as *mut std::ffi::c_void, std::ptr::null_mut()) };
+            if t == wnd_tid { 0 } else { t }
+        } else {
+            0
+        };
+        unsafe {
+            if target_attach_tid == 0 {
+                if self.attached_owner_tid != 0 && wnd_tid != 0 {
+                    AttachThreadInput(wnd_tid, self.attached_owner_tid, 0);
+                    self.attached_owner_tid = 0;
+                }
+            } else if self.attached_owner_tid != target_attach_tid {
+                if self.attached_owner_tid != 0 && wnd_tid != 0 {
+                    AttachThreadInput(wnd_tid, self.attached_owner_tid, 0);
+                }
+                self.attached_owner_tid = 0;
+                if wnd_tid != 0 && AttachThreadInput(wnd_tid, target_attach_tid, 1) != 0 {
+                    self.attached_owner_tid = target_attach_tid;
+                } else {
+                    crate::log_ui(&format!(
+                        "attach-thread-input failed wnd_tid={} owner_tid={} gle={}",
+                        wnd_tid,
+                        target_attach_tid,
+                        GetLastError()
+                    ));
+                }
+            }
+        }
+
         if !should_show {
             return;
         }
         let mut swp_ok = 1;
-        // Win32 owner 与 main 分支 CreateWindowEx(..., parent) 对齐：owned 弹窗在 Z 序上
-        // 始终高于其 owner，无 owner 的置顶窗会被 SearchApp / TextInputHost 的高阶置顶窗盖住。
-        // 注意这里绝不主动 ShowWindow：尺寸变化的首帧 CPUI 会故意延迟 show，等下一帧按新尺寸
-        // 画好分层位图再显示；提前强行 ShowWindow 会把尚未提交位图的窗口拉出来造成黑闪。
-        let want_owner = normalize_owner(self.shared.owner.load(Ordering::SeqCst));
-        let cur_owner = unsafe { GetWindowLongPtrW(hwnd, -8) }; // GWLP_HWNDPARENT = -8
+        let mut style_changed = false;
         unsafe {
-            // 只往扩展样式补位（TOPMOST | TOOLWINDOW | NOACTIVATE），绝不清除 WS_EX_LAYERED。
-            let ex = GetWindowLongW(hwnd, -20) as u32;
-            let want_ex = ex | 0x0008 | 0x0080 | 0x08000000;
-            if want_ex != ex {
-                SetWindowLongW(hwnd, -20, want_ex as i32);
-            }
-            if cur_owner != want_owner {
-                SetWindowLongPtrW(hwnd, -8, want_owner);
-                crate::log_ui(&format!(
-                    "after-frame set GWLP_HWNDPARENT 0x{:x} -> 0x{:x}",
-                    cur_owner as usize, want_owner as usize
-                ));
-            }
-            if let Some((want_x, want_y)) = self.last_want_pos {
-                // HWND_TOP(0) 移到置顶组内部最顶端（HWND_TOPMOST 对已置顶窗口不改 Z 序）。
-                swp_ok = SetWindowPos(
+            // 清除 winit 样式模板遗留的非弹窗样式（WS_CAPTION/WS_BORDER/WS_SYSMENU 等）与边框扩展位
+            // （WS_EX_WINDOWEDGE/CLIENTEDGE/ACCEPTFILES）。否则 GetWindowRect 外框大于客户区位图尺寸，
+            // cpui-render 的 Layered::present 严格比对尺寸失败而拒绝提交位图，窗口露出黑底/黑框。
+            // 同时确保 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE 在位。
+            let style = GetWindowLongW(hwnd, -16) as u32; // GWL_STYLE
+            let remove_style: u32 = 0x4000_0000
+                | 0x00C0_0000 // WS_CAPTION
+                | 0x0080_0000 // WS_BORDER
+                | 0x0040_0000 // WS_DLGFRAME
+                | 0x0008_0000 // WS_SYSMENU
+                | 0x0004_0000 // WS_SIZEBOX
+                | 0x0002_0000 // WS_MINIMIZEBOX
+                | 0x0001_0000; // WS_MAXIMIZEBOX
+            let want_style = (style & !remove_style) | 0x8000_0000; // 确保 WS_POPUP
+
+            let ex = GetWindowLongW(hwnd, -20) as u32; // GWL_EXSTYLE
+            let remove_ex: u32 = 0x0000_0310; // WINDOWEDGE | CLIENTEDGE | ACCEPTFILES
+            let add_ex: u32 = 0x0800_0000 | 0x0008_0000 | 0x0080 | 0x0008; // NOACTIVATE | LAYERED | TOOLWINDOW | TOPMOST
+            let want_ex = (ex & !remove_ex) | add_ex;
+
+            if want_style != style || want_ex != ex {
+                if want_style != style {
+                    SetWindowLongW(hwnd, -16, want_style as i32);
+                }
+                if want_ex != ex {
+                    SetWindowLongW(hwnd, -20, want_ex as i32);
+                }
+                SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020, // SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+                );
+                style_changed = true;
+            }
+
+            let cur_owner = GetWindowLongPtrW(hwnd, -8); // GWLP_HWNDPARENT = -8
+            if cur_owner != want_owner {
+                SetLastError(0);
+                SetWindowLongPtrW(hwnd, -8, want_owner);
+                let after_owner = GetWindowLongPtrW(hwnd, -8);
+                if after_owner != want_owner {
+                    crate::log_ui(&format!(
+                        "after-frame set GWLP_HWNDPARENT failed 0x{:x} -> 0x{:x} now=0x{:x} gle={} attached_tid={}",
+                        cur_owner as usize,
+                        want_owner as usize,
+                        after_owner as usize,
+                        GetLastError(),
+                        self.attached_owner_tid
+                    ));
+                }
+            }
+            if let Some((want_x, want_y)) = self.last_want_pos {
+                // HWND_TOPMOST(-1) 提到置顶组最前；不带 SWP_NOOWNERZORDER，让 owned 窗口紧贴 owner 之上。
+                swp_ok = SetWindowPos(
+                    hwnd,
+                    -1isize as *mut std::ffi::c_void,
                     want_x,
                     want_y,
                     0,
                     0,
-                    0x0001 | 0x0010 | 0x0008 | 0x0200, // SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER
+                    0x0001 | 0x0010 | 0x0008, // SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW
                 );
             }
+        }
+        if style_changed {
+            // 样式刚改完，唤醒 event loop 立即按干净纯 WS_POPUP 样式重交一帧分层位图。
+            self.shared.wake();
         }
         let need_check = self
             .last_win_check
@@ -888,22 +997,28 @@ impl App for UiApp {
         if need_check {
             self.last_win_check = Some(Instant::now());
             let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
-            let (vis32, exstyle) = unsafe {
+            let (vis32, exstyle, style) = unsafe {
                 GetWindowRect(hwnd, &mut r);
-                (IsWindowVisible(hwnd), GetWindowLongW(hwnd, -20) as u32)
+                (
+                    IsWindowVisible(hwnd),
+                    GetWindowLongW(hwnd, -20) as u32,
+                    GetWindowLongW(hwnd, -16) as u32,
+                )
             };
             let (above_n, above_list) = windows_above_us(hwnd, &r);
             let (input_phys, cands, composing) = self.last_dbg_info;
             let (want_x, want_y) = self.last_want_pos.unwrap_or((r.left, r.top));
             let cur_own = unsafe { GetWindowLongPtrW(hwnd, -8) };
             crate::log_ui(&format!(
-                "win-state(after) hwnd=0x{:x} vis32={} swp={} ex={:x} own=0x{:x} wown=0x{:x} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
+                "win-state(after) hwnd=0x{:x} vis32={} swp={} st={:x} ex={:x} own=0x{:x} wown=0x{:x} att={} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
                 hwnd_val as usize,
                 vis32,
                 swp_ok,
+                style,
                 exstyle,
                 cur_own as usize,
                 want_owner as usize,
+                self.attached_owner_tid,
                 above_n,
                 above_list,
                 r.left,
@@ -1023,17 +1138,21 @@ fn draw_rich_line(
     }
 }
 
-fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, hover_local: Option<usize>) {
+fn panel_should_draw(plan: &LayoutPlan, snapshot: &Snapshot) -> bool {
     let style = &snapshot.style;
-    // 与 C++ DoPaint 一致：内联预编辑且没有候选/注释时不画任何东西（窗口全
-    // 透明），避免输入初期闪出一个空白候选框。
     let context = &snapshot.context;
     let has_candidates = !plan.items.is_empty();
     let inline_preedit = layout::is_inline_preedit(style);
     let context_empty = context.preedit.str_.is_empty() && context.aux.str_.is_empty() && !has_candidates;
-    let should_draw_background = (!context_empty && !inline_preedit)
-        || (inline_preedit && (has_candidates || !context.aux.str_.is_empty()));
-    if !should_draw_background {
+    (!context_empty && !inline_preedit)
+        || (inline_preedit && (has_candidates || !context.aux.str_.is_empty()))
+}
+
+fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, hover_local: Option<usize>) {
+    let style = &snapshot.style;
+    // 与 C++ DoPaint 一致：内联预编辑且没有候选/注释时不画任何东西（窗口全
+    // 透明），避免输入初期闪出一个空白候选框。
+    if !panel_should_draw(plan, snapshot) {
         return;
     }
     // 外框圆角（C++ `round_corner_ex`）与高亮块圆角（`round_corner`）是两套值。

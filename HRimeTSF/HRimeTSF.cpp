@@ -16,6 +16,24 @@
 #include <cstdarg>
 #include <cstdio>
 
+// 共享日志句柄的安全属性：低完整性标签 + Everyone 可写，确保 AppContainer / UWP
+// 搜索宿主（SearchHost 等）的 %TEMP% 被重定向时也能写入 C:\ProgramData\HRime。
+HANDLE OpenSharedTsfLog() {
+  static void* s_sd = nullptr;
+  static bool s_tried = false;
+  if (!s_tried) {
+    s_tried = true;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
+            "D:(A;;GA;;;WD)S:(ML;;NW;;;LW)", 1, &s_sd, nullptr))
+      s_sd = nullptr;
+  }
+  SECURITY_ATTRIBUTES sa = {sizeof(sa), s_sd, FALSE};
+  CreateDirectoryW(L"C:\\ProgramData\\HRime", s_sd ? &sa : nullptr);
+  return CreateFileW(L"C:\\ProgramData\\HRime\\hrime_tsf.log", FILE_APPEND_DATA,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE, s_sd ? &sa : nullptr,
+                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
 void TSFLog(const char* fmt, ...) {
   char msg[512];
   va_list args;
@@ -35,6 +53,7 @@ void TSFLog(const char* fmt, ...) {
     n = (int)sizeof(line) - 1;
   static SRWLOCK lock = SRWLOCK_INIT;
   static HANDLE handle = INVALID_HANDLE_VALUE;
+  static HANDLE sharedHandle = INVALID_HANDLE_VALUE;
   static bool opened = false;
   AcquireSRWLockExclusive(&lock);
   if (!opened) {
@@ -47,12 +66,65 @@ void TSFLog(const char* fmt, ...) {
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     }
+    sharedHandle = OpenSharedTsfLog();
   }
   if (handle != INVALID_HANDLE_VALUE) {
     DWORD written = 0;
     WriteFile(handle, line, (DWORD)n, &written, NULL);
   }
+  if (sharedHandle != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    WriteFile(sharedHandle, line, (DWORD)n, &written, NULL);
+  }
   ReleaseSRWLockExclusive(&lock);
+}
+
+// 焦点窗口属主简述："pid/tid:exe"，按 pid 缓存 exe 名避免每次 OpenProcess。
+std::string WindowOwnerBrief(HWND w) {
+  if (!w)
+    return std::string("0:0:-");
+  DWORD pid = 0;
+  DWORD tid = ::GetWindowThreadProcessId(w, &pid);
+  std::string base = "?";
+  bool cached = false;
+  if (pid) {
+    static std::mutex s_mu;
+    static std::map<DWORD, std::string> s_cache;
+    {
+      std::lock_guard<std::mutex> lk(s_mu);
+      auto it = s_cache.find(pid);
+      if (it != s_cache.end()) {
+        base = it->second;
+        cached = true;
+      }
+    }
+    if (!cached) {
+      wchar_t path[MAX_PATH] = {0};
+      if (pid == ::GetCurrentProcessId()) {
+        GetModuleFileNameW(NULL, path, MAX_PATH);
+      } else {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (h) {
+          DWORD sz = MAX_PATH;
+          QueryFullProcessImageNameW(h, 0, path, &sz);
+          CloseHandle(h);
+        }
+      }
+      if (path[0]) {
+        const wchar_t* name = wcsrchr(path, L'\\');
+        name = name ? name + 1 : path;
+        char u8[128] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, name, -1, u8, sizeof(u8) - 1, nullptr,
+                            nullptr);
+        base = u8;
+      }
+      std::lock_guard<std::mutex> lk(s_mu);
+      if (s_cache.size() > 256)
+        s_cache.clear();
+      s_cache[pid] = base;
+    }
+  }
+  return std::to_string(pid) + "/" + std::to_string(tid) + ":" + base;
 }
 
 
@@ -182,9 +254,10 @@ DWORD WINAPI HklWatchProc(LPVOID lpParam) {
     if (::GetGUIThreadInfo(p->tid, &gti))
       fw = gti.hwndFocus;
     if (first || h != lastHkl || fw != lastFocus) {
-      TSFLog("hkl-watch tid=%lu hkl=0x%08I64x focus=%p first=%d",
+      std::string owner = WindowOwnerBrief(fw);
+      TSFLog("hkl-watch tid=%lu hkl=0x%08I64x focus=%p first=%d owner=%s",
              (unsigned long)p->tid, (unsigned long long)(uintptr_t)h, (void*)fw,
-             first ? 1 : 0);
+             first ? 1 : 0, owner.c_str());
       lastHkl = h;
       lastFocus = fw;
       first = false;
@@ -417,6 +490,7 @@ ExitError:
 }
 
 STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
+  DWORD _tfStartTick = GetTickCount();
   {
     com_ptr<ITfDocumentMgr> dim;
     HRESULT hrf = _pThreadMgr ? _pThreadMgr->GetFocus(&dim) : E_FAIL;
@@ -440,12 +514,16 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
-  if (InServerBackoff())
+  if (InServerBackoff()) {
+    TSFLog("tmfocus-skip reason=backoff this=%p", (void*)this);
     return S_OK;
+  }
   if (!m_client.Echo()) {
     // Server unreachable: back off and try to bring one up, instead of
     // stalling this (UI) thread on every focus change.
-    EnterServerBackoff(2);
+    TSFLog("tmfocus-echo-fail this=%p pipe=%d", (void*)this,
+           (int)m_client.IsConnected());
+    EnterServerBackoff(1);
     _EnsureServerRunning();
     return S_OK;
   }
@@ -454,9 +532,13 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   bool ok = m_client.GetResponseData(std::ref(parser));
   if (ok)
     _UpdateLanguageBar(_status);
+  DWORD _tfCost = GetTickCount() - _tfStartTick;
+  if (_tfCost > 100)
+    TSFLog("tmfocus-slow this=%p ms=%lu", (void*)this, (unsigned long)_tfCost);
   return S_OK;
 }
 STDMETHODIMP HRimeTSF::OnKillThreadFocus() {
+  TSFLog("kill-thread-focus this=%p", (void*)this);
   _AbortComposition();
   return S_OK;
 }
@@ -496,11 +578,15 @@ STDMETHODIMP HRimeTSF::OnActivated(REFCLSID clsid,
 }
 
 void HRimeTSF::_Reconnect() {
-  m_client.Disconnect();
-  m_client.Connect(NULL);
+  // 只关本地管道句柄，不先向卡死/繁忙管道发 EndSession（否则又白等一次 IO 超时）。
+  m_client.DisconnectPipe();
+  bool conn = m_client.Connect(NULL);
   m_client.StartSession();
   hrime::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
   bool ok = m_client.GetResponseData(std::ref(parser));
+  TSFLog("reconnect this=%p conn=%d ok=%d pipe=%d sess=%d", (void*)this,
+         conn ? 1 : 0, ok ? 1 : 0, (int)m_client.IsConnected(),
+         (int)m_client.IsSessionActive());
   if (ok) {
     _UpdateLanguageBar(_status);
   }
@@ -559,12 +645,14 @@ bool HRimeTSF::_EnsureServerConnected() {
 
   if (m_client.Echo())
     return true;
+  TSFLog("ensure-echo-fail this=%p pipe=%d sess=%d", (void*)this,
+         (int)m_client.IsConnected(), (int)m_client.IsSessionActive());
   _Reconnect();
   if (m_client.Echo())
     return true;
 
   // Server unreachable: back off briefly, then try to bring one up.
-  EnterServerBackoff(2);
+  EnterServerBackoff(1);
   _EnsureServerRunning();
   return false;
 }

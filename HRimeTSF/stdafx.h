@@ -14,9 +14,11 @@
 #include <OleCtl.h>
 #include <msctf.h>
 #include <imm.h>
+#include <sddl.h>
 #include <assert.h>
 
 #pragma comment(lib, "imm32.lib")
+#pragma comment(lib, "advapi32.lib")
 
 #include <atlcomcli.h> 
 

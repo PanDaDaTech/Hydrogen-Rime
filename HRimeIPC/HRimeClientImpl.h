@@ -11,6 +11,7 @@ class ClientImpl {
 
   bool Connect(ServerLauncher const& launcher);
   void Disconnect();
+  void DisconnectPipe();
   void ShutdownServer();
   void StartSession();
   void EndSession();

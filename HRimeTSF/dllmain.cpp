@@ -57,10 +57,55 @@ LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+HANDLE OpenSharedTsfLog();
+
+static void DllLoadLog(HINSTANCE hInstance) {
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  wchar_t mod[MAX_PATH] = {0};
+  GetModuleFileNameW(hInstance, mod, MAX_PATH);
+  wchar_t exe[MAX_PATH] = {0};
+  GetModuleFileNameW(NULL, exe, MAX_PATH);
+  char mod8[MAX_PATH] = {0}, exe8[MAX_PATH] = {0};
+  WideCharToMultiByte(CP_UTF8, 0, mod, -1, mod8, MAX_PATH - 1, nullptr, nullptr);
+  WideCharToMultiByte(CP_UTF8, 0, exe, -1, exe8, MAX_PATH - 1, nullptr, nullptr);
+  char line[1400];
+  int n = _snprintf_s(
+      line, _countof(line), _TRUNCATE,
+      "[%02u:%02u:%02u.%03u] [%lu:%lu] dll-load mod=%s exe=%s\r\n",
+      st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+      (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
+      mod8, exe8);
+  if (n <= 0)
+    return;
+  wchar_t temp[MAX_PATH] = {0};
+  if (GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH) != 0) {
+    wchar_t path[MAX_PATH * 2] = {0};
+    _snwprintf_s(path, _countof(path), _TRUNCATE, L"%ls\\hrime_tsf.log", temp);
+    HANDLE h = CreateFileW(path, FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      WriteFile(h, line, (DWORD)n, &written, NULL);
+      CloseHandle(h);
+    }
+  }
+  // 同时写一份到共享目录（AppContainer 的 %TEMP% 重定向时也能收到）。
+  HANDLE hs = OpenSharedTsfLog();
+  if (hs != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    WriteFile(hs, line, (DWORD)n, &written, NULL);
+    CloseHandle(hs);
+  }
+}
+
 BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID pvReserved) {
   switch (dwReason) {
     case DLL_PROCESS_ATTACH:
       g_hInst = hInstance;
+      DisableThreadLibraryCalls(hInstance);
+      DllLoadLog(hInstance);
       SetUnhandledExceptionFilter(_UnhandledExceptionFilter);
       if (!InitializeCriticalSectionAndSpinCount(&g_cs, 0))
         return FALSE;

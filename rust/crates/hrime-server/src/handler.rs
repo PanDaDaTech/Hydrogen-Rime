@@ -355,13 +355,16 @@ impl Handler {
     }
 
     fn add_session(&mut self, body: &str) -> (u32, String) {
+        let t_all = std::time::Instant::now();
         if self.disabled {
             self.end_maintenance();
             if self.disabled {
                 return (0, String::new());
             }
         }
+        let t_cs = std::time::Instant::now();
         let rime_session = self.rime.create_session();
+        let cs_ms = t_cs.elapsed().as_millis();
         if self.global_ascii_mode {
             if let Some(ascii) = self.sessions.values().next().map(|s| s.ascii_mode) {
                 self.rime.set_option(rime_session, "ascii_mode", ascii);
@@ -376,7 +379,10 @@ impl Handler {
                 ascii_mode: false,
             },
         );
+        let t_rci = std::time::Instant::now();
         self.read_client_info(ipc_id, body);
+        let rci_ms = t_rci.elapsed().as_millis();
+        let t_style = std::time::Instant::now();
         if let Some(status) = self.rime.get_status(rime_session) {
             self.last_schema_id = status.schema_id.clone();
             if let Some(session) = self.sessions.get_mut(&ipc_id) {
@@ -384,8 +390,25 @@ impl Handler {
             }
             self.load_schema_style(ipc_id, &status.schema_id);
         }
+        let style_ms = t_style.elapsed().as_millis();
         self.active = ipc_id;
+        let t_resp = std::time::Instant::now();
         let response = self.respond(ipc_id).unwrap_or_default();
+        let resp_ms = t_resp.elapsed().as_millis();
+        let total_ms = t_all.elapsed().as_millis();
+        if total_ms >= 100 {
+            crate::log_line!(
+                "add-session ipc={} total={}ms cs={} rci={} style={} resp={} sessions={} schema={}",
+                ipc_id,
+                total_ms,
+                cs_ms,
+                rci_ms,
+                style_ms,
+                resp_ms,
+                self.sessions.len(),
+                self.last_schema_id
+            );
+        }
         (ipc_id, response)
     }
 

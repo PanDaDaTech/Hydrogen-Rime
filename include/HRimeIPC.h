@@ -112,6 +112,8 @@ class Client {
   bool Connect(ServerLauncher launcher = 0);
   // 断开连接
   void Disconnect();
+  // 只关闭本地管道句柄并清空 session_id，不发送 EndSession（管道卡死/对端忙时用）
+  void DisconnectPipe();
   // 终止服务
   void ShutdownServer();
   // 發起會話

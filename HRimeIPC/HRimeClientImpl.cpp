@@ -53,6 +53,11 @@ void ClientImpl::Disconnect() {
   channel.Disconnect();
 }
 
+void ClientImpl::DisconnectPipe() {
+  channel.Disconnect();
+  session_id = 0;
+}
+
 void ClientImpl::ShutdownServer() {
   _SendMessage(HRIME_IPC_SHUTDOWN_SERVER, 0, 0);
 }
@@ -215,6 +220,10 @@ bool Client::Connect(ServerLauncher launcher) {
 
 void Client::Disconnect() {
   m_pImpl->Disconnect();
+}
+
+void Client::DisconnectPipe() {
+  m_pImpl->DisconnectPipe();
 }
 
 void Client::ShutdownServer() {

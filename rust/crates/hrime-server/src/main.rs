@@ -332,24 +332,43 @@ fn main() {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        hrime_server::log_line!("client connected");
+        let cpid = connection.client_pid();
+        hrime_server::log_line!("client connected pid={}", cpid);
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
         let handler = Arc::clone(&handler);
         std::thread::spawn(move || {
             while let Some(request) = connection.read_request() {
-                let (result, body) = {
-                    let mut handler = match handler.lock() {
+                let msg = request.msg;
+                let ipc_id = request.l_param;
+                let t0 = std::time::Instant::now();
+                let (lock_ms, handle_ms, result, body) = {
+                    let mut guard = match handler.lock() {
                         Ok(guard) => guard,
                         Err(poisoned) => poisoned.into_inner(),
                     };
-                    handler.handle(&request)
+                    let lock_ms = t0.elapsed().as_millis();
+                    let t1 = std::time::Instant::now();
+                    let (result, body) = guard.handle(&request);
+                    let handle_ms = t1.elapsed().as_millis();
+                    (lock_ms, handle_ms, result, body)
                 };
+                if lock_ms >= 100 || handle_ms >= 200 {
+                    hrime_server::log_line!(
+                        "ipc-slow msg={} ipc={} cpid={} lock_wait={}ms handle={}ms",
+                        msg,
+                        ipc_id,
+                        cpid,
+                        lock_ms,
+                        handle_ms
+                    );
+                }
                 if !connection.respond(result, &body) {
                     break;
                 }
             }
+            hrime_server::log_line!("client disconnected pid={}", cpid);
         });
     }
     // 退出前把托盘图标摘掉并让托盘线程收尾，避免任务栏残留幽灵图标。

@@ -1,10 +1,12 @@
 #include "stdafx.h"
 #include "HRimeTSF.h"
 
+std::string WindowOwnerBrief(HWND w);
+
 static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus, const void* selfPtr) {
   static DWORD last_log = 0;
   DWORD now = GetTickCount();
-  if (last_log != 0 && now - last_log < 200)
+  if (last_log != 0 && now - last_log < 50)
     return;
   last_log = now;
 
@@ -33,9 +35,24 @@ static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus, const void* selfPt
   ::WideCharToMultiByte(CP_UTF8, 0, chain, -1, chain8, (int)sizeof(chain8) - 1,
                         nullptr, nullptr);
   unsigned long long hklFocus = (unsigned long long)(::GetKeyboardLayout(ftid));
-  TSFLog("focus this=%p tdim=%p w=%p wt=%lu self=%lu hklF=0x%08I64x chain=%s",
+  HIMC himc = w ? ::ImmGetContext(w) : nullptr;
+  DWORD conv = 0, sent = 0;
+  BOOL convOk = himc ? ::ImmGetConversionStatus(himc, &conv, &sent) : FALSE;
+  int openSt = himc ? (int)::ImmGetOpenStatus(himc) : -1;
+  // 焦点窗口所在线程自己的 GUI 线程焦点（跨线程 AttachThreadInput 时会与 GetFocus 不同）
+  HWND wown = nullptr;
+  if (ftid) {
+    GUITHREADINFO gwt = {sizeof(gwt)};
+    if (::GetGUIThreadInfo(ftid, &gwt))
+      wown = gwt.hwndFocus;
+  }
+  std::string owner = WindowOwnerBrief(w);
+  std::string wownOwner = WindowOwnerBrief(wown);
+  TSFLog("focus this=%p tdim=%p w=%p wt=%lu self=%lu hklF=0x%08I64x owner=%s himc=%p convOk=%d conv=0x%lx open=%d wown=%p wownOwner=%s chain=%s",
          selfPtr, (void*)pDocMgrFocus, (void*)w, (unsigned long)ftid,
-         (unsigned long)GetCurrentThreadId(), hklFocus, chain8);
+         (unsigned long)GetCurrentThreadId(), hklFocus, owner.c_str(),
+         (void*)himc, (int)convOk, (unsigned long)conv, openSt, (void*)wown,
+         wownOwner.c_str(), chain8);
 }
 
 STDMETHODIMP HRimeTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {

@@ -11,8 +11,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
-    PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
 use crate::pipe_name;
@@ -148,6 +148,13 @@ pub fn accept() -> Option<Connection> {
 }
 
 impl Connection {
+    /// 取客户端进程 PID（用于把管道连接与具体应用进程对应起来诊断）。
+    pub fn client_pid(&self) -> u32 {
+        let mut pid = 0u32;
+        let ok = unsafe { GetNamedPipeClientProcessId(self.handle, &mut pid) };
+        if ok != 0 { pid } else { 0 }
+    }
+
     /// 读一条消息（消息模式下大于 64KB 的消息按 `ERROR_MORE_DATA` 续读拼完整）；
     /// 连接断开或帧不完整时返回 `None`。
     pub fn read_request(&self) -> Option<Request> {

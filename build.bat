@@ -233,6 +233,10 @@ rem x64-only 仍然要出安装包，而安装器本身（HRimeSetup）在 sln �
 rem Win32，x64 配置下会被跳过。整台 Win32 编一遍要八九分钟，但这个小工程
 rem 只依赖 kernel32，单独编十几秒，够 installer 打包用了。
 if defined HRIME_X64_ONLY if %build_installer% == 1 (
+  rem X64 安装包同时附带 32 位 TSF（hrime.dll -> SysWOW64\hrime.dll），
+  rem 只编 TSF 及其静态库依赖（HRimeIPC/HRimeUI），不整编 Win32 方案。
+  msbuild.exe HRimeTSF\HRimeTSF.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ %build_sdk_option%
+  if errorlevel 1 goto error
   rem 单独编工程时没有 SolutionDir，而 vcxproj 用 $(SolutionDir)output\ 作
   rem 输出目录，不传就会落到 HRimeSetup\output\ 里去。
   rem TargetName 不传的话 MSBuild 认为产物叫 HRimeSetup.exe（工程名），

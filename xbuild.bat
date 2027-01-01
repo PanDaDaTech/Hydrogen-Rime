@@ -195,6 +195,8 @@ if defined HRIME_X64_ONLY if %build_installer% == 1 (
   rem "invalid task: HRimeSetup"。
   xmake build HRimeSetup
   if errorlevel 1 goto error
+  xmake build HRimeTSF
+  if errorlevel 1 goto error
 )
 
 if %build_arm64% == 1 (

@@ -14,6 +14,10 @@ repository = "https://github.com/PanDaDaTech/Hydrogen-Rime"
 # cpui 上游没有暴露这个开关，所以直接改在仓库里。
 [patch.crates-io]
 cpui = { path = "vendor/cpui" }
+# vendor/cpui-render 是 cpui-render 0.4.3 的补丁副本：修复 Layered 在尺寸不匹配导致
+# present() 未提交位图时仍把 drawn 置 true、以及补回 WS_EX_LAYERED 后不重交位图，
+# 从而让 retains() 误判为已有有效分层位图而跳过重绘，窗口残留纯黑底的问题。
+cpui-render = { path = "vendor/cpui-render" }
 
 [workspace.dependencies]
 cpui = "0.4.1"

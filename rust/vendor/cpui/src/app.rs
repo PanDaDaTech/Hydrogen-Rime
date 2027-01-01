@@ -643,6 +643,9 @@ pub struct Options {
     pub skip_taskbar: bool,
     /// The window it stays over and closes with. See [`Options::parent`].
     pub parent: Option<Window>,
+    /// Win32 原生 owner 窗口句柄（`isize`，0 表示无）。供候选窗在 CreateWindowEx
+    /// 建窗时直接传入 owner，避免事后跨线程改 GWLP_HWNDPARENT 被系统拒绝。
+    pub owner_window: isize,
     /// Extend the content into the title bar. See [`Options::integrated_title_bar`].
     pub integrated_title_bar: bool,
     /// Title bar and taskbar icon (Windows, Linux). macOS uses the app bundle's.
@@ -688,6 +691,7 @@ impl Default for Options {
             visible: true,
             skip_taskbar: false,
             parent: None,
+            owner_window: 0,
             integrated_title_bar: false,
             icon: None,
             app_id: None,
@@ -967,6 +971,12 @@ impl Options {
     #[must_use]
     pub fn transparent(mut self, transparent: bool) -> Options {
         self.transparent = transparent;
+        self
+    }
+
+    /// 设置 Win32 原生 owner 窗口句柄（仅 Windows 建窗时生效）。
+    pub fn owner_window(mut self, owner: isize) -> Options {
+        self.owner_window = owner;
         self
     }
 

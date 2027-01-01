@@ -131,7 +131,10 @@ impl UiHandle {
                     .always_on_top(true)
                     .focused(false)
                     .skip_taskbar(true)
-                    .visible(false);
+                    .visible(false)
+                    // 建窗时直接传 Win32 owner（CreateWindowEx 的 hWndParent 对 WS_POPUP 即 owner），
+                    // 避免事后跨线程 SetWindowLongPtr(GWLP_HWNDPARENT) 在 SearchApp 中报 gle=87 失败。
+                    .owner_window(owner);
                 let _ = cpui::run(options, app);
             });
         match thread {
@@ -192,6 +195,8 @@ struct UiApp {
     last_dbg_info: (Option<[i32; 4]>, usize, bool),
     #[cfg(windows)]
     attached_owner_tid: u32,
+    #[cfg(windows)]
+    last_owner_try: Option<(isize, Instant)>,
 }
 
 impl UiApp {
@@ -212,6 +217,8 @@ impl UiApp {
             last_dbg_info: (None, 0, false),
             #[cfg(windows)]
             attached_owner_tid: 0,
+            #[cfg(windows)]
+            last_owner_try: None,
         }
     }
 }
@@ -960,25 +967,59 @@ impl App for UiApp {
 
             let cur_owner = GetWindowLongPtrW(hwnd, -8); // GWLP_HWNDPARENT = -8
             if cur_owner != want_owner {
-                SetLastError(0);
-                SetWindowLongPtrW(hwnd, -8, want_owner);
-                let after_owner = GetWindowLongPtrW(hwnd, -8);
-                if after_owner != want_owner {
-                    crate::log_ui(&format!(
-                        "after-frame set GWLP_HWNDPARENT failed 0x{:x} -> 0x{:x} now=0x{:x} gle={} attached_tid={}",
-                        cur_owner as usize,
-                        want_owner as usize,
-                        after_owner as usize,
-                        GetLastError(),
-                        self.attached_owner_tid
-                    ));
+                let try_now = self
+                    .last_owner_try
+                    .map_or(true, |(last_target, at)| {
+                        last_target != want_owner
+                            || at.elapsed() >= std::time::Duration::from_millis(1000)
+                    });
+                if try_now {
+                    self.last_owner_try = Some((want_owner, Instant::now()));
+                    SetLastError(0);
+                    let ret = SetWindowLongPtrW(hwnd, -8, want_owner);
+                    let after_owner = GetWindowLongPtrW(hwnd, -8);
+                    let gle = GetLastError();
+                    if after_owner != want_owner {
+                        let wstyle = GetWindowLongW(want_owner as *mut std::ffi::c_void, -16) as u32;
+                        let otid = GetWindowThreadProcessId(want_owner as *mut std::ffi::c_void, std::ptr::null_mut());
+                        crate::log_ui(&format!(
+                            "after-frame owner sync failed 0x{:x} -> 0x{:x} ret=0x{:x} now=0x{:x} gle={} attached_tid={} wnd_tid={} otid={} wstyle={:x}",
+                            cur_owner as usize,
+                            want_owner as usize,
+                            ret as usize,
+                            after_owner as usize,
+                            gle,
+                            self.attached_owner_tid,
+                            wnd_tid,
+                            otid,
+                            wstyle
+                        ));
+                    } else {
+                        crate::log_ui(&format!(
+                            "after-frame owner sync ok 0x{:x} -> 0x{:x}",
+                            cur_owner as usize, want_owner as usize
+                        ));
+                    }
                 }
             }
             if let Some((want_x, want_y)) = self.last_want_pos {
-                // HWND_TOPMOST(-1) 提到置顶组最前；不带 SWP_NOOWNERZORDER，让 owned 窗口紧贴 owner 之上。
+                // 若 owner 有效，显式把候选窗插到 owner 当前的前一窗口之后（即紧贴 owner 上方）；
+                // 本机实测 insertAfter=X 会把窗口放在 X 的下方，所以传 GetWindow(owner, GW_HWNDPREV)。
+                let insert_after = if want_owner != 0 {
+                    let prev = GetWindow(want_owner as *mut std::ffi::c_void, 3); // GW_HWNDPREV = 3
+                    if prev.is_null() || prev == hwnd {
+                        std::ptr::null_mut() // HWND_TOP(0)
+                    } else if (GetWindowLongW(prev, -20) as u32) & 0x8 != 0 {
+                        prev // prev 也是置顶窗：插到它紧后（owner 紧上方）
+                    } else {
+                        -1isize as *mut std::ffi::c_void // 避免跨非置顶窗被摘掉 TOPMOST
+                    }
+                } else {
+                    -1isize as *mut std::ffi::c_void // HWND_TOPMOST(-1)
+                };
                 swp_ok = SetWindowPos(
                     hwnd,
-                    -1isize as *mut std::ffi::c_void,
+                    insert_after,
                     want_x,
                     want_y,
                     0,

@@ -486,8 +486,11 @@ impl View {
             // 传 owner = 0（NULL）让 winit 内部认定 POPUP=true，同时真实 GWLP_HWNDPARENT
             // 仍为 NULL（不引入与 Explorer 主窗口之间的跨线程 owner 同步消息）。
             // 显式关闭 undecorated_shadow，保证客户区外框尺寸与分层位图完全一致。
+            // HRime 补丁：owner 非 0 时直接作为 CreateWindowEx 的 hWndParent 传入（对
+            // WS_POPUP 窗口即 Win32 owner），建窗瞬间建立 owned 关系使其 Z 序恒在
+            // owner（如 SearchApp 面板）之上；owner=0 仍传 Some(0) 保持 winit POPUP 标志。
             attributes = attributes
-                .with_owner_window(0)
+                .with_owner_window(options.owner_window)
                 .with_undecorated_shadow(false)
                 .with_skip_taskbar(options.skip_taskbar)
                 .with_drag_and_drop(false);

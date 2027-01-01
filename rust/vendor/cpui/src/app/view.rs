@@ -656,8 +656,10 @@ impl View {
         // a frame that resizes it each time.
         let wait = !self.shown && resized && !self.held;
         self.held |= wait;
+        let mut newly_shown = false;
         if !self.shown && !wait && parent_shown {
             self.show(&window);
+            newly_shown = true;
             if startup {
                 shared.mark("window shown");
             }
@@ -781,11 +783,37 @@ impl View {
         // Animation frames come from the display link, or the timer in `poll`. Requesting a redraw
         // here would draw continuously.
         let animating = self.animating;
-        if let Some(surface) = &mut self.surface {
+        let raw_hwnd = if let Some(surface) = &mut self.surface {
             surface.native.set_animating(animating);
             // Showing the window or setting its state may have undone what shows its alpha.
             surface.renderer.window_changed();
+            #[cfg(windows)]
+            {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                surface
+                    .window
+                    .window_handle()
+                    .ok()
+                    .and_then(|h| match h.as_raw() {
+                        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as usize),
+                        _ => None,
+                    })
+                    .unwrap_or(0)
+            }
+            #[cfg(not(windows))]
+            {
+                0
+            }
+        } else {
+            0
+        };
+        // HRime 补丁：分层窗口在 resize 后 drawn=false，set_visible(true) 又会洗掉
+        // WS_EX_LAYERED；restore 只补样式不重投位图时会留下空分层透明窗。这里确保排一帧
+        // 按最终尺寸重绘，并在尺寸/位置/可见性全部落位后回调 after_frame。
+        if newly_shown || resized {
+            self.redraw();
         }
+        app.after_frame(self.key, raw_hwnd);
         Some(output)
     }
 

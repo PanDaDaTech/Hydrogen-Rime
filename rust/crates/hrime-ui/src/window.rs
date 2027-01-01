@@ -186,6 +186,10 @@ struct UiApp {
     pressed_item: Option<usize>,
     logged_show: bool,
     last_win_check: Option<Instant>,
+    last_canvas: Option<(u32, u32)>,
+    last_want_pos: Option<(i32, i32)>,
+    last_sent_logical: Option<(i32, i32)>,
+    last_dbg_info: (Option<[i32; 4]>, usize, bool),
 }
 
 impl UiApp {
@@ -200,6 +204,10 @@ impl UiApp {
             pressed_item: None,
             logged_show: false,
             last_win_check: None,
+            last_canvas: None,
+            last_want_pos: None,
+            last_sent_logical: None,
+            last_dbg_info: (None, 0, false),
         }
     }
 }
@@ -243,6 +251,9 @@ unsafe extern "system" {
     fn GetTopWindow(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn GetWindow(hwnd: *mut std::ffi::c_void, cmd: u32) -> *mut std::ffi::c_void;
     fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+    fn GetClassNameW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max: i32) -> i32;
+    fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
+    fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, value: i32) -> i32;
     fn SetWindowPos(
         hwnd: *mut std::ffi::c_void,
         insert_after: *mut std::ffi::c_void,
@@ -254,8 +265,44 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// 返回从 Z 序顶端到我们窗口之间、矩形与我们相交的可见窗口（最多 3 个），
-/// 用来一眼判断候选窗是不是被别的置顶弹窗盖住了。
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+    fn QueryFullProcessImageNameW(
+        process: *mut std::ffi::c_void,
+        flags: u32,
+        buf: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn proc_basename(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
+        // PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        let h = OpenProcess(0x1000, 0, pid);
+        if h.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 260];
+        let mut size = 260u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(h);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..size as usize]);
+        path.rsplit('\\').next().unwrap_or(&path).to_string()
+    }
+}
+
+/// 返回从 Z 序顶端到我们窗口之间、矩形与我们相交的可见窗口（最多 4 个），
+/// 带类名与进程名，用来直接定位是谁盖住了候选窗。
 #[cfg(windows)]
 fn windows_above_us(
     me: *mut std::ffi::c_void,
@@ -277,16 +324,31 @@ fn windows_above_us(
                     && r.bottom > mr.top
                 {
                     count_above += 1;
-                    if count_above <= 3 {
+                    if count_above <= 4 {
                         let mut pid: u32 = 0;
                         GetWindowThreadProcessId(cur, &mut pid);
                         let ex = GetWindowLongW(cur, -20) as u32; // GWL_EXSTYLE
+                        let mut cls = [0u16; 64];
+                        let cn = GetClassNameW(cur, cls.as_mut_ptr(), 64);
+                        let cls_s = if cn > 0 {
+                            String::from_utf16_lossy(&cls[..cn as usize])
+                        } else {
+                            String::new()
+                        };
                         if !list.is_empty() {
                             list.push(',');
                         }
                         list.push_str(&format!(
-                            "0x{:x}/pid{}/ex{:x}({},{},{},{})",
-                            cur as usize, pid, ex, r.left, r.top, r.right, r.bottom
+                            "0x{:x}/pid{}:{}/cls={}/ex{:x}({},{},{},{})",
+                            cur as usize,
+                            pid,
+                            proc_basename(pid),
+                            cls_s,
+                            ex,
+                            r.left,
+                            r.top,
+                            r.right,
+                            r.bottom
                         ));
                     }
                 }
@@ -593,83 +655,25 @@ impl App for UiApp {
                 layout::is_inline_preedit(&style)
             ));
         }
-        // 交给 CPUI 原生机制改尺寸和位置（在 ctx.draw 之后、View::show 显示窗口之前
-        // 应用；首帧改尺寸时 CPUI 自动延后一帧再 show，避免分层位图尺寸和窗口外框
-        // 不一致而弹出黑底）。不再手动 SetWindowPos 改外层尺寸、也不再设 GWLP_HWNDPARENT
-        // owner，消除跨线程同步窗口消息死锁。尺寸与下方 ui.canvas 保持完全一致。
+        // 交给 CPUI 原生机制改尺寸和位置（在 ctx.draw 之后、View::show 显示窗口之前应用）。
+        // 仅在尺寸/位置实际变化时才请求：无变化也反复 set_window_size 会让 CPUI 每帧走
+        // request_inner_size → resize()，清掉已提交的分层位图（Layered.drawn=false），
+        // 造成窗口透明空白。最终的物理坐标置顶与位置校准放在 after_frame（落位后）执行。
         let canvas_w = plan_w.ceil().max(1.0);
         let canvas_h = plan_h.ceil().max(1.0);
-        ui.set_window_size(canvas_w, canvas_h);
-        let pos_s = pos_scale.max(0.1);
-        ui.set_window_position(want_x as f32 / pos_s, want_y as f32 / pos_s);
-
-        // 直接在候选窗自己的 UI 线程上按物理像素设定位置并提到 Z 序最顶端。
-        // 注意 Win32 语义：HWND_TOPMOST(-1) 对「已经是置顶窗口」的窗口不改变其
-        // Z 序位置（文档明确写在所有置顶窗口之后、非置顶窗口之前），因此永远抬
-        // 不过 SearchApp 搜索面板这种同为置顶且后激活的窗口。
-        // 必须传 HWND_TOP(0)：已带 WS_EX_TOPMOST 属性的窗口会被移到置顶组最顶，
-        // 同时保留置顶属性。SWP_NOACTIVATE 不抢焦点，SWP_NOSIZE 不改外框尺寸。
-        #[cfg(windows)]
-        let mut swp_ok = 1;
-        #[cfg(windows)]
-        if self.native_hwnd != 0 {
-            let hwnd = self.native_hwnd as *mut std::ffi::c_void;
-            unsafe {
-                let exstyle = GetWindowLongW(hwnd, -20) as u32; // GWL_EXSTYLE
-                if exstyle & 0x0008 == 0 {
-                    // WS_EX_TOPMOST 被意外洗掉时先恢复标志，再由下面 HWND_TOP 提到最顶。
-                    SetWindowPos(
-                        hwnd,
-                        -1isize as *mut std::ffi::c_void, // HWND_TOPMOST
-                        0,
-                        0,
-                        0,
-                        0,
-                        0x0001 | 0x0002 | 0x0010, // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-                    );
-                }
-                swp_ok = SetWindowPos(
-                    hwnd,
-                    std::ptr::null_mut(), // HWND_TOP：移到 Z 序最顶（含置顶组内最顶）
-                    want_x,
-                    want_y,
-                    0,
-                    0,
-                    0x0001 | 0x0010 | 0x0200, // SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
-                );
-            }
-            let need_check = self
-                .last_win_check
-                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(1000));
-            if need_check {
-                self.last_win_check = Some(Instant::now());
-                let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
-                let (vis32, exstyle) = unsafe {
-                    GetWindowRect(hwnd, &mut r);
-                    (IsWindowVisible(hwnd), GetWindowLongW(hwnd, -20) as u32)
-                };
-                let (above_n, above_list) = windows_above_us(hwnd, &r);
-                crate::log_ui(&format!(
-                    "win-state hwnd=0x{:x} vis32={} swp={} ex={:x} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
-                    self.native_hwnd as usize,
-                    vis32,
-                    swp_ok,
-                    exstyle,
-                    above_n,
-                    above_list,
-                    r.left,
-                    r.top,
-                    r.right,
-                    r.bottom,
-                    want_x,
-                    want_y,
-                    input_phys,
-                    plan.items.len(),
-                    self.shown,
-                    snapshot.status.composing
-                ));
-            }
+        let canvas_px = (canvas_w as u32, canvas_h as u32);
+        if self.last_canvas != Some(canvas_px) {
+            self.last_canvas = Some(canvas_px);
+            ui.set_window_size(canvas_w, canvas_h);
         }
+        self.last_want_pos = Some((want_x, want_y));
+        let sent_key = (want_x, want_y);
+        if self.last_sent_logical != Some(sent_key) {
+            self.last_sent_logical = Some(sent_key);
+            let pos_s = pos_scale.max(0.1);
+            ui.set_window_position(want_x as f32 / pos_s, want_y as f32 / pos_s);
+        }
+        self.last_dbg_info = (input_phys, plan.items.len(), snapshot.status.composing);
         // 搜索面板有时会在输入过程中短暂抬升自己的置顶顺序；可见期间低频自检并重置顶，
         // 一旦压住能自动浮回最上层（不可见时不会走到这里）。
         ui.request_repaint_after(std::time::Duration::from_millis(250));
@@ -772,6 +776,88 @@ impl App for UiApp {
                 ui.hide_window();
                 self.shown = false;
             }
+        }
+    }
+
+    /// 每帧在 CPUI 完成 resize / move / show / 分层位图恢复之后调用：
+    /// 此时窗口已真正落位，在这里校准 Z 序与物理位置不会被后续框架动作覆盖，
+    /// 测到的 IsWindowVisible / GWL_EXSTYLE 也是用户屏幕上最终的真实状态。
+    #[cfg(windows)]
+    fn after_frame(&mut self, _window: cpui::Window, raw_handle: usize) {
+        let hwnd_val = if raw_handle != 0 {
+            raw_handle as isize
+        } else {
+            self.native_hwnd
+        };
+        if hwnd_val == 0 {
+            return;
+        }
+        self.native_hwnd = hwnd_val;
+        let hwnd = hwnd_val as *mut std::ffi::c_void;
+        let should_show = {
+            let inner = self.shared.lock();
+            inner.visible && !inner.closed
+        };
+        if !should_show {
+            return;
+        }
+        let mut swp_ok = 1;
+        unsafe {
+            // 只往扩展样式补位（TOPMOST | TOOLWINDOW | NOACTIVATE），绝不清除 WS_EX_LAYERED。
+            let ex = GetWindowLongW(hwnd, -20) as u32;
+            let want_ex = ex | 0x0008 | 0x0080 | 0x08000000;
+            if want_ex != ex {
+                SetWindowLongW(hwnd, -20, want_ex as i32);
+            }
+            if IsWindowVisible(hwnd) == 0 {
+                ShowWindow(hwnd, 8); // SW_SHOWNA：显示但不激活、不抢输入焦点
+                crate::log_ui("after-frame recovered hidden window with SW_SHOWNA");
+            }
+            if let Some((want_x, want_y)) = self.last_want_pos {
+                // HWND_TOP(0) 移到置顶组内部最顶端（HWND_TOPMOST 对已置顶窗口不改 Z 序）。
+                swp_ok = SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    want_x,
+                    want_y,
+                    0,
+                    0,
+                    0x0001 | 0x0010 | 0x0008 | 0x0200, // SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER
+                );
+            }
+        }
+        let need_check = self
+            .last_win_check
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(1000));
+        if need_check {
+            self.last_win_check = Some(Instant::now());
+            let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+            let (vis32, exstyle) = unsafe {
+                GetWindowRect(hwnd, &mut r);
+                (IsWindowVisible(hwnd), GetWindowLongW(hwnd, -20) as u32)
+            };
+            let (above_n, above_list) = windows_above_us(hwnd, &r);
+            let (input_phys, cands, composing) = self.last_dbg_info;
+            let (want_x, want_y) = self.last_want_pos.unwrap_or((r.left, r.top));
+            crate::log_ui(&format!(
+                "win-state(after) hwnd=0x{:x} vis32={} swp={} ex={:x} above={} [{}] rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
+                hwnd_val as usize,
+                vis32,
+                swp_ok,
+                exstyle,
+                above_n,
+                above_list,
+                r.left,
+                r.top,
+                r.right,
+                r.bottom,
+                want_x,
+                want_y,
+                input_phys,
+                cands,
+                self.shown,
+                composing
+            ));
         }
     }
 }

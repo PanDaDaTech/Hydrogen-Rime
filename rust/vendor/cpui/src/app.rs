@@ -56,6 +56,13 @@ pub trait App: 'static {
     /// Declares the interface of this frame.
     fn ui(&mut self, ui: &mut Ui<'_>);
 
+    /// HRime 补丁：本帧的尺寸、位置、show/hide 与分层位图状态都已在原生窗口上落位后调用。
+    /// `raw_handle` 为 Win32 HWND（非 Windows 平台为 0）。供透明置顶弹出窗（候选窗）做最终
+    /// Z 序/位置校准与真实可见性检查，避免在 `ui()` 里校准后被框架后续的 show/move/resize 覆盖。
+    fn after_frame(&mut self, window: Window, raw_handle: usize) {
+        let _ = (window, raw_handle);
+    }
+
     /// Paints an area declared with [`Ui::custom_area`].
     ///
     /// It runs only while some of the area is redrawn, which a change elsewhere in the window need

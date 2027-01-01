@@ -185,6 +185,7 @@ struct UiApp {
     last_pointer: Option<(f32, f32)>,
     pressed_item: Option<usize>,
     logged_show: bool,
+    last_win_check: Option<Instant>,
 }
 
 impl UiApp {
@@ -198,6 +199,7 @@ impl UiApp {
             last_pointer: None,
             pressed_item: None,
             logged_show: false,
+            last_win_check: None,
         }
     }
 }
@@ -237,6 +239,15 @@ unsafe extern "system" {
     fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinRect) -> i32;
     fn MonitorFromPoint(point: WinPoint, flags: u32) -> *mut std::ffi::c_void;
     fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut MonitorInfo) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut std::ffi::c_void,
+        insert_after: *mut std::ffi::c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
 }
 
 #[cfg(windows)]
@@ -544,6 +555,54 @@ impl App for UiApp {
         ui.set_window_size(canvas_w, canvas_h);
         let pos_s = pos_scale.max(0.1);
         ui.set_window_position(want_x as f32 / pos_s, want_y as f32 / pos_s);
+
+        // 直接在候选窗自己的 UI 线程上按物理像素设定位置并置顶到 HWND_TOPMOST：
+        // 1. 避免 CPUI 逻辑坐标再经多显示器换算造成的偏差；
+        // 2. SearchApp 搜索面板本身也是置顶弹窗，不重提 HWND_TOPMOST 时会被压在底下。
+        // 不激活（SWP_NOACTIVATE）也不改尺寸（SWP_NOSIZE），尺寸交给 CPUI 避免黑框。
+        #[cfg(windows)]
+        if self.native_hwnd != 0 {
+            unsafe {
+                SetWindowPos(
+                    self.native_hwnd as *mut std::ffi::c_void,
+                    -1isize as *mut std::ffi::c_void, // HWND_TOPMOST
+                    want_x,
+                    want_y,
+                    0,
+                    0,
+                    0x0001 | 0x0010, // SWP_NOSIZE | SWP_NOACTIVATE
+                );
+            }
+            let need_check = self
+                .last_win_check
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(1000));
+            if need_check {
+                self.last_win_check = Some(Instant::now());
+                let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+                let vis32 = unsafe {
+                    GetWindowRect(self.native_hwnd as *mut std::ffi::c_void, &mut r);
+                    IsWindowVisible(self.native_hwnd as *mut std::ffi::c_void)
+                };
+                crate::log_ui(&format!(
+                    "win-state hwnd=0x{:x} vis32={} rect=({},{},{},{}) want=({},{}) cursor_phys={:?} cands={} uishown={} appupdate_shown={}",
+                    self.native_hwnd as usize,
+                    vis32,
+                    r.left,
+                    r.top,
+                    r.right,
+                    r.bottom,
+                    want_x,
+                    want_y,
+                    input_phys,
+                    plan.items.len(),
+                    self.shown,
+                    snapshot.status.composing
+                ));
+            }
+        }
+        // 搜索面板有时会在输入过程中短暂抬升自己的置顶顺序；可见期间低频自检并重置顶，
+        // 一旦压住能自动浮回最上层（不可见时不会走到这里）。
+        ui.request_repaint_after(std::time::Duration::from_millis(250));
         {
             let mut inner = self.shared.lock();
             inner.reposition = reposition;

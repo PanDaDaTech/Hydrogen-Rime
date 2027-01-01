@@ -1,35 +1,94 @@
 #include <HRimeUI.h>
 
+#include <aclapi.h>
+#include <sddl.h>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#pragma comment(lib, "advapi32.lib")
+
 namespace hrime {
 namespace {
 
-// 候选窗加载与创建诊断日志：`%TEMP%\hrime_ui.log`，追加写；出错时让用户
-// 直接把这一份发回来即可定位是 DLL 没找到、还是窗口线程没起来。
+// 共享 UI 日志：除 %TEMP% 外同步写 C:\ProgramData\HRime\hrime_ui.log。
+// AppContainer（SearchApp.exe 等）的 %TEMP% 被重定向到沙箱目录，用户拿不到；
+// 共享文件给 Everyone / AC / 受限应用包 开放写权限并降 Low 完整性标签。
+HANDLE OpenSharedUiLog() {
+  static PSECURITY_DESCRIPTOR s_sd = nullptr;
+  static PACL s_dacl = nullptr;
+  static HANDLE s_h = INVALID_HANDLE_VALUE;
+  static bool s_tried = false;
+  if (s_tried)
+    return s_h;
+  s_tried = true;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:(A;OICI;GA;;;WD)(A;OICI;GA;;;AC)(A;OICI;GA;;;S-1-15-2-2)(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)S:(ML;;NW;;;LW)",
+          SDDL_REVISION_1, &s_sd, nullptr))
+    return INVALID_HANDLE_VALUE;
+  BOOL present = FALSE, def = FALSE;
+  GetSecurityDescriptorDacl(s_sd, &present, &s_dacl, &def);
+  SECURITY_ATTRIBUTES sa = {sizeof(sa), s_sd, FALSE};
+  const wchar_t* dir = L"C:\\ProgramData\\HRime";
+  const wchar_t* file = L"C:\\ProgramData\\HRime\\hrime_ui.log";
+  CreateDirectoryW(dir, &sa);
+  if (s_dacl)
+    SetNamedSecurityInfoW(const_cast<LPWSTR>(dir), SE_FILE_OBJECT,
+                          DACL_SECURITY_INFORMATION, nullptr, nullptr, s_dacl,
+                          nullptr);
+  s_h = CreateFileW(file, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (s_h != INVALID_HANDLE_VALUE && s_dacl) {
+    SetNamedSecurityInfoW(const_cast<LPWSTR>(file), SE_FILE_OBJECT,
+                          DACL_SECURITY_INFORMATION, nullptr, nullptr, s_dacl,
+                          nullptr);
+  }
+  return s_h;
+}
+
+// 追加写 `%TEMP%\hrime_ui.log` 和共享 UI 日志（UTF-8）。
 void LogUi(const wchar_t* format, ...) {
-  wchar_t temp[MAX_PATH] = {0};
-  const DWORD len = GetTempPathW(MAX_PATH, temp);
-  if (len == 0 || len >= MAX_PATH)
-    return;
-  std::wstring path(temp, len);
-  path += L"hrime_ui.log";
-  FILE* file = nullptr;
-  if (_wfopen_s(&file, path.c_str(), L"a, ccs=UTF-8") != 0 || !file)
-    return;
-  SYSTEMTIME now;
-  GetLocalTime(&now);
-  fwprintf(file, L"[%02u:%02u:%02u.%03u] ", now.wHour, now.wMinute, now.wSecond,
-           now.wMilliseconds);
+  wchar_t body[1024] = {0};
   va_list args;
   va_start(args, format);
-  vfwprintf(file, format, args);
+  _vsnwprintf_s(body, _countof(body), _TRUNCATE, format, args);
   va_end(args);
-  fwprintf(file, L"\n");
-  fclose(file);
+
+  SYSTEMTIME now;
+  GetLocalTime(&now);
+  wchar_t line[1200] = {0};
+  _snwprintf_s(line, _countof(line), _TRUNCATE,
+               L"[%02u:%02u:%02u.%03u] [ui:%lu] %s\r\n", now.wHour, now.wMinute,
+               now.wSecond, now.wMilliseconds, (unsigned long)GetCurrentProcessId(),
+               body);
+
+  char utf8[3600] = {0};
+  int n = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof(utf8) - 1,
+                              nullptr, nullptr);
+  if (n <= 0)
+    return;
+
+  static SRWLOCK lock = SRWLOCK_INIT;
+  AcquireSRWLockExclusive(&lock);
+  wchar_t temp[MAX_PATH] = {0};
+  if (GetTempPathW(MAX_PATH, temp) > 0) {
+    std::wstring path = std::wstring(temp) + L"hrime_ui.log";
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      WriteFile(h, utf8, static_cast<DWORD>(n - 1), &written, nullptr);
+      CloseHandle(h);
+    }
+  }
+  HANDLE hs = OpenSharedUiLog();
+  if (hs != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    WriteFile(hs, utf8, static_cast<DWORD>(n - 1), &written, nullptr);
+  }
+  ReleaseSRWLockExclusive(&lock);
 }
 
 typedef void* UiHandle;
@@ -525,8 +584,10 @@ void UI::ShowWithTimeout(size_t millisec) {
 }
 
 void UI::Show() {
-  if (!handle_)
+  if (!handle_) {
+    LogUi(L"show skipped: handle null");
     return;
+  }
   static bool logged_show = false;
   if (!logged_show) {
     logged_show = true;
@@ -536,6 +597,9 @@ void UI::Show() {
   UiApi& api = GetUiApi();
   if (api.show)
     api.show(handle_);
+  HWND h = api.hwnd ? reinterpret_cast<HWND>(api.hwnd(handle_)) : nullptr;
+  LogUi(L"show call handle=%p hwnd=%p cands=%u vis32=%d", handle_, (void*)h,
+        (unsigned)ctx_.cinfo.candies.size(), h ? (int)IsWindowVisible(h) : -1);
 }
 
 void UI::Hide() {
@@ -562,10 +626,12 @@ void UI::Destroy(bool full) {
 }
 
 bool UI::Create(HWND parent, bool preview_mode) {
-  (void)parent;
   UiApi& api = GetUiApi();
-  if (!api.create || !api.update)
+  if (!api.create || !api.update) {
+    LogUi(L"create failed: ui api not loaded (module=%p create=%p update=%p)",
+          (void*)api.module, (void*)api.create, (void*)api.update);
     return false;
+  }
   if (handle_) {
     if (api.set_preview)
       api.set_preview(handle_, preview_mode ? 1 : 0);
@@ -577,7 +643,8 @@ bool UI::Create(HWND parent, bool preview_mode) {
   if (!callback_hwnd_)
     callback_hwnd_ = CreateCallbackWindow(this);
   handle_ = api.create(parent, preview_mode ? 1 : 0);
-  LogUi(L"create(preview=%d) -> %p", preview_mode ? 1 : 0, handle_);
+  LogUi(L"create(preview=%d parent=%p) -> %p", preview_mode ? 1 : 0, (void*)parent,
+        handle_);
   if (!handle_)
     return false;
   if (api.set_callback)

@@ -13,21 +13,32 @@ use crate::window::UiHandle;
 
 type UiCallback = Option<extern "C" fn(*mut c_void, i32, i32)>;
 
-/// 追加写 `%TEMP%\hrime_ui.log`。
+/// 追加写 `%TEMP%\hrime_ui.log`，并同步写一份到 `C:\ProgramData\HRime\hrime_ui.log`
+/// （AppContainer / SearchApp 的 %TEMP% 被重定向，共享目录才能收到它的候选窗日志）。
 pub(crate) fn log_ui(message: &str) {
     use std::io::Write;
-    let Some(temp) = std::env::var_os("TEMP").or_else(|| std::env::var_os("TMP")) else {
-        return;
-    };
-    let path = std::path::PathBuf::from(temp).join("hrime_ui.log");
-    let Ok(mut file) = std::fs::OpenOptions::new()
+    let line = format!("[rust:{}] {}\n", std::process::id(), message);
+    if let Some(temp) = std::env::var_os("TEMP").or_else(|| std::env::var_os("TMP")) {
+        let path = std::path::PathBuf::from(temp).join("hrime_ui.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    static DIR_ONCE: std::sync::Once = std::sync::Once::new();
+    DIR_ONCE.call_once(|| {
+        let _ = std::fs::create_dir_all(r"C:\ProgramData\HRime");
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
-    else {
-        return;
-    };
-    let _ = writeln!(file, "[rust:{}] {}", std::process::id(), message);
+        .open(r"C:\ProgramData\HRime\hrime_ui.log")
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
 }
 
 /// 创建候选窗句柄；`parent` 为宿主窗口。

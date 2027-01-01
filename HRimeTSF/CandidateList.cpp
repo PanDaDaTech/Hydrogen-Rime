@@ -199,6 +199,9 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+  TSFLog("update-ui uiStarted=%d pbShow=%d comp=%d cands=%u", _uiStarted ? 1 : 0,
+         (int)_pbShow, (int)status.composing,
+         (unsigned)ctx.cinfo.candies.size());
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
   } else {
@@ -317,6 +320,8 @@ void CCandidateList::StartUI() {
   if (_pbShow) {
     _ui->style() = _style;
     _MakeUIWindow();
+    TSFLog("start-ui-created uiHwnd=%p owner=%p", (void*)_ui->hwnd(),
+           (void*)_GetActiveWnd());
     if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
       // Warm up render resources before first visible paint in TSF path.
       _ui->Refresh();

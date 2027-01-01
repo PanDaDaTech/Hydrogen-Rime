@@ -71,6 +71,7 @@ STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
 
 STDMETHODIMP HRimeTSF::OnPushContext(ITfContext* pContext) {
   TSFLog("push-ctx this=%p ctx=%p", (void*)this, (void*)pContext);
+  _LogInputState("push-ctx");
   return S_OK;
 }
 

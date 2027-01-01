@@ -4,8 +4,10 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include "Globals.h"
 #include "HRimeTSF.h"
 #include "CandidateList.h"
 #include "LanguageBar.h"
@@ -159,8 +161,164 @@ STDMETHODIMP HRimeTSF::Activate(ITfThreadMgr* pThreadMgr,
   return ActivateEx(pThreadMgr, tfClientId, 0U);
 }
 
+namespace {
+
+struct HklWatchParam {
+  DWORD tid;
+  HANDLE stop;
+};
+
+DWORD WINAPI HklWatchProc(LPVOID lpParam) {
+  HklWatchParam* p = static_cast<HklWatchParam*>(lpParam);
+  HKL lastHkl = NULL;
+  HWND lastFocus = NULL;
+  bool first = true;
+  for (;;) {
+    if (WaitForSingleObject(p->stop, 150) != WAIT_TIMEOUT)
+      break;
+    HKL h = ::GetKeyboardLayout(p->tid);
+    GUITHREADINFO gti = {sizeof(gti)};
+    HWND fw = NULL;
+    if (::GetGUIThreadInfo(p->tid, &gti))
+      fw = gti.hwndFocus;
+    if (first || h != lastHkl || fw != lastFocus) {
+      TSFLog("hkl-watch tid=%lu hkl=0x%08I64x focus=%p first=%d",
+             (unsigned long)p->tid, (unsigned long long)(uintptr_t)h, (void*)fw,
+             first ? 1 : 0);
+      lastHkl = h;
+      lastFocus = fw;
+      first = false;
+    }
+  }
+  delete p;
+  return 0;
+}
+
+struct HklWatchEntry {
+  DWORD tid;
+  HANDLE stop;
+  HANDLE thread;
+};
+
+std::mutex g_hklWatchMutex;
+std::vector<HklWatchEntry> g_hklWatchList;
+
+void StartHklWatch(DWORD tid) {
+  std::lock_guard<std::mutex> lk(g_hklWatchMutex);
+  for (const auto& e : g_hklWatchList) {
+    if (e.tid == tid)
+      return;
+  }
+  HANDLE stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!stop)
+    return;
+  HklWatchParam* p = new HklWatchParam{tid, stop};
+  HANDLE th = CreateThread(NULL, 0, HklWatchProc, p, 0, NULL);
+  if (!th) {
+    delete p;
+    CloseHandle(stop);
+    return;
+  }
+  g_hklWatchList.push_back(HklWatchEntry{tid, stop, th});
+}
+
+void StopHklWatch(DWORD tid) {
+  HANDLE stop = NULL, th = NULL;
+  {
+    std::lock_guard<std::mutex> lk(g_hklWatchMutex);
+    for (auto it = g_hklWatchList.begin(); it != g_hklWatchList.end(); ++it) {
+      if (it->tid == tid) {
+        stop = it->stop;
+        th = it->thread;
+        g_hklWatchList.erase(it);
+        break;
+      }
+    }
+  }
+  if (stop)
+    SetEvent(stop);
+  if (th) {
+    if (GetCurrentThreadId() != tid)
+      WaitForSingleObject(th, 2000);
+    CloseHandle(th);
+  }
+  if (stop)
+    CloseHandle(stop);
+}
+
+int ReadCompVal(IUnknown* obj, const GUID& guid) {
+  if (!obj)
+    return -1;
+  ITfCompartmentMgr* cm = nullptr;
+  if (FAILED(obj->QueryInterface(__uuidof(ITfCompartmentMgr),
+                                 reinterpret_cast<void**>(&cm))) || !cm)
+    return -1;
+  ITfCompartment* comp = nullptr;
+  int val = -1;
+  if (SUCCEEDED(cm->GetCompartment(guid, &comp)) && comp) {
+    VARIANT var;
+    var.vt = VT_EMPTY;
+    var.lVal = 0;
+    if (SUCCEEDED(comp->GetValue(&var)) && var.vt == VT_I4)
+      val = (int)var.lVal;
+    comp->Release();
+  }
+  cm->Release();
+  return val;
+}
+
+}  // namespace
+
+void HRimeTSF::_LogInputState(const char* tag) {
+  com_ptr<ITfDocumentMgr> dim;
+  com_ptr<ITfContext> topCtx;
+  if (_pThreadMgr) {
+    _pThreadMgr->GetFocus(&dim);
+    if (dim)
+      dim->GetTop(&topCtx);
+  }
+  int tDis = ReadCompVal((IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_DISABLED);
+  int tEmpty = ReadCompVal((IUnknown*)_pThreadMgr, GUID_COMPARTMENT_EMPTYCONTEXT);
+  int tOpen = ReadCompVal((IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+  int cDis = ReadCompVal((IUnknown*)topCtx.p, GUID_COMPARTMENT_KEYBOARD_DISABLED);
+  int cEmpty = ReadCompVal((IUnknown*)topCtx.p, GUID_COMPARTMENT_EMPTYCONTEXT);
+  int cOpen = ReadCompVal((IUnknown*)topCtx.p, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+
+  HRESULT hrFg = E_FAIL;
+  CLSID fgClsid = {};
+  if (_pThreadMgr) {
+    com_ptr<ITfKeystrokeMgr> ks;
+    if (SUCCEEDED(_pThreadMgr->QueryInterface(__uuidof(ITfKeystrokeMgr),
+                                              reinterpret_cast<void**>(&ks))) && ks)
+      hrFg = ks->GetForeground(&fgClsid);
+  }
+
+  HRESULT hrProf = E_FAIL;
+  TF_INPUTPROCESSORPROFILE prof = {};
+  {
+    CComPtr<ITfInputProcessorProfileMgr> pm;
+    if (SUCCEEDED(pm.CoCreateInstance(CLSID_TF_InputProcessorProfiles, NULL,
+                                      CLSCTX_ALL))) {
+      hrProf = pm->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &prof);
+    }
+  }
+  bool ours = (hrProf == S_OK) &&
+              IsEqualGUID(prof.clsid, c_clsidTextService) &&
+              IsEqualGUID(prof.guidProfile, c_guidProfile);
+  TSFLog(
+      "input-state %s this=%p my_client=%lu fg_hr=0x%08x fg_clsid=%08x-%04x-%04x "
+      "fg_ours=%d dim=%p topctx=%p prof_hr=0x%08x prof_ours=%d clsid=%08x pguid=%08x lang=%04x "
+      "tDis=%d tEmp=%d tOpen=%d cDis=%d cEmp=%d cOpen=%d",
+      tag, (void*)this, (unsigned long)_tfClientId, (unsigned)hrFg,
+      (unsigned)fgClsid.Data1, (unsigned)fgClsid.Data2, (unsigned)fgClsid.Data3,
+      IsEqualGUID(fgClsid, c_clsidTextService) ? 1 : 0, (void*)dim.p, (void*)topCtx.p, (unsigned)hrProf,
+      ours ? 1 : 0, (unsigned)prof.clsid.Data1, (unsigned)prof.guidProfile.Data1,
+      (unsigned)prof.langid, tDis, tEmpty, tOpen, cDis, cEmpty, cOpen);
+}
+
 STDMETHODIMP HRimeTSF::Deactivate() {
   TSFLog("deactivate this=%p tm=%p", (void*)this, (void*)_pThreadMgr);
+  StopHklWatch(GetCurrentThreadId());
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -245,6 +403,8 @@ STDMETHODIMP HRimeTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
     TSFLog("activate-ok this=%p tmfocus_hr=0x%08x tmfocus=%p", (void*)this,
            (unsigned)hrf, (void*)dim.p);
   }
+  StartHklWatch(GetCurrentThreadId());
+  _LogInputState("activate");
 
   _EnsureServerConnected();
 
@@ -275,6 +435,7 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
            (unsigned long long)hkl, klid8, (unsigned long)imefile_len,
            (void*)himc, (int)open_st);
   }
+  _LogInputState("tmfocus");
   std::wstring _ToggleImeOnOpenClose{};
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);

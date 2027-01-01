@@ -210,6 +210,7 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   void _UninitCompartment();
   HRESULT _HandleCompartment(REFGUID guidCompartment);
 
+  void _LogInputState(const char* tag);
   void _Reconnect();
   std::wstring _GetRootDir();
 

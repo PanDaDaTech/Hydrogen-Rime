@@ -20,6 +20,8 @@ static BOOL IsRangeCovered(TfEditCookie ec,
 STDMETHODIMP HRimeTSF::OnEndEdit(ITfContext* pContext,
                                  TfEditCookie ecReadOnly,
                                  ITfEditRecord* pEditRecord) {
+  TSFLog("end-edit this=%p ctx=%p composing=%d", (void*)this, (void*)pContext,
+         (int)_IsComposing());
   BOOL fSelectionChanged;
   IEnumTfRanges* pEnumTextChanges;
   ITfRange* pRange;

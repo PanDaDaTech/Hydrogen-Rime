@@ -66,6 +66,7 @@ void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 }
 
 STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
+  TSFLog("keysink-setfocus this=%p fg=%d", (void*)this, (int)fForeground);
   if (fForeground)
     m_client.FocusIn();
   else {
@@ -171,6 +172,7 @@ BOOL HRimeTSF::_InitKeyEventSink() {
 
   hr = pKeystrokeMgr->AdviseKeyEventSink(_tfClientId, (ITfKeyEventSink*)this,
                                          TRUE);
+  TSFLog("advise-keysink this=%p hr=0x%08x", (void*)this, (unsigned)hr);
 
   return (hr == S_OK);
 }

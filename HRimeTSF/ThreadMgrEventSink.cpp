@@ -39,15 +39,19 @@ static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus, const void* selfPt
 }
 
 STDMETHODIMP HRimeTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {
+  TSFLog("init-doc this=%p dim=%p", (void*)this, (void*)pDocMgr);
   return S_OK;
 }
 
 STDMETHODIMP HRimeTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
+  TSFLog("uninit-doc this=%p dim=%p", (void*)this, (void*)pDocMgr);
   return S_OK;
 }
 
 STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                   ITfDocumentMgr* pDocMgrPrevFocus) {
+  TSFLog("doc-focus this=%p cur=%p prev=%p", (void*)this,
+         (void*)pDocMgrFocus, (void*)pDocMgrPrevFocus);
   LogWin32FocusDetail(pDocMgrFocus, (const void*)this);
   _InitTextEditSink(pDocMgrFocus);
 
@@ -66,10 +70,12 @@ STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
 }
 
 STDMETHODIMP HRimeTSF::OnPushContext(ITfContext* pContext) {
+  TSFLog("push-ctx this=%p ctx=%p", (void*)this, (void*)pContext);
   return S_OK;
 }
 
 STDMETHODIMP HRimeTSF::OnPopContext(ITfContext* pContext) {
+  TSFLog("pop-ctx this=%p ctx=%p", (void*)this, (void*)pContext);
   return S_OK;
 }
 

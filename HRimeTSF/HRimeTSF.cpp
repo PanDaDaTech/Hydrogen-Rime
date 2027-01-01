@@ -222,27 +222,49 @@ STDMETHODIMP HRimeTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
   if (!_InitPreservedKey())
     goto ExitError;
 
-  if (!_InitLanguageBar())
+  if (!_InitLanguageBar()) {
+    TSFLog("activate-fail step=LanguageBar");
     goto ExitError;
+  }
 
   if (!_IsKeyboardOpen())
     _SetKeyboardOpen(TRUE);
 
-  if (!_InitCompartment())
+  if (!_InitCompartment()) {
+    TSFLog("activate-fail step=Compartment");
     goto ExitError;
-  if (!_InitThreadFocusSink())
+  }
+  if (!_InitThreadFocusSink()) {
+    TSFLog("activate-fail step=ThreadFocusSink");
     goto ExitError;
+  }
+
+  {
+    com_ptr<ITfDocumentMgr> dim;
+    HRESULT hrf = _pThreadMgr->GetFocus(&dim);
+    TSFLog("activate-ok this=%p tmfocus_hr=0x%08x tmfocus=%p", (void*)this,
+           (unsigned)hrf, (void*)dim.p);
+  }
 
   _EnsureServerConnected();
 
   return S_OK;
 
 ExitError:
+  TSFLog("activate-exit-error this=%p", (void*)this);
   Deactivate();
   return E_FAIL;
 }
 
 STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
+  {
+    com_ptr<ITfDocumentMgr> dim;
+    HRESULT hrf = _pThreadMgr ? _pThreadMgr->GetFocus(&dim) : E_FAIL;
+    HKL hkl = ::GetKeyboardLayout(0);
+    TSFLog("thread-focus this=%p tmfocus_hr=0x%08x tmfocus=%p hkl=0x%08I64x",
+           (void*)this, (unsigned)hrf, (void*)dim.p,
+           (unsigned long long)hkl);
+  }
   std::wstring _ToggleImeOnOpenClose{};
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);

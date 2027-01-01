@@ -152,8 +152,8 @@ $testState = @{ Languages = New-WinUserLanguageList 'zh-CN'; Writes = 0 }
 & $scriptPath -Tip $tipHans
 Assert-Test ($LASTEXITCODE -eq 0) 'A successful update returned a failure code.'
 Assert-Test ($testState.Writes -eq 1) 'A changed language list was not written.'
-Assert-Test ($testState.DefaultTip -ieq $tipHans) `
-  'Install did not set HRime as the default input method override.'
+Assert-Test ($null -eq $testState.DefaultTip) `
+  'Install changed the default input method override.'
 $testState.DefaultTip = '0804:04090409'
 & $scriptPath -Tip '0804:{DEADBEEF-0000-0000-0000-000000000001}{DEADBEEF-0000-0000-0000-000000000002}' -Uninstall
 Assert-Test ($testState.DefaultTip -eq '0804:04090409') `
@@ -162,13 +162,14 @@ Assert-Test ($testState.Writes -eq 1) 'Uninstalling an absent tip wrote the list
 & $scriptPath -Tip $tipHans
 Assert-Test ($LASTEXITCODE -eq 0) 'An unchanged list returned a failure code.'
 Assert-Test ($testState.Writes -eq 1) 'An unchanged language list was written.'
-Assert-Test ($testState.DefaultTip -ieq $tipHans) `
-  'Reinstall did not restore HRime as the default input method override.'
+Assert-Test ($testState.DefaultTip -eq '0804:04090409') `
+  'Install changed an existing default input method override.'
 & $scriptPath -Tip $tipHant
 Assert-Test ($LASTEXITCODE -eq 2) 'A missing language did not return exit code 2.'
 Assert-Test ($testState.Writes -eq 1) 'A missing language caused a write.'
-$testState.DefaultTip = $null
+$testState.DefaultTip = $tipHans
 & $scriptPath -Tip $tipHans -Uninstall
+Assert-Test (-not $testState.DefaultTip) 'Uninstall left the HRime default override set.'
 Assert-Test ($LASTEXITCODE -eq 0) 'Uninstall returned a failure code.'
 Assert-Test ($testState.Writes -eq 2) 'Uninstall did not write the updated list.'
 & $scriptPath -Tip $tipHans -Uninstall

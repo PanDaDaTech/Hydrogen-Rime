@@ -16,22 +16,46 @@
 #include <cstdarg>
 #include <cstdio>
 
-// 共享日志句柄的安全属性：低完整性标签 + Everyone 可写，确保 AppContainer / UWP
-// 搜索宿主（SearchHost 等）的 %TEMP% 被重定向时也能写入 C:\ProgramData\HRime。
+// 共享日志句柄的安全属性：低完整性标签 + Everyone / ALL APPLICATION PACKAGES
+// 可写（AppContainer 受限令牌检查不包含 WD，必须显式给 AC），确保 UWP 搜索宿主
+// （SearchApp 等）也能写入 C:\ProgramData\HRime。
+#include <aclapi.h>
+#pragma comment(lib, "advapi32.lib")
 HANDLE OpenSharedTsfLog() {
-  static void* s_sd = nullptr;
-  static bool s_tried = false;
-  if (!s_tried) {
-    s_tried = true;
+  static PSECURITY_DESCRIPTOR s_sd = nullptr;
+  static PACL s_dacl = nullptr;
+  if (!s_sd) {
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
-            "D:(A;;GA;;;WD)S:(ML;;NW;;;LW)", 1, &s_sd, nullptr))
+            "D:(A;OICI;GA;;;WD)(A;OICI;GA;;;AC)(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"
+            "S:(ML;;NW;;;LW)",
+            1, &s_sd, nullptr)) {
       s_sd = nullptr;
+    } else {
+      BOOL present = FALSE, def = FALSE;
+      if (!GetSecurityDescriptorDacl(s_sd, &present, &s_dacl, &def))
+        s_dacl = nullptr;
+    }
   }
   SECURITY_ATTRIBUTES sa = {sizeof(sa), s_sd, FALSE};
-  CreateDirectoryW(L"C:\\ProgramData\\HRime", s_sd ? &sa : nullptr);
-  return CreateFileW(L"C:\\ProgramData\\HRime\\hrime_tsf.log", FILE_APPEND_DATA,
-                     FILE_SHARE_READ | FILE_SHARE_WRITE, s_sd ? &sa : nullptr,
-                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  const wchar_t* dir = L"C:\\ProgramData\\HRime";
+  const wchar_t* file = L"C:\\ProgramData\\HRime\\hrime_tsf.log";
+  CreateDirectoryW(dir, s_sd ? &sa : nullptr);
+  // 目录或文件若已存在（旧版 ACL 只允许 WD），补齐 DACL 使 AC 可写。
+  if (s_sd && s_dacl) {
+    SetNamedSecurityInfoW(const_cast<LPWSTR>(dir), SE_FILE_OBJECT,
+                          DACL_SECURITY_INFORMATION, nullptr, nullptr, s_dacl,
+                          nullptr);
+  }
+  HANDLE h = CreateFileW(file, FILE_APPEND_DATA,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        s_sd ? &sa : nullptr, OPEN_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h != INVALID_HANDLE_VALUE && s_sd && s_dacl) {
+    SetNamedSecurityInfoW(const_cast<LPWSTR>(file), SE_FILE_OBJECT,
+                          DACL_SECURITY_INFORMATION, nullptr, nullptr, s_dacl,
+                          nullptr);
+  }
+  return h;
 }
 
 void TSFLog(const char* fmt, ...) {
@@ -55,6 +79,7 @@ void TSFLog(const char* fmt, ...) {
   static HANDLE handle = INVALID_HANDLE_VALUE;
   static HANDLE sharedHandle = INVALID_HANDLE_VALUE;
   static bool opened = false;
+  static DWORD lastSharedTry = 0;
   AcquireSRWLockExclusive(&lock);
   if (!opened) {
     opened = true;
@@ -66,6 +91,11 @@ void TSFLog(const char* fmt, ...) {
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     }
+    sharedHandle = OpenSharedTsfLog();
+    lastSharedTry = GetTickCount();
+  } else if (sharedHandle == INVALID_HANDLE_VALUE &&
+             GetTickCount() - lastSharedTry > 2000) {
+    lastSharedTry = GetTickCount();
     sharedHandle = OpenSharedTsfLog();
   }
   if (handle != INVALID_HANDLE_VALUE) {

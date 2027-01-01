@@ -184,4 +184,47 @@ try {
   # Default input method override is best-effort; TIP registration already succeeded.
 }
 
+# Best-effort diagnostic snapshot of input profile registry state for VM debugging.
+# Skip when driven by the mock-based unit test (parent scope exposes $testState).
+$inUnitTest = [bool](Get-Variable -Name testState -Scope 1 -ErrorAction SilentlyContinue)
+if (-not $inUnitTest) { try {
+  $diagDir = 'C:\ProgramData\HRime'
+  New-Item -ItemType Directory -Path $diagDir -Force | Out-Null
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("=== $(Get-Date -Format 'HH:mm:ss.fff') uninstall=$Uninstall user=$env:USERNAME tip=$Tip ===")
+  $lines.Add("override=$((Get-WinDefaultInputMethodOverride).InputMethodTip)")
+  foreach ($lang in (Get-WinUserLanguageList)) {
+    $lines.Add("lang=$($lang.LanguageTag) tips=$($lang.InputMethodTips -join ',')")
+  }
+  foreach ($keyName in @('Preload', 'Substitutes', 'Toggle')) {
+    $kp = "HKCU:\Keyboard Layout\$keyName"
+    if (Test-Path $kp) {
+      $item = Get-ItemProperty $kp
+      foreach ($pn in $item.PSObject.Properties.Name) {
+        if ($pn -notlike 'PS*') {
+          $lines.Add("$keyName $pn = $($item.$pn)")
+        }
+      }
+    }
+  }
+  $asmRoot = 'HKCU:\Software\Microsoft\CTF\Assemblies\0x00000804'
+  if (Test-Path $asmRoot) {
+    foreach ($sub in (Get-ChildItem $asmRoot)) {
+      $it = Get-ItemProperty $sub.PSPath
+      $lines.Add("Assemblies $($sub.PSChildName) Default=$($it.Default) Profile=$($it.Profile) KbdLayout=$($it.KeyboardLayout)")
+    }
+  }
+  $sortRoot = 'HKCU:\Software\Microsoft\CTF\SortOrder\AssemblyItem\0x00000804'
+  if (Test-Path $sortRoot) {
+    foreach ($sub in (Get-ChildItem $sortRoot)) {
+      foreach ($itemSub in (Get-ChildItem $sub.PSPath)) {
+        $it = Get-ItemProperty $itemSub.PSPath
+        $lines.Add("SortOrder $($sub.PSChildName)/$($itemSub.PSChildName) CLSID=$($it.CLSID) Profile=$($it.Profile) KbdLayout=$($it.KeyboardLayout)")
+      }
+    }
+  }
+  Add-Content -LiteralPath "$diagDir\hrime_lang.log" -Value $lines -Encoding UTF8
+} catch {
+} }
+
 exit 0

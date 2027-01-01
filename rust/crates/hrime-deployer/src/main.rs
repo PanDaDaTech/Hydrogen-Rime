@@ -160,19 +160,11 @@ impl Deployer {
             schemes = vec![
                 ColorScheme {
                     id: LIGHT_SCHEME.to_string(),
-                    name: "Default".to_string(),
+                    name: "HRime".to_string(),
                 },
                 ColorScheme {
                     id: DARK_SCHEME.to_string(),
-                    name: "Default Dark".to_string(),
-                },
-                ColorScheme {
-                    id: "panda".to_string(),
-                    name: "轻韵".to_string(),
-                },
-                ColorScheme {
-                    id: "panda_dark".to_string(),
-                    name: "轻韵 Dark".to_string(),
+                    name: "HRime Dark".to_string(),
                 },
             ];
         }
@@ -1042,6 +1034,8 @@ impl Deployer {
                 self.style_row(ui, "style/layout/align_type", skin);
                 kit::divider(ui, skin);
                 self.style_row(ui, "style/paging_on_scroll", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/toolbar_mode", skin);
             });
 
             kit::card(ui, skin).children(|ui| {

@@ -148,7 +148,7 @@ pub fn load_scheme_colors_with<F>(scheme: &str, get: &F) -> SchemeColors
 where
     F: Fn(&str) -> Option<String> + ?Sized,
 {
-    // 旧配置里引用的 `win11light`/`win11dark` 归一到 `default`/`default_dark`；
+    // 旧配置里引用的 `win11light`/`win11dark`/`default`/`panda` 归一到 `hrime`/`hrime_dark`；
     // 若用户自己定义了同名 `win11light` 配色（新表里没有 canonical 同名项时）则尊重原前缀。
     let canonical = crate::config::canonical_scheme_id(scheme);
     let canonical_prefix = format!("preset_color_schemes/{canonical}");
@@ -289,12 +289,14 @@ mod tests {
     fn legacy_scheme_name_resolves_canonical_colors() {
         let get = |key: &str| -> Option<String> {
             match key {
-                "preset_color_schemes/default/back_color" => Some("0x101010".to_string()),
-                "preset_color_schemes/default/name" => Some("Default".to_string()),
+                "preset_color_schemes/hrime/back_color" => Some("0x101010".to_string()),
+                "preset_color_schemes/hrime/name" => Some("HRime".to_string()),
                 _ => None,
             }
         };
         assert_eq!(load_scheme_colors_with("win11light", &get).back, 0xff10_1010);
+        assert_eq!(load_scheme_colors_with("default", &get).back, 0xff10_1010);
+        assert_eq!(load_scheme_colors_with("panda", &get).back, 0xff10_1010);
         let custom = |key: &str| -> Option<String> {
             match key {
                 "preset_color_schemes/win11light/back_color" => Some("0x202020".to_string()),

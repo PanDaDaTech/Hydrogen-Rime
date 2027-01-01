@@ -4,6 +4,7 @@
 
 pub mod layout;
 pub mod protocol;
+pub mod toolbar;
 pub mod view;
 pub mod window;
 
@@ -306,6 +307,101 @@ pub unsafe extern "C" fn hrime_ui_hwnd(handle: *mut UiHandle) -> *mut c_void {
             .shared
             .hwnd
             .load(std::sync::atomic::Ordering::SeqCst) as *mut c_void,
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// 创建 PE 悬浮工具栏句柄；独立窗口线程运行。
+#[unsafe(no_mangle)]
+pub extern "C" fn hrime_toolbar_create() -> *mut toolbar::ToolbarHandle {
+    log_ui("create toolbar");
+    Box::into_raw(toolbar::ToolbarHandle::spawn())
+}
+
+/// 销毁工具栏句柄并回收窗口线程。
+///
+/// # Safety
+/// `handle` 必须是由 `hrime_toolbar_create` 返回且尚未销毁的有效指针。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_toolbar_destroy(handle: *mut toolbar::ToolbarHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+        log_ui("toolbar handle destroyed");
+    }
+}
+
+/// 设置工具栏按钮回调：`callback(userdata, action, 0)`，`action` 为 `toolbar::TOOLBAR_ACTION_*`。
+///
+/// # Safety
+/// `handle` 必须有效；`callback` 必须能在任意线程被调用。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_toolbar_set_callback(
+    handle: *mut toolbar::ToolbarHandle,
+    callback: UiCallback,
+    userdata: *mut c_void,
+) {
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
+        return;
+    };
+    let func = callback.map(|func| func as *const () as usize).unwrap_or(0);
+    handle.shared.set_callback(func, userdata as usize);
+}
+
+/// 推送工具栏状态与配色（颜色为 ABGR `i32`，与 `UIStyle` 一致）。
+///
+/// # Safety
+/// `handle` 必须有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_toolbar_update(
+    handle: *mut toolbar::ToolbarHandle,
+    ascii_mode: i32,
+    ascii_punct: i32,
+    full_shape: i32,
+    back_color: i32,
+    text_color: i32,
+    hilited_back_color: i32,
+    border_color: i32,
+) {
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
+        return;
+    };
+    handle.shared.update_status(
+        ascii_mode != 0,
+        ascii_punct != 0,
+        full_shape != 0,
+        back_color,
+        text_color,
+        hilited_back_color,
+        border_color,
+    );
+}
+
+/// # Safety
+/// `handle` 必须有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_toolbar_show(handle: *mut toolbar::ToolbarHandle) {
+    if let Some(handle) = unsafe { handle.as_ref() } {
+        handle.shared.set_visible(true);
+    }
+}
+
+/// # Safety
+/// `handle` 必须有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_toolbar_hide(handle: *mut toolbar::ToolbarHandle) {
+    if let Some(handle) = unsafe { handle.as_ref() } {
+        handle.shared.set_visible(false);
+    }
+}
+
+/// # Safety
+/// `handle` 必须有效。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hrime_toolbar_hwnd(
+    handle: *mut toolbar::ToolbarHandle,
+) -> *mut c_void {
+    match unsafe { handle.as_ref() } {
+        Some(handle) => handle.shared.hwnd.load(std::sync::atomic::Ordering::SeqCst) as *mut c_void,
         None => std::ptr::null_mut(),
     }
 }

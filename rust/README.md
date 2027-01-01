@@ -12,7 +12,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
 | `hrime-rime` | 原 C++ `Configurator` / 算法服务里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
 | `hrime-server` | 原 C++ `HRimeServer` + `RimeWithHRime`（C++ 工程已删除） | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
-| `hrime-ui` | `HRimeUI`（候选窗） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
+| `hrime-ui` | `HRimeUI`（候选窗 + 悬浮工具栏） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）与 PE 悬浮工具栏（独立线程小窗）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
 | `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + select_schema 直切），底部固定状态栏显示应用结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/?`（或 `/help`）命令行 |
 
 ## 外观页目前接了什么
@@ -21,14 +21,14 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   `data\hrime.yaml`，按 rime 的「基础 + patch」语义合并出生效配置。
 - 明暗模式三态（跟随系统 / 浅色 / 深色）→ `style/color_scheme` +
   `style/color_scheme_dark`（与 `UIStyleSettings::GetColorMode` 一致）。
-- 配色方案列表来自基础配置的 `preset_color_schemes`（`default` / `default_dark` / `panda` / `panda_dark`），按背景明度自动区分浅色与深色下拉；跟随系统时浅、深色配色各自可选，`Light` 只写 `color_scheme` 并移除 `color_scheme_dark`，`Dark` 把所选深色配色写入 `color_scheme`，`FollowSystem` 写 `color_scheme` + `color_scheme_dark`。旧 id `win11light` / `win11dark` 在 `config.rs` 与 `color.rs` 归一映射到新 id，用户旧配置继续生效。
+- 配色方案列表来自基础配置的 `preset_color_schemes`（仅保留 `hrime`「HRime」与 `hrime_dark`「HRime Dark」，Win11 主题已移除），按背景明度自动区分浅色与深色下拉；跟随系统时浅、深色配色各自可选，`Light` 只写 `color_scheme` 并移除 `color_scheme_dark`，`Dark` 把所选深色配色写入 `color_scheme`，`FollowSystem` 写 `color_scheme` + `color_scheme_dark`。旧 id `win11light` / `win11dark` / `default` / `default_dark` / `panda` / `panda_dark` 在 `config.rs`（`canonical_scheme_id`）与 `color.rs` 统一归一到 `hrime` / `hrime_dark`，用户旧配置无需手工迁移。
 - 字号（8–32 磅，三键 `font_point` / `label_font_point` / `comment_font_point` 一起写）与 `style/layout/corner_radius` / `shadow_radius` 滑杆放在外观页，可切换浅色/深色预览。
 - 字体固定为微软雅黑：取消字体页与 GDI 字族枚举（`hrime-core/src/fonts.rs` 已删除），不写 `font_face`；启动准备阶段会清掉旧版设置页写入的含 `Segoe UI Emoji` 的 `font_face` patch。
 - 写入只改 `patch:` 段里对应的行，其余行（注释、缩进、顺序）原样保留。
 
 ## 输入 / 候选窗 / 更多选项
 
-- 样式键表在 `hrime-core/src/style.rs`（12 个键；`hover_type` 与宽高上下限
+- 样式键表在 `hrime-core/src/style.rs`（13 个键，含外观页的悬浮工具栏三档 `style/toolbar_mode`：`auto` 自动（PE）/ `always` 始终显示 / `never` 关闭；`hover_type` 与宽高上下限
   `min_width` / `max_width` / `min_height` / `max_height` 已连同「按程序固定方案」
   `app_schemas` 一起移除，服务端同步删除 `app_schemas` 读取与应用逻辑）：布尔 → 开关，
   枚举 → `segmented`，整数 → `slider`，文本 → `text_input`。
@@ -86,8 +86,11 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   设 `inline_preedit`/`soft_cursor`）、`ProcessKeyEvent`（含 vim_mode）、
   `_Respond`（commit / status / ctx / config / style 五段）、`_GetCandidateInfo`、
   选择/高亮/翻页/提交/清空/焦点/维护模式；`TRAY_COMMAND` 覆盖 TSF 语言栏右键
-  菜单与托盘发来的菜单 ID（切英文、打开设置、用户词典 `/dict`、同步 `/sync` 等；
-  IPC 协议仍兼容旧的部署/退出命令字）。另有 `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调
+  菜单与托盘发来的菜单 ID（切英文、打开设置、用户词典 `/dict`、同步 `/sync` 等，
+  以及悬浮工具栏用的 `TRAY_MENU_TOGGLE_ASCII_PUNCT`（`40017`）切中英文标点与
+  `TRAY_MENU_TOGGLE_FULL_SHAPE`（`40018`）切全/半角，直接 `set_option` 取反后返回最新响应，
+  不进维护模式、不重启引擎；IPC 协议仍兼容旧的部署/退出命令字）。`respond` 额外下发
+  `status.ascii_punct` 与 `config.toolbar_mode`（随 `reload_style` 热更新到 TSF）。另有 `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调
   `reload_style()` 热重载磁盘样式与 `app_options`，维护期（`disabled`）跳过并由恢复时的
   `initialize()` 兜底读取最新配置。另有 `HRIME_IPC_APPLY_SCHEMA`（`0x8013`）做方案直切：
   `w_param` 为位标志（`APPLY_SCHEMA_LIST=1` 定向合并 `default.yaml`/`default.custom.yaml` 与方案
@@ -141,6 +144,17 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - `lib.rs`：导出 `hrime_ui_*` C ABI；C++ `HRimeUI/HRimeUI.cpp` 只做状态序列化、
   DLL 加载（按进程架构找 `hrime_ui_x64.dll` / `hrime_ui_ARM64.dll` /
   `hrime_ui.dll`）与消息窗口回调转发。
+- `toolbar.rs`：悬浮工具栏（`[轻] 中  。，  半`），独立 `hrime-toolbar` 线程跑第二个
+  CPUI 窗口（无边框、透明、置顶、`WS_EX_NOACTIVATE`、不抢焦点、不在任务栏显示），复用
+  候选窗的 `candidate_font_set()` 字体兜底；默认定位主屏工作区右下角，支持按住拖动
+  （位置夹紧在工作区内）与悬停高亮。动作码 `1` 切中/英、`2` 切中英文标点、`3` 切全/半角、
+  `4` 打开设置，经 `hrime_toolbar_set_callback` 的 C 回调抛给 C++ `hrime::Toolbar`，再
+  `PostMessage`（`WM_APP + 0x4A2`）回 TSF 线程复用 `_HandleLangBarMenuSelect` 执行。
+  TSF 侧 `_UseToolbar()` 按 `_toolbar_mode` 决定（`auto` 时以 `IsWinPE()` 判定），启用时
+  对 `_pLangBarButton` 保持 `Show(FALSE)` 隐藏语言栏图标并在失焦/停用时隐藏工具栏；
+  `Deactivate` 调 `_DestroyToolbar()` 关闭并 join 窗口线程。导出 `hrime_toolbar_create` /
+  `hrime_toolbar_destroy` / `hrime_toolbar_set_callback` / `hrime_toolbar_update` /
+  `hrime_toolbar_show` / `hrime_toolbar_hide` / `hrime_toolbar_hwnd`。
 - `main.rs`：保留的演示窗口（读当前配色画示例上下文）。
 - 与旧实现的差异：竖排文字暂按竖排处理（未逐字旋转）、字体使用 CPUI 界面
   字体（不按 `font_face` 切换）、全屏输入法布局与预览窗拖拽未做。

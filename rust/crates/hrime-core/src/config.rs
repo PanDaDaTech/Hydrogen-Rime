@@ -154,15 +154,16 @@ impl StyleConfig {
     }
 }
 
-pub const DEFAULT_LIGHT_SCHEME: &str = "default";
-pub const DEFAULT_DARK_SCHEME: &str = "default_dark";
+pub const DEFAULT_LIGHT_SCHEME: &str = "hrime";
+pub const DEFAULT_DARK_SCHEME: &str = "hrime_dark";
 
-/// 旧版默认方案 id（`win11light` / `win11dark`）映射到新的 `default` 系列，
-/// 已写在用户 `hrime.custom.yaml` 里的旧引用继续生效。
+/// 旧版默认配色 id（Win11 主题的 `win11light`/`win11dark`/`default`/`default_dark`
+/// 与轻韵测试期的 `panda`/`panda_dark`）统一归一到 HRime 主题，
+/// 已写在用户 `hrime.custom.yaml` 里的旧引用平滑过渡为默认 HRime 主题。
 pub fn canonical_scheme_id(id: &str) -> &str {
     match id {
-        "win11light" => DEFAULT_LIGHT_SCHEME,
-        "win11dark" => DEFAULT_DARK_SCHEME,
+        "win11light" | "default" | "panda" => DEFAULT_LIGHT_SCHEME,
+        "win11dark" | "default_dark" | "panda_dark" => DEFAULT_DARK_SCHEME,
         other => other,
     }
 }
@@ -260,16 +261,16 @@ mod tests {
 
     const BASE: &str = r#"
 style:
-  color_scheme: default
-  color_scheme_dark: default_dark
+  color_scheme: hrime
+  color_scheme_dark: hrime_dark
   layout:
     corner_radius: 10
     shadow_radius: 8
 preset_color_schemes:
-  default:
-    name: "Default"
-  default_dark:
-    name: "Default Dark"
+  hrime:
+    name: "HRime"
+  hrime_dark:
+    name: "HRime Dark"
   custom:
     name: "自定义"
 "#;
@@ -293,30 +294,40 @@ preset_color_schemes:
     #[test]
     fn reads_base_values() {
         let cfg = load("base", BASE, None);
-        assert_eq!(cfg.color_scheme(), "default");
-        assert_eq!(cfg.dark_color_scheme(), "default_dark");
+        assert_eq!(cfg.color_scheme(), "hrime");
+        assert_eq!(cfg.dark_color_scheme(), "hrime_dark");
         assert_eq!(cfg.color_mode(), ColorMode::FollowSystem);
         assert_eq!(cfg.get_int("style/layout/corner_radius"), Some(10));
         assert_eq!(cfg.get_int("style/layout/shadow_radius"), Some(8));
         let schemes = cfg.color_schemes();
         assert_eq!(schemes.len(), 3);
-        assert_eq!(schemes[0].id, "default");
-        assert_eq!(schemes[0].name, "Default");
+        assert_eq!(schemes[0].id, "hrime");
+        assert_eq!(schemes[0].name, "HRime");
     }
 
     #[test]
-    fn legacy_win11_ids_map_to_default_and_dark_mode() {
+    fn legacy_win11_and_panda_ids_map_to_hrime_theme_and_dark_mode() {
         let custom = "patch:\n  style/color_scheme: win11dark\n  style/color_scheme_dark: win11dark\n";
         let cfg = load("legacy", BASE, Some(custom));
-        assert_eq!(cfg.color_scheme(), "default_dark");
-        assert_eq!(cfg.dark_color_scheme(), "default_dark");
+        assert_eq!(cfg.color_scheme(), "hrime_dark");
+        assert_eq!(cfg.dark_color_scheme(), "hrime_dark");
         assert_eq!(cfg.color_mode(), ColorMode::FollowSystem);
+
+        let legacy_light = "patch:\n  style/color_scheme: default\n  style/color_scheme_dark: panda_dark\n";
+        let cfg_light = load("legacy-light", BASE, Some(legacy_light));
+        assert_eq!(cfg_light.color_scheme(), "hrime");
+        assert_eq!(cfg_light.dark_color_scheme(), "hrime_dark");
+
+        let panda_light = "patch:\n  style/color_scheme: panda\n  style/color_scheme_dark: default\n";
+        let cfg_panda = load("legacy-panda", BASE, Some(panda_light));
+        assert_eq!(cfg_panda.color_scheme(), "hrime");
+        assert_eq!(cfg_panda.dark_color_scheme(), "hrime");
 
         let custom_dark = "patch:\n  style/color_scheme: win11dark\n  style/color_scheme_dark: null\n";
         let cfg = load("legacy-dark", BASE, Some(custom_dark));
         assert_eq!(cfg.color_mode(), ColorMode::Dark);
-        let custom_panda_dark = "patch:\n  style/color_scheme: panda_dark\n  style/color_scheme_dark: null\n";
-        let cfg = load("panda-dark", BASE, Some(custom_panda_dark));
+        let custom_hrime_dark = "patch:\n  style/color_scheme: hrime_dark\n  style/color_scheme_dark: null\n";
+        let cfg = load("hrime-dark", BASE, Some(custom_hrime_dark));
         assert_eq!(cfg.color_mode(), ColorMode::Dark);
     }
 
@@ -334,7 +345,7 @@ preset_color_schemes:
     #[test]
     fn missing_base_falls_back_to_defaults() {
         let cfg = StyleConfig::empty();
-        assert_eq!(cfg.color_scheme(), "default");
+        assert_eq!(cfg.color_scheme(), "hrime");
         assert_eq!(cfg.color_mode(), ColorMode::Light);
         assert!(cfg.color_schemes().is_empty());
         assert_eq!(cfg.get_int("style/layout/corner_radius"), None);

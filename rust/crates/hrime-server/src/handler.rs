@@ -69,6 +69,7 @@ pub struct Handler {
     disabled: bool,
     dark_mode: bool,
     global_ascii_mode: bool,
+    toolbar_mode: String,
     /// 小写 exe 名 → (option, value) 列表，来自 `app_options/<exe>/<option>`。
     app_options: HashMap<String, Vec<(String, bool)>>,
     last_schema_id: String,
@@ -113,6 +114,7 @@ impl Handler {
             disabled: true,
             dark_mode: style::is_user_dark_mode(),
             global_ascii_mode: false,
+            toolbar_mode: "auto".to_string(),
             app_options: HashMap::new(),
             last_schema_id: String::new(),
             shutdown,
@@ -163,6 +165,9 @@ impl Handler {
     fn apply_config_snapshot(&mut self, cfg: &hrime_core::config::StyleConfig) {
         self.base_style = style::load_style(cfg, self.dark_mode);
         self.global_ascii_mode = cfg.get_string("global_ascii").as_deref() == Some("true");
+        self.toolbar_mode = cfg
+            .get_string("style/toolbar_mode")
+            .unwrap_or_else(|| "auto".to_string());
         let mut options: HashMap<String, Vec<(String, bool)>> = HashMap::new();
         for (app, option, value) in cfg.app_options() {
             options.entry(app).or_default().push((option, value));
@@ -502,6 +507,30 @@ impl Handler {
                     hrime_ipc::TRAY_MENU_DISABLE_ASCII => {
                         self.set_option(request.l_param, "ascii_mode", false);
                         return (0, self.respond(request.l_param).unwrap_or_default());
+                    }
+                    hrime_ipc::TRAY_MENU_TOGGLE_ASCII_PUNCT => {
+                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        if let Some(rime_session) = self.session_rime(ipc_id) {
+                            let cur = self
+                                .rime
+                                .get_status(rime_session)
+                                .map(|s| s.ascii_punct)
+                                .unwrap_or(false);
+                            self.rime.set_option(rime_session, "ascii_punct", !cur);
+                        }
+                        return (0, self.respond(ipc_id).unwrap_or_default());
+                    }
+                    hrime_ipc::TRAY_MENU_TOGGLE_FULL_SHAPE => {
+                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        if let Some(rime_session) = self.session_rime(ipc_id) {
+                            let cur = self
+                                .rime
+                                .get_status(rime_session)
+                                .map(|s| s.full_shape)
+                                .unwrap_or(false);
+                            self.rime.set_option(rime_session, "full_shape", !cur);
+                        }
+                        return (0, self.respond(ipc_id).unwrap_or_default());
                     }
                     hrime_ipc::TRAY_MENU_SETTINGS => crate::launcher::launch_deployer(None),
                     hrime_ipc::TRAY_MENU_DICT_MANAGEMENT => crate::launcher::launch_deployer(Some("/dict")),
@@ -929,6 +958,10 @@ impl Handler {
                 "status.full_shape={}",
                 bool_text(status.full_shape)
             ));
+            response.line(&format!(
+                "status.ascii_punct={}",
+                bool_text(status.ascii_punct)
+            ));
             response.line(&format!("status.schema_id={}", status.schema_id));
             if self.global_ascii_mode {
                 let changed = self
@@ -1001,6 +1034,7 @@ impl Handler {
             "config.inline_preedit={}",
             if style.inline_preedit { 1 } else { 0 }
         ));
+        response.line(&format!("config.toolbar_mode={}", self.toolbar_mode));
 
         // style 每次都下发：StartSession 等响应正文可能被调用方丢弃，
         // 若只在首次发送会导致客户端一直停留在默认样式（全透明颜色）。

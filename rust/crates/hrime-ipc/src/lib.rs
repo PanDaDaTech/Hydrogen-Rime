@@ -62,6 +62,8 @@ pub const TRAY_MENU_DICT_MANAGEMENT: u32 = 40010;
 pub const TRAY_MENU_SYNC: u32 = 40012;
 pub const TRAY_MENU_ENABLE_ASCII: u32 = 40013;
 pub const TRAY_MENU_DISABLE_ASCII: u32 = 40014;
+pub const TRAY_MENU_TOGGLE_ASCII_PUNCT: u32 = 40017;
+pub const TRAY_MENU_TOGGLE_FULL_SHAPE: u32 = 40018;
 
 /// 与 C++ `HRimeDeployerMutex` 同名：部署与词典操作不能并行。
 const DEPLOYER_MUTEX: &str = "HRimeDeployerMutex";
@@ -335,6 +337,8 @@ mod tests {
         assert_eq!(TRAY_MENU_SYNC, 40012);
         assert_eq!(TRAY_MENU_ENABLE_ASCII, 40013);
         assert_eq!(TRAY_MENU_DISABLE_ASCII, 40014);
+        assert_eq!(TRAY_MENU_TOGGLE_ASCII_PUNCT, 40017);
+        assert_eq!(TRAY_MENU_TOGGLE_FULL_SHAPE, 40018);
     }
 
     #[test]

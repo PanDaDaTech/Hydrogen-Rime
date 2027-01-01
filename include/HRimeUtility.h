@@ -32,6 +32,24 @@ inline std::wstring getUsername() {
   return res;
 }
 
+// WinPE 专用标识：系统盘注册表存在 `Control\MiniNT` 键（正常 Windows 不存在）。
+inline bool IsWinPE() {
+  static int cached = -1;
+  if (cached >= 0)
+    return cached != 0;
+  HKEY key = nullptr;
+  LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                         L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                         0, KEY_READ, &key);
+  if (rc == ERROR_SUCCESS) {
+    RegCloseKey(key);
+    cached = 1;
+  } else {
+    cached = 0;
+  }
+  return cached != 0;
+}
+
 inline fs::path HRimeLogPath() {
   WCHAR _path[MAX_PATH] = {0};
   // default location

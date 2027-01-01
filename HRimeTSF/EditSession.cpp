@@ -22,6 +22,8 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
          (void*)this, ok ? 1 : 0, (int)_status.composing, commit8,
          (unsigned)context->cinfo.candies.size());
 
+  if (!config.toolbar_mode.empty())
+    _toolbar_mode = config.toolbar_mode;
   _UpdateLanguageBar(_status);
 
   bool compositionEnded = false;

@@ -74,6 +74,21 @@ const PREEDIT_TYPES: &[Choice] = &[
     },
 ];
 
+const TOOLBAR_MODES: &[Choice] = &[
+    Choice {
+        value: "auto",
+        label: "自动（PE）",
+    },
+    Choice {
+        value: "always",
+        label: "始终显示",
+    },
+    Choice {
+        value: "never",
+        label: "关闭",
+    },
+];
+
 pub const STYLE_KEYS: &[StyleKey] = &[
     StyleKey {
         key: "style/layout/type",
@@ -130,6 +145,13 @@ pub const STYLE_KEYS: &[StyleKey] = &[
         hint: "开启后鼠标悬在候选窗上滚动滚轮翻页；关闭则移动高亮候选",
         kind: ValueKind::Bool,
         default: "false",
+    },
+    StyleKey {
+        key: "style/toolbar_mode",
+        label: "悬浮工具栏",
+        hint: "显示中/英、标点与全半角工具条并隐藏语言栏图标；自动模式仅 WinPE 开启",
+        kind: ValueKind::Enum(TOOLBAR_MODES),
+        default: "auto",
     },
     StyleKey {
         key: "style/enhanced_position",
@@ -224,7 +246,7 @@ style:
 
     #[test]
     fn table_matches_expected_keys() {
-        assert_eq!(STYLE_KEYS.len(), 12);
+        assert_eq!(STYLE_KEYS.len(), 13);
         assert!(find("style/auto_pair").is_some());
         assert!(find("style/show_comment").is_some());
         assert!(find("style/color_scheme").is_none());

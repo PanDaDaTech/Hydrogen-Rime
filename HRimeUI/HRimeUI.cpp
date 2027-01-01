@@ -106,8 +106,12 @@ typedef void (*AnchorFn)(UiHandle, int, int, int, int);
 typedef void (*QueryIntFn)(UiHandle);
 typedef int (*BoolFn)(UiHandle);
 typedef void* (*HwndFn)(UiHandle);
+typedef void* (*ToolbarCreateFn)();
+typedef void (*ToolbarDestroyFn)(void*);
+typedef void (*ToolbarUpdateFn)(void*, int, int, int, int, int, int, int);
 
 const UINT kCallbackMessage = WM_APP + 0x4A1;
+const UINT kToolbarCallbackMessage = WM_APP + 0x4A2;
 
 HMODULE TryLoadUi(const std::wstring& path, bool quiet = false) {
   HMODULE module = LoadLibraryW(path.c_str());
@@ -217,6 +221,12 @@ struct UiApi {
   BoolFn is_shown = nullptr;
   BoolFn get_is_reposition = nullptr;
   HwndFn hwnd = nullptr;
+  ToolbarCreateFn toolbar_create = nullptr;
+  ToolbarDestroyFn toolbar_destroy = nullptr;
+  SetCallbackFn toolbar_set_callback = nullptr;
+  ToolbarUpdateFn toolbar_update = nullptr;
+  QueryIntFn toolbar_show = nullptr;
+  QueryIntFn toolbar_hide = nullptr;
   bool loaded = false;
 
   bool EnsureLoaded() {
@@ -259,6 +269,18 @@ struct UiApi {
     get_is_reposition = reinterpret_cast<BoolFn>(
         GetProcAddress(module, "hrime_ui_get_is_reposition"));
     hwnd = reinterpret_cast<HwndFn>(GetProcAddress(module, "hrime_ui_hwnd"));
+    toolbar_create = reinterpret_cast<ToolbarCreateFn>(
+        GetProcAddress(module, "hrime_toolbar_create"));
+    toolbar_destroy = reinterpret_cast<ToolbarDestroyFn>(
+        GetProcAddress(module, "hrime_toolbar_destroy"));
+    toolbar_set_callback = reinterpret_cast<SetCallbackFn>(
+        GetProcAddress(module, "hrime_toolbar_set_callback"));
+    toolbar_update = reinterpret_cast<ToolbarUpdateFn>(
+        GetProcAddress(module, "hrime_toolbar_update"));
+    toolbar_show = reinterpret_cast<QueryIntFn>(
+        GetProcAddress(module, "hrime_toolbar_show"));
+    toolbar_hide = reinterpret_cast<QueryIntFn>(
+        GetProcAddress(module, "hrime_toolbar_hide"));
     return create != nullptr && destroy != nullptr && update != nullptr;
   }
 };
@@ -668,5 +690,150 @@ HWND UI::hwnd() {
     return reinterpret_cast<HWND>(api.hwnd(handle_));
   }
   return nullptr;
+}
+
+LRESULT CALLBACK ToolbarCallbackProc(HWND hwnd,
+                                     UINT msg,
+                                     WPARAM wParam,
+                                     LPARAM lParam) {
+  if (msg == kToolbarCallbackMessage) {
+    auto* tb = reinterpret_cast<Toolbar*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (tb && tb->_callback)
+      tb->_callback(static_cast<int>(wParam));
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void OnHrimeToolbarCallback(void* userdata, int kind, int value) {
+  (void)value;
+  auto* tb = static_cast<Toolbar*>(userdata);
+  if (tb)
+    tb->PostAction(kind);
+}
+
+Toolbar::Toolbar()
+    : handle_(nullptr),
+      callback_hwnd_(nullptr),
+      visible_(false),
+      ascii_mode_(false),
+      ascii_punct_(false),
+      full_shape_(false),
+      has_state_(false) {}
+
+Toolbar::~Toolbar() {
+  Destroy();
+}
+
+void Toolbar::PostAction(int action) {
+  if (!callback_hwnd_)
+    return;
+  PostMessageW(reinterpret_cast<HWND>(callback_hwnd_), kToolbarCallbackMessage,
+               static_cast<WPARAM>(action), 0);
+}
+
+void Toolbar::PushState() {
+  if (!handle_)
+    return;
+  UiApi& api = GetUiApi();
+  if (!api.toolbar_update)
+    return;
+  api.toolbar_update(handle_, ascii_mode_ ? 1 : 0, ascii_punct_ ? 1 : 0,
+                     full_shape_ ? 1 : 0, style_.back_color, style_.text_color,
+                     style_.hilited_candidate_back_color, style_.border_color);
+}
+
+bool Toolbar::Create() {
+  UiApi& api = GetUiApi();
+  if (!api.toolbar_create || !api.toolbar_update || !api.toolbar_show ||
+      !api.toolbar_hide) {
+    LogUi(L"toolbar create skipped: toolbar exports missing (module=%p)",
+          (void*)api.module);
+    return false;
+  }
+  if (handle_)
+    return true;
+  if (!callback_hwnd_) {
+    callback_hwnd_ = CreateWindowExW(0, L"STATIC", L"HRimeToolbarCallback", 0, 0,
+                                     0, 0, 0, HWND_MESSAGE, nullptr,
+                                     GetModuleHandleW(nullptr), nullptr);
+    if (!callback_hwnd_) {
+      LogUi(L"toolbar callback window create failed gle=%lu", GetLastError());
+      return false;
+    }
+    SetWindowLongPtrW(callback_hwnd_, GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(&ToolbarCallbackProc));
+    SetWindowLongPtrW(callback_hwnd_, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(this));
+  }
+  handle_ = api.toolbar_create();
+  LogUi(L"toolbar create handle=%p", handle_);
+  if (!handle_)
+    return false;
+  if (api.toolbar_set_callback)
+    api.toolbar_set_callback(handle_, &OnHrimeToolbarCallback, this);
+  PushState();
+  has_state_ = true;
+  return true;
+}
+
+void Toolbar::Destroy() {
+  if (handle_) {
+    UiApi& api = GetUiApi();
+    if (api.toolbar_destroy)
+      api.toolbar_destroy(handle_);
+    handle_ = nullptr;
+  }
+  visible_ = false;
+  has_state_ = false;
+  if (callback_hwnd_) {
+    DestroyWindow(reinterpret_cast<HWND>(callback_hwnd_));
+    callback_hwnd_ = nullptr;
+  }
+}
+
+void Toolbar::Show() {
+  if (!handle_) {
+    if (!Create())
+      return;
+  }
+  if (visible_)
+    return;
+  PushState();
+  UiApi& api = GetUiApi();
+  if (api.toolbar_show)
+    api.toolbar_show(handle_);
+  visible_ = true;
+  LogUi(L"toolbar show requested");
+}
+
+void Toolbar::Hide() {
+  if (!handle_ || !visible_)
+    return;
+  UiApi& api = GetUiApi();
+  if (api.toolbar_hide)
+    api.toolbar_hide(handle_);
+  visible_ = false;
+}
+
+void Toolbar::Update(bool ascii_mode,
+                     bool ascii_punct,
+                     bool full_shape,
+                     const UIStyle& style) {
+  bool changed = !has_state_ || ascii_mode_ != ascii_mode ||
+                 ascii_punct_ != ascii_punct || full_shape_ != full_shape ||
+                 style_.back_color != style.back_color ||
+                 style_.text_color != style.text_color ||
+                 style_.hilited_candidate_back_color !=
+                     style.hilited_candidate_back_color ||
+                 style_.border_color != style.border_color;
+  ascii_mode_ = ascii_mode;
+  ascii_punct_ = ascii_punct;
+  full_shape_ = full_shape;
+  style_ = style;
+  if (changed && handle_) {
+    PushState();
+    has_state_ = true;
+  }
 }
 }  // namespace hrime

@@ -431,6 +431,7 @@ STDMETHODIMP HRimeTSF::Deactivate() {
   _UninitKeyEventSink();
   _UninitPreservedKey();
 
+  _DestroyToolbar();
   _UninitLanguageBar();
 
   _UninitCompartment();
@@ -510,6 +511,8 @@ STDMETHODIMP HRimeTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
   _LogInputState("activate");
 
   _EnsureServerConnected();
+  _toolbar_focus = true;
+  _SyncToolbar();
 
   return S_OK;
 
@@ -540,6 +543,8 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
            (void*)himc, (int)open_st);
   }
   _LogInputState("tmfocus");
+  _toolbar_focus = true;
+  _SyncToolbar();
   std::wstring _ToggleImeOnOpenClose{};
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
@@ -569,6 +574,9 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
 }
 STDMETHODIMP HRimeTSF::OnKillThreadFocus() {
   TSFLog("kill-thread-focus this=%p", (void*)this);
+  _toolbar_focus = false;
+  if (_toolbar)
+    _toolbar->Hide();
   _AbortComposition();
   return S_OK;
 }
@@ -601,6 +609,8 @@ STDMETHODIMP HRimeTSF::OnActivated(REFCLSID clsid,
     _ShowLanguageBar(TRUE);
     _UpdateLanguageBar(_status);
   } else {
+    if (_toolbar)
+      _toolbar->Hide();
     _DeleteCandidateList();
     _ShowLanguageBar(FALSE);
   }

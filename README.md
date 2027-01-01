@@ -32,7 +32,7 @@
 
 ### 外观
 
-- 默认主题更名 `Default`（浅色）与 `Default Dark`（深色），跟随系统自动切换；新增与设置页同设计令牌的「轻韵」（`panda`）与「轻韵 Dark」（`panda_dark`）两款主题。候选窗、托盘图标、语言栏图标一并适配深色模式。
+- 移除 Win11 主题，默认且唯一主题为与设置页同设计令牌的 **HRime**（`hrime`，浅色）与 **HRime Dark**（`hrime_dark`，深色），默认跟随系统自动切换；旧配置里的 `default` / `default_dark` / `win11light` / `win11dark` / `panda` / `panda_dark` 自动归一到这两款，无需手工迁移。候选窗、托盘图标、语言栏图标一并适配深色模式。
 - 托盘图标使用黑白两套字形，不再出现深色任务栏上看不清的情况。
 - 去掉部署、同步时的「维护中」气泡提示。
 
@@ -42,6 +42,7 @@
 - `cmd.exe` / `conhost.exe` 默认不再强制英文模式，命令行里也能直接打中文。
 - 安装器不再结束 `ctfmon.exe`；交互安装结束时会重启 `explorer.exe`，让已加载旧 TSF DLL 的资源管理器立刻换上新版（静默安装不碰桌面，便于写进 PE 启动脚本）。
 - 安装器提供静默参数，便于写进 PE 启动脚本。
+- PE 下默认开启**悬浮工具栏**并隐藏 TSF 语言栏图标（避免粉底「中」图标在缺依赖时显示异常）：屏幕右下角显示 `[轻] 中  。，  半` 小横条，点「中/英」切中英文、点「。，/.,」切中英文标点、点「半/全」切全半角、点粉色「轻」logo 打开设置，按住可拖动位置；切换不抢输入焦点。普通 Windows 默认不显示工具条，可在设置页「外观」的「悬浮工具栏」三档（自动（PE）/ 始终显示 / 关闭，`style/toolbar_mode`）调整。
 
 ### 稳定性
 
@@ -84,6 +85,7 @@ hrime-0.18.0.0-installer.exe /S /NOASS   :: 关闭词语补全
 2. 将 `HRimeServer.exe`、`HRimeDeployer.exe`、`rime.dll`、`hrime*.dll` 与 `data\` 放到镜像内固定路径。
 3. 在 PE 启动脚本中执行一次 `HRimeDeployer.exe /deploy` 预编译配置，随后启动 `HRimeServer.exe`。若 PE 内以 SYSTEM 身份运行且尚未拉起服务，TSF 检测到当前用户的命名管道无监听时会自动拉起与当前用户身份一致的 `HRimeServer.exe`（不会跨用户借用其它会话的服务或切换管道身份）。
 4. 用户目录默认写入 `%APPDATA%\HRime`（和官方小狼毫的 `%APPDATA%\Rime` 分开，装在一起不会互相写坏词库），PE 下通常是 `X:\Users\Default\AppData\Roaming\HRime`；RAM 盘上的改动重启即失效，需要持久化时请写进镜像。
+5. 悬浮工具栏默认在 PE（通过注册表 `SYSTEM\CurrentControlSet\Control\MiniNT` 判定）自动显示、同时隐藏 TSF 语言栏图标；如需关闭或改回语言栏图标，在设置页「外观 → 悬浮工具栏」选「关闭」即可。
 
 ## 使用
 

@@ -33,7 +33,11 @@ def main() -> None:
     out_ttf = crate_dir / "assets" / "MiSans-Medium.ttf"
 
     chars = {chr(c) for c in range(0x20, 0x7F)} | set(EXTRA_CHARS)
-    for rs in sorted(src_dir.glob("*.rs")):
+    rs_files = list(sorted(src_dir.glob("*.rs")))
+    toolbar_rs = crate_dir.parent / "hrime-ui" / "src" / "toolbar.rs"
+    if toolbar_rs.exists():
+        rs_files.append(toolbar_rs)
+    for rs in rs_files:
         for ch in rs.read_text(encoding="utf-8"):
             if ord(ch) >= 0x80 and not ch.isspace():
                 chars.add(ch)

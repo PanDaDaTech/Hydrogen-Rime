@@ -143,8 +143,8 @@ pub fn create_schema_custom_settings(user_dir: &Path, input_mode: &str, word_ass
     }
 }
 
-/// 修正写坏的 `hrime.custom.yaml`；没有自带 Win11 主题（可能被第三方皮肤
-/// 覆盖）时写回默认的浅色 / 深色配色 patch。
+/// 修正写坏的 `hrime.custom.yaml`；未指定主题（可能被第三方皮肤覆盖或
+/// 全新初始化）时写回默认的 HRime 浅色 / 深色配色 patch。
 pub fn ensure_hrime_custom_settings(user_dir: &Path) {
     let path = user_dir.join("hrime.custom.yaml");
     let mut content = std::fs::read_to_string(&path).unwrap_or_default();
@@ -152,13 +152,21 @@ pub fn ensure_hrime_custom_settings(user_dir: &Path) {
         content = fixed;
         let _ = std::fs::write(&path, &content);
     }
-    // 只在没有写过 `style/color_scheme` 时补默认配色，已选深色（`default_dark`
+    // 只在没有写过 `style/color_scheme` 时补默认配色，已选深色（`hrime_dark`
     // 且删掉 dark 键）的用户不会被整份重写冲掉其它 patch。
     let cfg = crate::config::StyleConfig::load(None, Some(path.as_path()));
     let mut changed = false;
     if cfg.get_string("style/color_scheme").is_none() {
-        content = custom_yaml::set_patch_value(&content, "style/color_scheme", "default");
-        content = custom_yaml::set_patch_value(&content, "style/color_scheme_dark", "default_dark");
+        content = custom_yaml::set_patch_value(
+            &content,
+            "style/color_scheme",
+            crate::config::DEFAULT_LIGHT_SCHEME,
+        );
+        content = custom_yaml::set_patch_value(
+            &content,
+            "style/color_scheme_dark",
+            crate::config::DEFAULT_DARK_SCHEME,
+        );
         changed = true;
     }
     // 字体选择已从设置页移除，默认统一用微软雅黑；清掉旧版设置页写入的
@@ -288,8 +296,8 @@ mod tests {
         .unwrap();
         ensure_hrime_custom_settings(&dir);
         let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
-        assert!(text.contains("style/color_scheme: default\r\n"));
-        assert!(text.contains("style/color_scheme_dark: default_dark"));
+        assert!(text.contains("style/color_scheme: hrime\r\n"));
+        assert!(text.contains("style/color_scheme_dark: hrime_dark"));
 
         // 已有主题时保留原内容，只修正缩进。
         std::fs::write(

@@ -356,7 +356,7 @@ BOOL HRimeTSF::_InitLanguageBar() {
     return FALSE;
   }
 
-  _pLangBarButton->Show(TRUE);
+  _pLangBarButton->Show(_UseToolbar() ? FALSE : TRUE);
   fRet = TRUE;
 
   return fRet;
@@ -391,11 +391,90 @@ void HRimeTSF::_UpdateLanguageBar(hrime::Status stat) {
   _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
 
   _pLangBarButton->UpdateHRimeStatus(stat);
+  _SyncToolbar();
+}
+
+bool HRimeTSF::_UseToolbar() const {
+  const std::wstring& mode = _toolbar_mode;
+  if (mode == L"never" || mode == L"off" || mode == L"0")
+    return false;
+  if (mode == L"always" || mode == L"on" || mode == L"1")
+    return true;
+  return IsWinPE();
+}
+
+void HRimeTSF::_SyncToolbar() {
+  const bool use_toolbar = _UseToolbar();
+  if (use_toolbar) {
+    if (_pLangBarButton)
+      _pLangBarButton->Show(FALSE);
+    _langbar_hidden_by_toolbar = true;
+  } else if (_langbar_hidden_by_toolbar) {
+    _langbar_hidden_by_toolbar = false;
+    if (_pLangBarButton)
+      _pLangBarButton->Show(TRUE);
+  }
+
+  if (!use_toolbar) {
+    if (_toolbar)
+      _toolbar->Hide();
+    return;
+  }
+  if (!_toolbar) {
+    _toolbar.reset(new hrime::Toolbar());
+    _toolbar->SetCallback([this](int action) {
+      _HandleToolbarAction(action);
+    });
+    if (!_toolbar->Create()) {
+      TSFLog("toolbar create failed");
+      _toolbar.reset();
+      return;
+    }
+    TSFLog("toolbar created mode=%ls", _toolbar_mode.c_str());
+  }
+  _toolbar->Update(_status.ascii_mode, _status.ascii_punct, _status.full_shape,
+                   _cand->style());
+  if (_toolbar_focus) {
+    _toolbar->Show();
+  } else {
+    _toolbar->Hide();
+  }
+}
+
+void HRimeTSF::_DestroyToolbar() {
+  if (_toolbar) {
+    _toolbar->Destroy();
+    _toolbar.reset();
+  }
+}
+
+void HRimeTSF::_HandleToolbarAction(int action) {
+  TSFLog("toolbar action=%d ascii=%d punct=%d full=%d", action,
+         (int)_status.ascii_mode, (int)_status.ascii_punct, (int)_status.full_shape);
+  switch (action) {
+    case 1:
+      _HandleLangBarMenuSelect(
+          _status.ascii_mode ? ID_HRIMETRAY_DISABLE_ASCII : ID_HRIMETRAY_ENABLE_ASCII);
+      break;
+    case 2:
+      _HandleLangBarMenuSelect(ID_HRIMETRAY_TOGGLE_ASCII_PUNCT);
+      break;
+    case 3:
+      _HandleLangBarMenuSelect(ID_HRIMETRAY_TOGGLE_FULL_SHAPE);
+      break;
+    case 4:
+      _HandleLangBarMenuSelect(ID_HRIMETRAY_SETTINGS);
+      break;
+    default:
+      break;
+  }
 }
 
 void HRimeTSF::_ShowLanguageBar(BOOL show) {
   if (!_pLangBarButton)
     return;
+  if (_UseToolbar())
+    show = FALSE;
   _pLangBarButton->Show(show);
 }
 

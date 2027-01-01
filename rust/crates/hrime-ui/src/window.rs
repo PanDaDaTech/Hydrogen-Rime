@@ -129,7 +129,7 @@ const EMBEDDED_FALLBACK_FONT: &[u8] =
 /// 后 `Fonts::load` 直接返回 `Err(NoFont)`，`cpui::run` 在窗口 `create()` 阶段失败退出，候选窗
 /// 原生窗口根本建不出来（`hwnd` 恒为 0）。这里补上雅黑/宋体 `Path` 候选（按路径直开，不依赖
 /// 注册表索引）和 `FontSpec::Bytes` 保底，保证精简 PE 下 `ui` 槽必有可用主字体。
-fn candidate_font_set() -> FontSet {
+pub(crate) fn candidate_font_set() -> FontSet {
     let fonts_dir = std::env::var_os("SystemRoot")
         .or_else(|| std::env::var_os("windir"))
         .map(PathBuf::from)

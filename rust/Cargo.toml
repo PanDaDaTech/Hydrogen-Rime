@@ -9,9 +9,11 @@ rust-version = "1.89"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/PanDaDaTech/Hydrogen-Rime"
 
-# vendor/cpui 是 cpui 0.4.3 的补丁副本：只在 platform.rs 里给 winit 事件循环加上
-# `with_any_thread(true)`，让候选窗 DLL 能在 TSF 进程的非主线程里运行 CPUI。
-# cpui 上游没有暴露这个开关，所以直接改在仓库里。
+# vendor/cpui 是 cpui 0.4.3 的补丁副本：
+# 1. platform.rs 给 winit 事件循环加上 `with_any_thread(true)`，让候选窗 DLL 能在
+#    TSF 进程的非主线程里运行 CPUI（cpui 上游没有暴露这个开关）。
+# 2. platform/windows/minimize.rs 修复无边框窗口最小化：winit 对 WM_NCCALCSIZE 一律
+#    返回 0，导致最小化时变成桌面左下角的小标题条；子类在 IsIconic 时交回 DefWindowProcW。
 [patch.crates-io]
 cpui = { path = "vendor/cpui" }
 # vendor/cpui-render 是 cpui-render 0.4.3 的补丁副本：修复 Layered 在尺寸不匹配导致

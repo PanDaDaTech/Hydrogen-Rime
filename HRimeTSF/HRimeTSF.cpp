@@ -622,25 +622,9 @@ void HRimeTSF::_Reconnect() {
   }
 }
 
-static int CountServerProcess() {
-  int count = 0;
-  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snap == INVALID_HANDLE_VALUE)
-    return 0;
-  PROCESSENTRY32 pe;
-  pe.dwSize = sizeof(pe);
-  if (Process32First(snap, &pe)) {
-    do {
-      if (_wcsicmp(pe.szExeFile, L"HRimeServer.exe") == 0)
-        count++;
-    } while (Process32Next(snap, &pe));
-  }
-  CloseHandle(snap);
-  return count;
-}
-
-// Make sure a HRimeServer process exists, spawning one at most every few
-// seconds. Performs no pipe I/O, so it is safe on any thread.
+// Make sure a HRimeServer process listening on THIS user's pipe exists, spawning
+// one at most every few seconds. Performs no blocking pipe I/O on the caller
+// thread, so it is safe on any thread.
 void HRimeTSF::_EnsureServerRunning() {
   // AppContainer / UWP 进程（如 SearchApp.exe）绝不能拉起服务端：子进程会继承
   // AppContainer 令牌，变成另一个隔离的沙箱服务，连不上正常桌面会话。
@@ -671,9 +655,18 @@ void HRimeTSF::_EnsureServerRunning() {
     return;
   }
   last_attempt = now;
-  // A running-but-busy server cannot be helped by spawning another one
-  // (the server is single-instance anyway).
-  if (CountServerProcess() > 0)
+  // 只按「当前用户命名空间下是否有管道在监听」判断，而不是数全系统进程数：
+  // 在 WinPE 或多用户/跨会话场景下，可能已有其它用户（如 Administrator）的
+  // HRimeServer.exe 在跑，但 SYSTEM 的命名管道 \.\pipe\SYSTEM\HRimeNamedPipe
+  // 并没有监听者。若管道存在（含暂时繁忙）就不重复拉起，避免把在线服务挤掉。
+  const std::wstring pipe_path = hrime::GetPipeName();
+  HANDLE probe = CreateFileW(pipe_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                             OPEN_EXISTING, 0, NULL);
+  if (probe != INVALID_HANDLE_VALUE) {
+    CloseHandle(probe);
+    return;
+  }
+  if (GetLastError() != ERROR_FILE_NOT_FOUND)
     return;
   HANDLE hMutex = CreateMutex(NULL, TRUE, L"HRimeDeployerExclusiveMutex");
   bool deployer_running = (GetLastError() == ERROR_ALREADY_EXISTS);
@@ -682,9 +675,30 @@ void HRimeTSF::_EnsureServerRunning() {
   if (deployer_running)
     return;
   std::wstring dir = _GetRootDir();
-  std::thread th([dir]() {
-    ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(), NULL,
-                  dir.c_str(), SW_HIDE);
+  std::wstring exe = dir.empty() ? L"" : dir + L"\\HRimeServer.exe";
+  if (exe.empty() || GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    TSFLog("ensure-spawn skip: HRimeServer.exe missing in dir=%ls gle=%lu", dir.c_str(),
+           (unsigned long)GetLastError());
+    return;
+  }
+  TSFLog("ensure-spawn launching %ls pipe=%ls", exe.c_str(), pipe_path.c_str());
+  std::thread th([exe, dir]() {
+    // 直接以当前宿主进程的用户令牌拉起 HRimeServer.exe：不再经过不存在的
+    // start_service.bat，也不依赖 PE 下常缺 explorer 的 ShellExecute/.bat 关联。
+    // 服务端自己会按需降权（仅限同用户）并绑定当前用户名的管道。
+    std::wstring cmd = L"\"" + exe + L"\"";
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {0};
+    BOOL ok = CreateProcessW(NULL, cmd.data(), NULL, NULL, FALSE,
+                             CREATE_UNICODE_ENVIRONMENT, NULL, dir.c_str(), &si, &pi);
+    DWORD gle = ok ? 0 : GetLastError();
+    if (ok) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
+    TSFLog("ensure-spawn result ok=%d pid=%lu gle=%lu", (int)ok,
+           ok ? (unsigned long)pi.dwProcessId : 0UL, (unsigned long)gle);
   });
   th.detach();
 }

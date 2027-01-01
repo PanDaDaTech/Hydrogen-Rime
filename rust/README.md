@@ -13,7 +13,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-rime` | 原 C++ `Configurator` / 算法服务里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
 | `hrime-server` | 原 C++ `HRimeServer` + `RimeWithHRime`（C++ 工程已删除） | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
 | `hrime-ui` | `HRimeUI`（候选窗） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
-| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + 后台定向编译），底部固定状态栏显示应用进度与结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/?`（或 `/help`）命令行 |
+| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + select_schema 直切），底部固定状态栏显示应用结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/?`（或 `/help`）命令行 |
 
 ## 外观页目前接了什么
 
@@ -40,10 +40,11 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   （`rime_mint` 的 `translator/spelling_hints`，0–8）、序号格式、标记文本、候选缩写长度。
 - 高级页：增强定位、命令行默认英文（写
   `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe,powershell.exe,pwsh.exe}/ascii_mode`）。
-- 即改即生效（无手动保存 / 放弃更改按钮）双轨机制：
-  1. **纯样式、`app_options` 与内联编码**：草稿指纹变化后 400ms 防抖（`apply_gen` 代号取消过期 sleeper，`AppControl::waker()` 唤醒 CPUI 事件循环跑 `update`），同步写 `hrime.custom.yaml` 后调新 IPC `HRIME_IPC_RELOAD_STYLE`（`0x8012`）让服务端 `reload_style()` 重算 `base_style` 与各会话样式（只同步本次变化的 `app_options`，不覆盖用户手动中英切换），下次响应即下发新样式，不清会话、不重启 librime。
-  2. **方案级开关**：先落盘并 `mark_saved()`，合并待编文件列表到 `pending_targets` 交给后台 worker（带 `HRimeDeployerMutex` 互斥占用重试）在维护会话里调 `rime.deploy_config_files`（上游 `deploy_config_file` 同步跑 `config_file_update`，只按时间戳合并 YAML、不重编词库），结束后 `Session` Drop 先放互斥量再 `end_maintenance` 触发服务端 `initialize()` 重载引擎。
-  关窗前（`close_requested` 与标题栏关闭按钮）调 `flush_before_close`：立即落盘未决更改、发一次样式热重载，并等待正在跑的后台编译结束或有界补跑剩余目标，避免进程退出打断编译。
+- 即改即生效（无手动保存 / 放弃更改按钮，纯 UI 定时重绘防抖，无后台编译 worker 线程）：
+  1. **防抖驱动**：草稿指纹变化后安排 `apply_at`（输入方案切换 30ms，其它改动 300ms），`ui()` 里用 `ui.request_repaint_after(40ms)` 驱动 `update` 到点执行；在到期前改回原值则直接撤销本次应用。
+  2. **纯样式、`app_options` 与内联编码**：同步写 `hrime.custom.yaml` 后发 IPC `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调服务端 `reload_style()` 重算 `base_style` 与各会话样式（只同步本次变化的 `app_options`），不清会话、不重启 librime。
+  3. **输入方案与方案级开关**：写盘落盘后发新 IPC `HRIME_IPC_APPLY_SCHEMA`（`0x8013`），由**服务端进程自身**拿 `HRimeDeployerMutex`（`ExclusiveGuard`，不进维护模式）同步调 `deploy_config_files` 合并对应 YAML（只按时间戳合并，不重编词库），随后对现有会话直接 `RimeSelectSchema`（上游 `session->ApplySchema(new Schema(id))`，从磁盘构造 Schema 套用到该会话）：切方案时切到 `default.custom.yaml` 的 `schema_list[0]` 并更新 `last_schema_id` 与托盘图标；仅改翻译开关时保留各会话当前方案重套一次以刷新配置。设置端不在线兜底时才在本地拿互斥锁合并 YAML，不走 `Session::acquire` 维护会话。
+  关窗前（`close_requested` 与标题栏关闭按钮）调 `flush_before_close` 同步执行 `apply_now()` 落盘并下发，没有需要等待的后台编译线程。
 - 整机备份/还原移到「词典与备份」页：导出用户数据（跳过 `build`、`_before_restore_*`、
   `HRime-Backup-*`）到所选文件夹；还原只覆盖不删，覆盖前先留 `_before_restore_*`，
   还原后自动重新部署。还原确认在页面内完成。
@@ -64,9 +65,10 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   （结构体字段顺序与 librime `1c23358` 对齐，单测把关键偏移写死）。
   `RimeTraits` 与 C++ `Configurator::Initialize` 一致：`app_name = "rime.hrime"`、
   `distribution_code_name = "HRime"`、日志目录 `%TEMP%\rime.hrime`。
-- **维护会话**：每次部署/词典操作前由 `hrime-ipc` 取 `HRimeDeployerMutex`、
-  通过命名管道让 `HRimeServer.exe` 切到维护模式（服务没运行就跳过），结束后按
-  「先放互斥量、再恢复服务」的顺序收尾，与 C++ `MaintenanceSession` 相同。
+- **维护会话**：仅词典备份/恢复/导入导出/用户数据同步等词典级操作（以及 `/deploy`）
+  由 `hrime-ipc` 取 `HRimeDeployerMutex`、通过命名管道让 `HRimeServer.exe` 切到维护模式
+  （服务没运行就跳过），结束后按「先放互斥量、再恢复服务」的顺序收尾；输入方案切换与
+  样式热更新不走维护会话。
 
 ## 算法服务（hrime-server，迁移中）
 
@@ -87,7 +89,13 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   菜单与托盘发来的菜单 ID（切英文、打开设置、用户词典 `/dict`、同步 `/sync` 等；
   IPC 协议仍兼容旧的部署/退出命令字）。另有 `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调
   `reload_style()` 热重载磁盘样式与 `app_options`，维护期（`disabled`）跳过并由恢复时的
-  `initialize()` 兜底读取最新配置。
+  `initialize()` 兜底读取最新配置。另有 `HRIME_IPC_APPLY_SCHEMA`（`0x8013`）做方案直切：
+  `w_param` 为位标志（`APPLY_SCHEMA_LIST=1` 定向合并 `default.yaml`/`default.custom.yaml` 与方案
+  版本键，`APPLY_SCHEMA_TRANSLATOR=2` 合并两个翻译方案配置），`l_param != 0` 表示切到
+  `default.custom.yaml` 首方案，`l_param == 0` 表示保留各会话当前方案重套以刷新翻译开关。
+  服务端 `initialize` 在 join 完首次维护部署后明确 `disabled = false`（修复全新用户目录
+  如 WinPE SYSTEM 首跑维护后输入被永久锁死的问题）；提权重启降权时校验 explorer shell
+  令牌与当前进程 SID 一致才降权（避免跨用户切换身份导致命名管道用户名错位）。
 - 响应里的 `ctx.cand=` 与 `style=` 由 `hrime-ipc::archive` 按 Boost 1.84
   （archive version 20）的文本归档格式写出，`ctx.preedit.cursor` 的下标按
   UTF-16 码元计。
@@ -123,8 +131,11 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   隐藏；按光标矩形避让屏幕工作区、下方放不下时翻到上方并上报 `IsReposition`。
 - 事件循环线程：winit 在 Windows 上默认要求事件循环建在进程主线程，候选窗
   线程不是主线程会直接 panic。`rust/vendor/cpui` 是 cpui 0.4.3 的补丁副本
-  （workspace `[patch.crates-io]` 指向它），只在 `platform.rs` 给
-  `EventLoopBuilder` 加 `with_any_thread(true)`；除此之外不改上游代码。
+  （workspace `[patch.crates-io]` 指向它），包含两处补丁：① `platform.rs` 给
+  `EventLoopBuilder` 加 `with_any_thread(true)`；② 新增 `platform/windows/minimize.rs`
+  并在 `platform::minimize` 调用，修复无边框分层窗口最小化残留桌面标题小条的问题
+  （winit 对无装饰窗口在 `IsIconic` 时仍对 `WM_NCCALCSIZE` 返回 0，子类过程仅在最小化
+  态把它交回 `DefWindowProcW` 计算非客户区，普通态保持原无边框透明渲染不变）。
 - 诊断日志：DLL 加载（含注册表安装目录兜底）、`hrime_ui_create`、首次 `Show`
   与首次鼠标回调用 `LogUi` 追加写到 `%TEMP%\\hrime_ui.log`，方便拿现场定位。
 - `lib.rs`：导出 `hrime_ui_*` C ABI；C++ `HRimeUI/HRimeUI.cpp` 只做状态序列化、
@@ -135,6 +146,16 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   字体（不按 `font_face` 切换）、全屏输入法布局与预览窗拖拽未做。
 
 ## 安装包
+
+安装脚本入口 `output/install.nsi`（约百行：元数据、页面、多语言字符串、模块引入），
+其余按职责拆到 `output/nsis/`：
+- `common.nsh`：注册表路径常量、`IsUpgrade` 变量与 `HRIME_REG_VIEW64` 视图宏（消除重复的
+  `IsNativeARM64`/`IsNativeAMD64` 分支块）；
+- `pages.nsh`：安装向导自定义页（用户数据目录、输入模式、词语补全）；
+- `install.nsh`：旧小狼毫迁移、覆盖升级清理（升级前清空开始菜单旧目录，确保旧版多余快捷方式
+  不残留）、`.onInit` 与唯一主安装 `Section`；开始菜单只创建「输入法设置」与「卸载」两个
+  快捷方式，用专用 `IsUpgrade` 变量替代原先借用 `$0` 传 `"Upgrade"` 的做法；
+- `uninstall.nsh`：卸载段。
 
 `install.nsi` 按 `HRIME_ARCH=x64|x86|arm64` 分别产出带架构后缀的三个安装包；
 CI 的 `build` job 编译对应目标的 Rust 三件套到 `output\rust\<arch>\`

@@ -11,9 +11,6 @@ mod system;
 mod theme;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use cpui::{App, AppControl, Appearance, Color, Options, Style, Ui, Waker};
@@ -140,15 +137,9 @@ struct Deployer {
     selected_dict: Option<usize>,
     status: String,
     // ---- 即改即生效状态 ----
-    /// 防抖到点时间；期间继续输入会顺延。
+    /// 防抖到点时间；期间继续输入会顺延。方案切换延时极短（30ms），基本点完即切。
     apply_at: Option<Instant>,
-    /// 防抖代号：每次重排或取消自增，sleeper 醒来发现代号变了就不唤醒。
-    apply_gen: Arc<AtomicU64>,
     last_fingerprint: String,
-    /// 已落盘但尚未完成定向编译的 `(文件名, version_key)`。
-    pending_targets: Vec<(String, String)>,
-    /// 正在后台跑的定向编译结果通道。
-    schema_rx: Option<Receiver<Result<(), String>>>,
     style_reload_pending: bool,
     waker: Option<Waker>,
     apply_failed: bool,
@@ -291,12 +282,9 @@ impl Deployer {
             pending_dict_restore: None,
             dicts: Vec::new(),
             selected_dict: None,
-            status: "即改即生效 · 修改会自动保存并应用到输入法".to_string(),
+            status: String::new(),
             apply_at: None,
-            apply_gen: Arc::new(AtomicU64::new(0)),
             last_fingerprint: String::new(),
-            pending_targets: Vec::new(),
-            schema_rx: None,
             style_reload_pending: false,
             waker: None,
             apply_failed: false,
@@ -360,77 +348,21 @@ impl Deployer {
         out
     }
 
-    /// 本次未落盘改动里，涉及哪些方案 / 默认配置的合并 YAML 需要定向重编。
-    fn schema_targets(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = Vec::new();
-        let mut add = |file: &str, key: &str| {
-            if !out.iter().any(|(existing, _)| existing == file) {
-                out.push((file.to_string(), key.to_string()));
-            }
-        };
+    /// 本次未落盘的方案 / 翻译开关改动 → `(IPC 位标志, 是否直接切换活动会话方案)`。
+    fn schema_flags(&self) -> (u32, bool) {
+        let mut flags = 0u32;
+        let mut switch_active = false;
         if self.schema_mode != self.initial_schema_mode {
-            add("default.yaml", "config_version");
+            flags |= hrime_ipc::APPLY_SCHEMA_LIST;
+            switch_active = true;
         }
-        if self.word_assoc != self.initial_word_assoc || self.user_dict != self.initial_user_dict {
-            add(
-                &format!("{}.schema.yaml", schemas::PINYIN_SCHEMA),
-                "schema/version",
-            );
-            add(
-                &format!("{}.schema.yaml", schemas::WUBI_SCHEMA),
-                "schema/version",
-            );
+        if self.word_assoc != self.initial_word_assoc
+            || self.user_dict != self.initial_user_dict
+            || self.spelling_hints != self.initial_spelling_hints
+        {
+            flags |= hrime_ipc::APPLY_SCHEMA_TRANSLATOR;
         }
-        if self.spelling_hints != self.initial_spelling_hints {
-            add(
-                &format!("{}.schema.yaml", schemas::PINYIN_SCHEMA),
-                "schema/version",
-            );
-        }
-        out
-    }
-
-    fn merge_pending_targets(&mut self, targets: Vec<(String, String)>) {
-        for (file, key) in targets {
-            if !self.pending_targets.iter().any(|(existing, _)| *existing == file) {
-                self.pending_targets.push((file, key));
-            }
-        }
-    }
-
-    fn schedule_sleeper(&mut self) {
-        self.apply_at = Some(Instant::now() + Duration::from_millis(400));
-        let ticket = self.apply_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        let gen_ref = Arc::clone(&self.apply_gen);
-        let waker = self.waker.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(430));
-            if gen_ref.load(Ordering::SeqCst) == ticket {
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
-            }
-        });
-    }
-
-    fn kick_schema_worker(&mut self) {
-        if self.schema_rx.is_some() || self.pending_targets.is_empty() {
-            return;
-        }
-        let targets = std::mem::take(&mut self.pending_targets);
-        let (tx, rx) = channel();
-        self.schema_rx = Some(rx);
-        let waker = self.waker.clone();
-        std::thread::spawn(move || {
-            let res = system::apply_schema_custom(targets);
-            let _ = tx.send(res);
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        });
-        if !self.apply_failed {
-            self.status = "正在应用方案与输入设置…".to_string();
-        }
+        (flags, switch_active)
     }
 
     fn push_style_reload(&mut self) {
@@ -438,121 +370,82 @@ impl Deployer {
             return;
         }
         self.style_reload_pending = false;
-        let delivered = hrime_ipc::Client::connect()
-            .is_some_and(|client| client.reload_style());
-        if !self.apply_failed && self.pending_targets.is_empty() && self.schema_rx.is_none() {
-            self.status = if delivered {
-                "更改已自动保存并生效".to_string()
-            } else {
-                "更改已自动保存（后台就绪或下次输入时自动加载）".to_string()
-            };
-        }
+        let _ = hrime_ipc::Client::connect().is_some_and(|client| client.reload_style());
     }
 
-    /// 即改即生效状态机（在 `App::update` 与每帧 `ui` 末尾调用）。
-    fn process_auto_apply(&mut self) {
-        // 1. 收取后台定向编译结果。
-        let recv = self.schema_rx.as_ref().map(|rx| rx.try_recv());
-        if let Some(res) = recv {
-            self.schema_rx = None;
-            match res {
-                Ok(Ok(())) => {
-                    if !self.pending_targets.is_empty() {
-                        self.kick_schema_worker();
-                    } else if self.apply_at.is_none() && !self.apply_failed {
-                        self.status = if hrime_ipc::Client::connect().is_some() {
-                            "更改已自动保存并生效".to_string()
-                        } else {
-                            "更改已自动保存（后台就绪后自动加载）".to_string()
-                        };
-                    }
-                }
-                Ok(Err(err)) => {
-                    self.pending_targets.clear();
-                    self.apply_failed = true;
-                    self.status = format!("配置已保存，但自动应用失败：{err}");
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.pending_targets.clear();
-                    self.apply_failed = true;
-                    self.status = "配置已保存，但应用线程意外退出".to_string();
-                }
-                Err(TryRecvError::Empty) => {}
+    /// 同步把当前脏草稿落盘并下发到输入法：样式走 `reload_style` 热重载，方案走
+    /// 服务端定向合并 + `select_schema`。没有维护模式、没有后台编译队列。
+    fn apply_now(&mut self) {
+        let (flags, switch_active) = self.schema_flags();
+        let mode_changed = self.schema_mode != self.initial_schema_mode;
+        let switched_label = match self.schema_mode {
+            SchemaMode::Pinyin => "拼音",
+            SchemaMode::Wubi => "五笔 86",
+            SchemaMode::Mixed => "五笔混输",
+        };
+
+        if let Err(err) = self.save_all() {
+            self.apply_failed = true;
+            self.status = format!("保存失败：{err}");
+            return;
+        }
+        self.mark_saved();
+        self.style_reload_pending = true;
+        self.push_style_reload();
+
+        if flags != 0 {
+            if let Err(err) = system::apply_schema_custom(flags, switch_active) {
+                self.apply_failed = true;
+                self.status = format!("应用失败：{err}");
+                return;
             }
         }
 
-        // 2. 草稿指纹变化 -> 排防抖；用户手动改回原值 -> 取消防抖。
+        self.apply_failed = false;
+        self.status = if mode_changed {
+            format!("已切换到{switched_label}")
+        } else {
+            "更改已生效".to_string()
+        };
+    }
+
+    /// 即改即生效状态机（在 `App::update` 与每帧 `ui` 末尾调用）。
+    /// 只靠 `ui.request_repaint_after` 驱动防抖，不为每次点击起 sleeper 线程。
+    fn process_auto_apply(&mut self) {
         let fp = self.draft_fingerprint();
         if fp != self.last_fingerprint {
             self.last_fingerprint = fp;
             if self.is_dirty() {
+                let delay = if self.schema_mode != self.initial_schema_mode {
+                    Duration::from_millis(30)
+                } else {
+                    Duration::from_millis(300)
+                };
+                self.apply_at = Some(Instant::now() + delay);
                 self.apply_failed = false;
-                self.status = "正在准备应用更改…".to_string();
-                self.schedule_sleeper();
             } else {
                 self.apply_at = None;
-                self.apply_gen.fetch_add(1, Ordering::SeqCst);
-                if self.schema_rx.is_none() && self.pending_targets.is_empty() {
-                    self.status = "更改已自动保存并生效".to_string();
-                }
             }
         }
 
-        // 3. 防抖到点：落盘 + 立即热重载样式，方案项进定向编译队列。
         if self.apply_at.is_some_and(|at| Instant::now() >= at) {
             self.apply_at = None;
             if self.is_dirty() {
-                let targets = self.schema_targets();
-                match self.save_all() {
-                    Ok(()) => {
-                        self.mark_saved();
-                        self.merge_pending_targets(targets);
-                        self.style_reload_pending = true;
-                        self.push_style_reload();
-                    }
-                    Err(err) => {
-                        self.apply_failed = true;
-                        self.status = format!("自动保存失败：{err}");
-                    }
-                }
+                self.apply_now();
             }
         }
-
-        // 4. 启动 / 续跑定向编译 worker。
-        self.kick_schema_worker();
     }
 
-    /// 关窗前兜底：把防抖里尚未落盘的更改立刻写盘、热重载样式，并等未完成的
-    /// 定向编译跑完（或同步补跑），避免进程退出把后台编译线程杀掉。
+    /// 关窗前兜底：把防抖里尚未落盘的更改立即同步写盘并应用（同步接口天然有界，
+    /// 不存在窗口关闭后后台编译线程被中途杀掉的问题）。
     fn flush_before_close(&mut self) {
         if self.closed_flushed {
             return;
         }
         self.closed_flushed = true;
         self.apply_at = None;
-        self.apply_gen.fetch_add(1, Ordering::SeqCst);
-
         if self.is_dirty() {
-            let targets = self.schema_targets();
-            if self.save_all().is_ok() {
-                self.mark_saved();
-                self.merge_pending_targets(targets);
-                let _ = hrime_ipc::Client::connect()
-                    .is_some_and(|client| client.reload_style());
-            }
-        }
-
-        if let Some(rx) = self.schema_rx.take() {
-            match rx.recv_timeout(Duration::from_secs(20)) {
-                Ok(Err(_)) | Err(_) => {
-                    self.pending_targets.clear();
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        if !self.pending_targets.is_empty() {
-            let remaining = std::mem::take(&mut self.pending_targets);
-            let _ = system::apply_schema_custom(remaining);
+            self.apply_now();
         }
     }
 
@@ -812,9 +705,7 @@ impl Deployer {
     }
 
     fn footer_bar<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
-        let busy = self.apply_at.is_some()
-            || self.schema_rx.is_some()
-            || !self.pending_targets.is_empty();
+        let busy = self.apply_at.is_some();
         let dot_color = if self.apply_failed {
             skin.caution()
         } else if busy {
@@ -823,7 +714,7 @@ impl Deployer {
             skin.success()
         };
         let status = if self.status.is_empty() {
-            "即改即生效 · 修改会自动保存并应用到输入法".to_string()
+            "即改即生效 · 修改自动保存并应用".to_string()
         } else {
             self.status.clone()
         };
@@ -1093,7 +984,7 @@ impl Deployer {
         ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
             kit::card(ui, skin).children(|ui| {
                 kit::section(ui, "输入方案", skin);
-                kit::setting_row(ui, None, "方案列表", "五笔混输内嵌拼音词库，可直接混打；不改你已有的手动排序", skin, |ui| {
+                kit::setting_row(ui, None, "输入方案", "", skin, |ui| {
                     let options = [
                         (SchemaMode::Pinyin, "拼音"),
                         (SchemaMode::Wubi, "五笔 86"),
@@ -1108,7 +999,7 @@ impl Deployer {
                     ui,
                     None,
                     "词语补全",
-                    "输入码未输完时预测并补出整词（对应 enable_word_completion，不影响五笔词组补全）",
+                    "输入编码时自动补全候选词",
                     self.word_assoc,
                     skin,
                     "word-completion",
@@ -1120,7 +1011,7 @@ impl Deployer {
                     ui,
                     None,
                     "用户词频",
-                    "记录选词频率并调整候选顺序；关闭后按词典默认顺序排列",
+                    "按选词频率调整候选顺序",
                     self.user_dict,
                     skin,
                     "user-dict",
@@ -1768,8 +1659,8 @@ impl App for Deployer {
             });
 
         self.process_auto_apply();
-        if self.apply_at.is_some() || self.schema_rx.is_some() {
-            ui.request_repaint_after(Duration::from_millis(500));
+        if self.apply_at.is_some() {
+            ui.request_repaint_after(Duration::from_millis(40));
         }
 
         // 最小化/关闭必须在当前 ui() 帧内执行，不能延迟到 App::update。

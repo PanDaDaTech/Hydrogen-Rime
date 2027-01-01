@@ -26,23 +26,48 @@ pub fn deploy() -> Result<(), String> {
     with_rime(|rime| rime.deploy())
 }
 
-/// 定向重编改动过的方案 / 默认配置对应的合并 YAML（不重编词库），结束后由维护会话
-/// 的 Drop 触发服务端恢复并重载引擎。遇到互斥量被其它词典/部署操作占用时短暂重试。
-pub fn apply_schema_custom(targets: Vec<(String, String)>) -> Result<(), String> {
-    const MAX_ATTEMPTS: u32 = 8;
-    let mut attempt = 0u32;
-    loop {
-        attempt += 1;
-        let result = with_rime(|rime| rime.deploy_config_files(&targets));
-        match result {
-            Err(err)
-                if attempt < MAX_ATTEMPTS && err.contains("另一个部署或词典操作") =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(600));
-            }
-            other => return other,
+/// 直接应用输入方案 / 翻译开关改动：优先让后台服务自己合并 YAML 并对活动会话
+/// 调 `select_schema`（不进维护、不清会话）；后台不在线或正忙时退回本地只拿互斥锁
+/// 做定向 YAML 合并（同样不进维护会话），下次输入或后台启动即读到新配置。
+pub fn apply_schema_custom(flags: u32, switch_active: bool) -> Result<(), String> {
+    if flags == 0 {
+        return Ok(());
+    }
+    if let Some(client) = hrime_ipc::Client::connect() {
+        if client.apply_schema(flags, switch_active) {
+            return Ok(());
         }
     }
+
+    let mut attempt = 0u32;
+    let guard = loop {
+        match hrime_ipc::ExclusiveGuard::acquire() {
+            Ok(g) => break Ok(g),
+            Err(err)
+                if attempt < 8 && err.contains("另一个部署或词典操作") =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(err) => break Err(err),
+        }
+    }?;
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    if flags & hrime_ipc::APPLY_SCHEMA_LIST != 0 {
+        targets.push(("default.yaml".to_string(), "config_version".to_string()));
+    }
+    if flags & hrime_ipc::APPLY_SCHEMA_TRANSLATOR != 0 {
+        for id in [
+            hrime_core::schemas::PINYIN_SCHEMA,
+            hrime_core::schemas::WUBI_SCHEMA,
+        ] {
+            targets.push((format!("{id}.schema.yaml"), "schema/version".to_string()));
+        }
+    }
+    let result = hrime_rime::Rime::get().and_then(|rime| rime.deploy_config_files(&targets));
+    drop(guard);
+    result
 }
 
 /// 备份用户词典，返回生成快照的路径。

@@ -9,10 +9,11 @@ use hrime_ipc::model::{CandidateInfo, PreeditType, Text, UIStyle};
 use hrime_ipc::protocol::{escape, Response};
 use hrime_ipc::server::Request;
 use hrime_ipc::{
-    ExclusiveGuard, HRIME_IPC_CHANGE_PAGE, HRIME_IPC_COMMIT_COMPOSITION,
-    HRIME_IPC_CLEAR_COMPOSITION, HRIME_IPC_ECHO, HRIME_IPC_END_MAINTENANCE, HRIME_IPC_END_SESSION,
-    HRIME_IPC_FOCUS_IN, HRIME_IPC_FOCUS_OUT, HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
-    HRIME_IPC_NOTIFY_SYNC_DONE, HRIME_IPC_PROCESS_KEY_EVENT, HRIME_IPC_RELOAD_STYLE,
+    APPLY_SCHEMA_LIST, APPLY_SCHEMA_TRANSLATOR, ExclusiveGuard, HRIME_IPC_APPLY_SCHEMA,
+    HRIME_IPC_CHANGE_PAGE, HRIME_IPC_COMMIT_COMPOSITION, HRIME_IPC_CLEAR_COMPOSITION, HRIME_IPC_ECHO,
+    HRIME_IPC_END_MAINTENANCE, HRIME_IPC_END_SESSION, HRIME_IPC_FOCUS_IN, HRIME_IPC_FOCUS_OUT,
+    HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE, HRIME_IPC_NOTIFY_SYNC_DONE,
+    HRIME_IPC_PROCESS_KEY_EVENT, HRIME_IPC_RELOAD_STYLE,
     HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE, HRIME_IPC_SHUTDOWN_SERVER,
     HRIME_IPC_START_MAINTENANCE, HRIME_IPC_START_SESSION, HRIME_IPC_TRAY_COMMAND,
     HRIME_IPC_UPDATE_INPUT_POS,
@@ -140,9 +141,12 @@ impl Handler {
         }
         match self.rime.initialize_engine() {
             Ok(maintenance) => {
-                if maintenance {
-                    self.disabled = true;
-                }
+                // `initialize_engine` 里的 start_maintenance 已同步 join 完后台维护线程，
+                // 这里不能再把 disabled 留成 true：全新用户目录（如 WinPE 的 SYSTEM
+                // 配置目录）首次必跑编译、maintenance=true，一旦留成 true 且服务处于
+                // 无人显式发 END_MAINTENANCE 的场景，所有会话按键都被 disabled 吞掉，
+                // 候选窗永远不显示。设置页能开、输入框不出正符合这个特征。
+                self.disabled = false;
                 crate::log_line!("init: rime initialized, maintenance={}", maintenance);
             }
             Err(err) => {
@@ -233,6 +237,108 @@ impl Handler {
         }
         self.push_tray();
         crate::log_line!("reload_style: {} session(s) refreshed", self.sessions.len());
+    }
+
+    /// 输入方案 / 翻译开关热切换：在本进程（已加载 librime）直接调同步的
+    /// `config_file_update` 合并改动过的 YAML，再对现有会话调 `select_schema`
+    ///（上游实现为 `session->ApplySchema(new Schema(schema_id))`，直接从磁盘加载
+    /// 最新 `<id>.schema.yaml`）。不进维护模式、不 `finalize`、不清会话，毫秒级完成。
+    fn apply_schema_custom(&mut self, flags: u32, switch_active: bool) -> bool {
+        if flags == 0 {
+            return true;
+        }
+        // 服务端自身正在维护：设置页已把 custom 文件落盘，维护结束 `initialize()`
+        // 会统一读取最新配置。
+        if self.disabled {
+            return true;
+        }
+
+        // 只拿部署互斥锁（串行化与外部部署 / 词典同步的写操作），不要维护会话。
+        let mut guard = None;
+        for attempt in 0..5 {
+            match ExclusiveGuard::acquire() {
+                Ok(g) => {
+                    guard = Some(g);
+                    break;
+                }
+                Err(err) => {
+                    if attempt == 4 {
+                        crate::log_line!("apply_schema_custom: mutex busy: {err}");
+                        return false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            }
+        }
+
+        let mut targets: Vec<(String, String)> = Vec::new();
+        if flags & APPLY_SCHEMA_LIST != 0 {
+            targets.push(("default.yaml".to_string(), "config_version".to_string()));
+        }
+        if flags & APPLY_SCHEMA_TRANSLATOR != 0 {
+            for id in [
+                hrime_core::schemas::PINYIN_SCHEMA,
+                hrime_core::schemas::WUBI_SCHEMA,
+            ] {
+                targets.push((format!("{id}.schema.yaml"), "schema/version".to_string()));
+            }
+        }
+        let merged = self.rime.deploy_config_files(&targets);
+        drop(guard);
+        if let Err(err) = merged {
+            crate::log_line!("apply_schema_custom: merge failed: {err}");
+            return false;
+        }
+
+        let switch_target = if switch_active && flags & APPLY_SCHEMA_LIST != 0 {
+            let custom = std::fs::read_to_string(
+                hrime_core::paths::user_data_dir().join("default.custom.yaml"),
+            )
+            .unwrap_or_default();
+            hrime_core::schemas::read_schema_list(&custom)
+                .into_iter()
+                .next()
+                .or_else(|| Some(hrime_core::schemas::PINYIN_SCHEMA.to_string()))
+        } else {
+            None
+        };
+
+        let keys: Vec<u32> = self.sessions.keys().copied().collect();
+        for ipc_id in keys {
+            let Some(rime_session) = self.session_rime(ipc_id) else {
+                continue;
+            };
+            let schema_id = match &switch_target {
+                Some(target) => target.clone(),
+                None => self
+                    .rime
+                    .get_status(rime_session)
+                    .map(|s| s.schema_id)
+                    .unwrap_or_default(),
+            };
+            if schema_id.is_empty() || schema_id == ".default" {
+                continue;
+            }
+            if !self.rime.select_schema(rime_session, &schema_id) {
+                crate::log_line!("apply_schema_custom: select_schema({schema_id}) failed");
+                continue;
+            }
+            if let Some(status) = self.rime.get_status(rime_session) {
+                if let Some(session) = self.sessions.get_mut(&ipc_id) {
+                    session.ascii_mode = status.ascii_mode;
+                }
+            }
+            self.load_schema_style(ipc_id, &schema_id);
+        }
+        if let Some(target) = &switch_target {
+            self.last_schema_id = target.clone();
+        }
+        self.push_tray();
+        crate::log_line!(
+            "apply_schema_custom: flags={flags} switch={switch_active} sessions={} ok",
+            self.sessions.len()
+        );
+        true
     }
 
     fn refresh_session_inline_preedit(&mut self, ipc_id: u32, rime_session: usize) {
@@ -417,6 +523,10 @@ impl Handler {
             HRIME_IPC_RELOAD_STYLE => {
                 self.reload_style();
                 (0, String::new())
+            }
+            HRIME_IPC_APPLY_SCHEMA => {
+                let ok = self.apply_schema_custom(request.w_param, request.l_param != 0);
+                (if ok { 1 } else { 0 }, String::new())
             }
             _ => (0, String::new()),
         }

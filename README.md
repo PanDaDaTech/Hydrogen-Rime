@@ -55,7 +55,7 @@
 - 候选窗只显示候选词本身，不再附带拼音音节与〔…〕注记。
 - 设置窗口改用 PanDa 风格无边框卡片布局，精简为 6 个导航页（外观、输入、候选窗、高级、词典与备份、关于），取消手动保存改为「即改即生效」（自动落盘 + 后台自动应用），底栏只显示应用状态；外观页可实时预览浅色/深色候选窗，字体固定为微软雅黑（不再提供字族选择）。
 - 应用图标换成 HRime 的新图标（安装包、程序、托盘、语言栏同款）。
-- 精简菜单与后台概念：语言栏右键菜单只留「输入法设置、用户词典管理、用户数据同步、重启输入法」，托盘菜单只留「打开设置」，开始菜单不再生成「重新部署」「算法服务」快捷方式，设置页不再暴露「算法服务 / 重新部署 / 退出服务」。重启输入法会在后台就绪后弹 Windows 通知提示。
+- 精简菜单与后台概念：语言栏右键菜单只留「输入法设置、用户词典管理、用户数据同步、重启输入法」，托盘菜单只留「打开设置」，开始菜单只保留「输入法设置」和「卸载」两个快捷方式（安装选项、说明书、程序/用户文件夹、词典、同步等入口均不再生成，安装时的用户目录、输入模式与词语补全在安装向导页选择），设置页不再暴露「算法服务 / 重新部署 / 退出服务」。重启输入法会在后台就绪后弹 Windows 通知提示。
 - 源码、工程、目录、类名与对外标识全部统一为 HRime 命名：`hrime.sln`、`HRime*` 目录、`HRimeServer.exe`、`HRimeDeployer.exe`、`HRimeSetup.exe`、`hrime*.dll` / `hrime.ime`、`Software\Rime\HRime`、`hrime.yaml`。装过改名前的旧版本可以直接覆盖升级，安装包会先调用旧版卸载器清掉旧文件与语言栏登记，再把用户数据目录、界面语言、日志级别迁到新键。
 - 安装包文件名、卸载项、开始菜单、程序集信息统一为 轻韵 HRime。
 
@@ -82,14 +82,14 @@ hrime-0.18.0.0-installer.exe /S /NOASS   :: 关闭词语补全
 
 1. 正常安装，或把程序目录整体复制到镜像。
 2. 将 `HRimeServer.exe`、`HRimeDeployer.exe`、`rime.dll`、`hrime*.dll` 与 `data\` 放到镜像内固定路径。
-3. 在 PE 启动脚本中执行一次 `HRimeDeployer.exe /deploy`，随后启动 `HRimeServer.exe`。
+3. 在 PE 启动脚本中执行一次 `HRimeDeployer.exe /deploy` 预编译配置，随后启动 `HRimeServer.exe`。若 PE 内以 SYSTEM 身份运行且尚未拉起服务，TSF 检测到当前用户的命名管道无监听时会自动拉起与当前用户身份一致的 `HRimeServer.exe`（不会跨用户借用其它会话的服务或切换管道身份）。
 4. 用户目录默认写入 `%APPDATA%\HRime`（和官方小狼毫的 `%APPDATA%\Rime` 分开，装在一起不会互相写坏词库），PE 下通常是 `X:\Users\Default\AppData\Roaming\HRime`；RAM 盘上的改动重启即失效，需要持久化时请写进镜像。
 
 ## 使用
 
 - `Ctrl+`` 或 `F4`：呼出方案菜单，切换输入方案或模式。
 - 语言栏右键菜单：输入法设置、用户词典管理、用户数据同步、重启输入法；托盘图标菜单：打开设置。
-- 用户词库与配置位于 `%APPDATA%\HRime`。设置页所有修改即改即生效：纯样式与按程序选项写盘后通过 IPC 热重载到运行中的后台（不清会话、不重启引擎）；方案类改动（方案列表、词语补全、用户词频、拼音提示）写盘后由后台线程定向重编对应 YAML 配置并恢复引擎加载，均无需手动重新部署。
+- 用户词库与配置位于 `%APPDATA%\HRime`。设置页所有修改即改即生效：纯样式与按程序选项写盘后通过 IPC 热重载到运行中的后台（不清会话、不重启引擎）；输入方案切换与方案类改动（方案列表、词语补全、用户词频、拼音提示）写盘后直接下发服务端热切换：服务端在当前进程内定向合并对应 YAML，再对现有会话直接执行 `select_schema`（切方案）或重套当前方案（刷翻译开关），不进入维护模式、不清会话、不重启引擎，均无需手动重新部署。设置窗口已修复无边框最小化残留桌面小条的问题。
 
 定制方法见 Rime 官方 [《定制指南》](https://github.com/rime/home/wiki/CustomizationGuide) 与本仓库 [Wiki](https://github.com/PanDaDaTech/Hydrogen-Rime/wiki)。
 
@@ -102,7 +102,7 @@ git submodule update --init --recursive
 build.bat arm64 installer
 ```
 
-产物在 `output\archives\`。CI 使用 GitHub Actions，推送到任意分支即触发构建，打 `x.y.z` 标签会生成草稿 Release。
+产物在 `output\archives\`。NSIS 安装脚本入口为 `output\install.nsi`，其余拆分到 `output\nsis\`（`common.nsh` 常量/宏、`pages.nsh` 安装向导自定义页、`install.nsh` 初始化与安装段、`uninstall.nsh` 卸载段）。CI 使用 GitHub Actions，推送到任意分支即触发构建，打 `x.y.z` 标签会生成草稿 Release。
 
 ## 致谢
 

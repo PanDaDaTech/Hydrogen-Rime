@@ -18,7 +18,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 #[cfg(windows)]
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenElevation, TokenPrimary,
-    TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY,
+    TokenUser, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
@@ -42,6 +42,27 @@ fn token_elevated(token: HANDLE) -> bool {
         )
     };
     ok != 0 && elevation.TokenIsElevated != 0
+}
+
+/// 读取令牌用户 SID 的原始字节（用于判断两个令牌是否同一用户身份，不引入额外 Win32 符号）。
+#[cfg(windows)]
+fn token_sid_bytes(token: HANDLE) -> Option<Vec<u8>> {
+    let mut size = 0u32;
+    unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size) };
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    if unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), size, &mut size) } == 0 {
+        return None;
+    }
+    // TOKEN_USER 首字段是 PSID 指针；SID 结构长度为 8 + 4 * SubAuthorityCount。
+    let sid = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const usize) } as *const u8;
+    if sid.is_null() {
+        return None;
+    }
+    let len = 8 + 4 * usize::from(unsafe { *sid.add(1) });
+    Some(unsafe { std::slice::from_raw_parts(sid, len) }.to_vec())
 }
 
 #[cfg(windows)]
@@ -105,6 +126,24 @@ fn relaunch_as_shell_user(restart_arg: bool) -> bool {
         CloseHandle(process);
         if ok == 0 {
             hrime_server::log_line!("relaunch: OpenProcessToken failed err={}", GetLastError());
+            return false;
+        }
+        // 只在「同一用户身份」之间降权，绝不把 SYSTEM 服务换成 explorer 用户
+        // 或反之（否则管道名里的用户名变了，TSF 在原用户名下永远连不上服务）。
+        let mut cur_token: HANDLE = std::ptr::null_mut();
+        let mut same_user = false;
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut cur_token) != 0 {
+            let cur_sid = token_sid_bytes(cur_token);
+            let shell_sid = token_sid_bytes(shell_token);
+            same_user = cur_sid.is_some() && cur_sid == shell_sid;
+            CloseHandle(cur_token);
+        }
+        if !same_user {
+            CloseHandle(shell_token);
+            hrime_server::log_line!(
+                "relaunch: shell pid={} belongs to another user identity, skip",
+                pid
+            );
             return false;
         }
         // 桌面 shell 自己也是提权进程时不再降权，避免反复拉起自己（这时 TSF

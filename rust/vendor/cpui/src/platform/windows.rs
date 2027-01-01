@@ -16,6 +16,7 @@ mod file_dialog;
 mod frame;
 mod frame_clock;
 mod ime;
+mod minimize;
 mod rescale;
 mod screens;
 mod touchpad;
@@ -27,6 +28,7 @@ pub(crate) use file_dialog::{raise as raise_file_dialog, show as show_file_dialo
 pub(crate) use frame::{keep_sizing_frame, request_inner_size, set_sizing_frame};
 pub(crate) use frame_clock::FrameClock;
 pub(crate) use ime::place_composition;
+pub(crate) use minimize::minimize_window;
 pub(crate) use rescale::follow as follow_suggested_place;
 pub(crate) use screens::{watch as watch_screens, work_area};
 pub(crate) use touchpad::Touchpad;

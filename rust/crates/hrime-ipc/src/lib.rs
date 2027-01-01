@@ -44,6 +44,14 @@ pub const HRIME_IPC_NOTIFY_SYNC_DONE: u32 = 0x8000 + 17;
 /// 让服务端重读 `hrime.custom.yaml` 并重算基础与各会话样式（不重编、不重启），
 /// 设置页「即改即生效」在样式类键变化后调用；Rust 内部命令，编号接在末尾。
 pub const HRIME_IPC_RELOAD_STYLE: u32 = 0x8000 + 18;
+/// 让服务端直接热合并输入方案相关 YAML 并对现有会话调 `select_schema`，不进维护
+/// 模式、不清会话。`w_param` 为下方 `APPLY_SCHEMA_*` 位标志，`l_param != 0` 表示
+/// 把活动会话切到新 `schema_list` 的首个方案；成功回 `1`，失败回 `0`。
+pub const HRIME_IPC_APPLY_SCHEMA: u32 = 0x8000 + 19;
+/// `HRIME_IPC_APPLY_SCHEMA` 的 `w_param` 标志：`schema_list`（`default.yaml`）变化。
+pub const APPLY_SCHEMA_LIST: u32 = 1;
+/// `HRIME_IPC_APPLY_SCHEMA` 的 `w_param` 标志：拼音/五笔翻译开关所在 `.schema.yaml` 变化。
+pub const APPLY_SCHEMA_TRANSLATOR: u32 = 2;
 
 /// 托盘菜单命令 ID，与 C++ `HRimeServer/resource.h` 一致（客户端 `/ascii`
 /// 等命令行通过 `HRIME_IPC_TRAY_COMMAND` 的 wParam 传这些值）。
@@ -213,6 +221,11 @@ impl Client {
     pub fn reload_style(&self) -> bool {
         self.transact(HRIME_IPC_RELOAD_STYLE, 0, 0).is_some()
     }
+
+    /// 通知服务端立即合并方案配置并热切换/刷新输入方案（不进维护、不清会话）。
+    pub fn apply_schema(&self, flags: u32, switch_active: bool) -> bool {
+        self.transact(HRIME_IPC_APPLY_SCHEMA, flags, switch_active as u32) == Some(1)
+    }
 }
 
 impl Drop for Client {
@@ -310,6 +323,7 @@ mod tests {
         assert_eq!(HRIME_IPC_CHANGE_PAGE, 0x8010);
         assert_eq!(HRIME_IPC_NOTIFY_SYNC_DONE, 0x8011);
         assert_eq!(HRIME_IPC_RELOAD_STYLE, 0x8012);
+        assert_eq!(HRIME_IPC_APPLY_SCHEMA, 0x8013);
     }
 
     #[test]

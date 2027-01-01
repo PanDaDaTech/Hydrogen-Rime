@@ -500,6 +500,9 @@ pub(crate) fn parent_attributes(attributes: WindowAttributes, parent: &Window) -
 /// Minimizes `window` unless it minimizes only with its parent.
 pub(crate) fn minimize(window: &Window) {
     if window.enabled_buttons().contains(WindowButtons::MINIMIZE) {
+        #[cfg(windows)]
+        windows::minimize_window(window);
+        #[cfg(not(windows))]
         window.set_minimized(true);
     }
 }

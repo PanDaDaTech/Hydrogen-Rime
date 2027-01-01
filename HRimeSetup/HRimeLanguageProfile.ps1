@@ -165,4 +165,66 @@ if ($legacyLayouts.Count) {
     }
   }
 }
+# Do not set HRime as the default input method override on install: Windows lists
+# the override first in Get-WinUserLanguageList InputMethodTips, which moves HRime
+# ahead of existing IMEs (e.g. Microsoft Pinyin) and breaks IME order. Appending
+# to InputMethodTips alone preserves the user's order and default input method.
+# On uninstall only clear the override if it points to HRime itself.
+if ($Uninstall) {
+  try {
+    $currentDefault = Get-WinDefaultInputMethodOverride
+    if ($currentDefault -and $currentDefault.InputMethodTip -ieq $Tip) {
+      Set-WinDefaultInputMethodOverride
+    }
+  } catch {
+    # Best-effort cleanup only; TIP removal already succeeded.
+  }
+}
+
+# Best-effort diagnostic snapshot of input profile registry state for VM debugging.
+# Skip when driven by the mock-based unit test (parent scope exposes $testState).
+# `powershell.exe -File` runs the script in global scope where -Scope 1 does not
+# exist; an out-of-range scope lookup must be caught rather than emit an error
+# record (which makes `powershell.exe -File` exit non-zero despite `exit 0`).
+$inUnitTest = try { [bool](Get-Variable -Name testState -Scope 1 -ErrorAction Stop) } catch { $false }
+if (-not $inUnitTest) { try {
+  $diagDir = 'C:\ProgramData\HRime'
+  New-Item -ItemType Directory -Path $diagDir -Force | Out-Null
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("=== $(Get-Date -Format 'HH:mm:ss.fff') uninstall=$Uninstall user=$env:USERNAME tip=$Tip ===")
+  $lines.Add("override=$((Get-WinDefaultInputMethodOverride).InputMethodTip)")
+  foreach ($lang in (Get-WinUserLanguageList)) {
+    $lines.Add("lang=$($lang.LanguageTag) tips=$($lang.InputMethodTips -join ',')")
+  }
+  foreach ($keyName in @('Preload', 'Substitutes', 'Toggle')) {
+    $kp = "HKCU:\Keyboard Layout\$keyName"
+    if (Test-Path $kp) {
+      $item = Get-ItemProperty $kp
+      foreach ($pn in $item.PSObject.Properties.Name) {
+        if ($pn -notlike 'PS*') {
+          $lines.Add("$keyName $pn = $($item.$pn)")
+        }
+      }
+    }
+  }
+  $asmRoot = 'HKCU:\Software\Microsoft\CTF\Assemblies\0x00000804'
+  if (Test-Path $asmRoot) {
+    foreach ($sub in (Get-ChildItem $asmRoot)) {
+      $it = Get-ItemProperty $sub.PSPath
+      $lines.Add("Assemblies $($sub.PSChildName) Default=$($it.Default) Profile=$($it.Profile) KbdLayout=$($it.KeyboardLayout)")
+    }
+  }
+  $sortRoot = 'HKCU:\Software\Microsoft\CTF\SortOrder\AssemblyItem\0x00000804'
+  if (Test-Path $sortRoot) {
+    foreach ($sub in (Get-ChildItem $sortRoot)) {
+      foreach ($itemSub in (Get-ChildItem $sub.PSPath)) {
+        $it = Get-ItemProperty $itemSub.PSPath
+        $lines.Add("SortOrder $($sub.PSChildName)/$($itemSub.PSChildName) CLSID=$($it.CLSID) Profile=$($it.Profile) KbdLayout=$($it.KeyboardLayout)")
+      }
+    }
+  }
+  Add-Content -LiteralPath "$diagDir\hrime_lang.log" -Value $lines -Encoding UTF8
+} catch {
+} }
+
 exit 0

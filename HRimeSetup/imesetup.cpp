@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include <string>
+#include <cstdarg>
 #include <msctf.h>
 #include <strsafe.h>
 #include <StringAlgorithm.hpp>
@@ -27,6 +28,53 @@ static const GUID c_guidProfile = {
 
 static bool file_exists(const std::wstring& path) {
   return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// 真实 C:\Windows\System32：不受 32 位调用进程的文件系统重定向影响。
+static std::wstring NativeSystem32Dir() {
+  WCHAR win[MAX_PATH] = {0};
+  GetSystemWindowsDirectoryW(win, _countof(win));
+  return std::wstring(win) + L"\\System32";
+}
+
+// 真实 C:\Windows\SysWOW64（64 位系统上的 32 位系统目录）。
+static std::wstring SysWow64Dir() {
+  WCHAR wow[MAX_PATH] = {0};
+  if (GetSystemWow64DirectoryW(wow, _countof(wow)) > 0)
+    return std::wstring(wow);
+  WCHAR sys[MAX_PATH] = {0};
+  GetSystemDirectoryW(sys, _countof(sys));
+  return std::wstring(sys);
+}
+
+// 安装/卸载 DLL 路径诊断：与 HRimeSetup 的 /launch 日志写同一文件，方便回传核对。
+static void ImeInstallLog(const wchar_t* fmt, ...) {
+  wchar_t msg[512];
+  va_list args;
+  va_start(args, fmt);
+  vswprintf_s(msg, _countof(msg), fmt, args);
+  va_end(args);
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  wchar_t line[700];
+  int n = _snwprintf_s(line, _countof(line), _TRUNCATE,
+                       L"[%02u:%02u:%02u.%03u] [%lu] %s\r\n", st.wHour,
+                       st.wMinute, st.wSecond, st.wMilliseconds,
+                       (unsigned long)GetCurrentProcessId(), msg);
+  if (n <= 0)
+    return;
+  wchar_t temp[MAX_PATH] = {0};
+  if (GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH) == 0)
+    return;
+  std::wstring path = std::wstring(temp) + L"\\hrime_setup.log";
+  HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+    return;
+  DWORD written = 0;
+  WriteFile(h, line, (DWORD)(wcslen(line) * sizeof(wchar_t)), &written, NULL);
+  CloseHandle(h);
 }
 
 BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
@@ -114,15 +162,7 @@ typedef int (*ime_register_func)(const std::wstring& ime_path,
                                  const std::wstring& profile,
                                  bool silent);
 
-static LANGID profile_to_lang_id(const std::wstring& profile) {
-  if (profile == L"hant")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL);
-  if (profile == L"hongkong")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG);
-  if (profile == L"macau")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU);
-  if (profile == L"singapore")
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE);
+static LANGID profile_to_lang_id(const std::wstring&) {
   return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
 }
 
@@ -215,102 +255,142 @@ int install_ime_file(std::wstring& srcPath,
                      const std::wstring& profile,
                      bool silent,
                      ime_register_func func) {
-  WCHAR path[MAX_PATH];
-  GetModuleFileNameW(GetModuleHandle(NULL), path, _countof(path));
-
-  std::wstring srcFileName = L"hrime";
-
-  srcFileName += ext;
+  WCHAR modPath[MAX_PATH];
+  GetModuleFileNameW(GetModuleHandle(NULL), modPath, _countof(modPath));
   WCHAR drive[_MAX_DRIVE];
   WCHAR dir[_MAX_DIR];
-  _wsplitpath_s(path, drive, _countof(drive), dir, _countof(dir), NULL, 0, NULL,
-                0);
-  srcPath = std::wstring(drive) + dir + srcFileName;
-
-  GetSystemDirectoryW(path, _countof(path));
-  std::wstring destPath = std::wstring(path) + L"\\hrime" + ext;
+  _wsplitpath_s(modPath, drive, _countof(drive), dir, _countof(dir), NULL, 0,
+                NULL, 0);
+  const std::wstring srcDir = std::wstring(drive) + dir;
+  const std::wstring srcX86 = srcDir + L"hrime" + ext;
+  // 供 install() 计算 rootDir 用，保持源目录前缀不变。
+  srcPath = srcX86;
 
   int retval = 0;
-  // 复制 .dll/.ime 到系统目录。
-  const bool have_x86 = file_exists(srcPath);
-  if (have_x86) {
-    if (!copy_file(srcPath, destPath)) {
-      MSG_NOT_SILENT_ID_CAP(silent, destPath.c_str(), IDS_STR_INSTALL_FAILED,
-                            MB_ICONERROR | MB_OK);
-      return 1;
-    }
-    retval += func(destPath, true, false, false, profile, silent);
-  }
-  if (is_wow64()) {
-    PVOID OldValue = NULL;
-    // PW64DW64FR fnWow64DisableWow64FsRedirection =
-    if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
-                            IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-      return 1;
-    }
-
-    if (is_arm64_machine()) {
-      WCHAR sysarm32[MAX_PATH];
-      if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
-        // Install the ARM32 version if ARM32 WOW is supported （lower than
-        // Windows 11 24H2).
-        std::wstring srcPathARM32 = srcPath;
-        ireplace_last(srcPathARM32, ext, L"ARM" + ext);
-
-        std::wstring destPathARM32 = std::wstring(sysarm32) + L"\\hrime" + ext;
-        if (file_exists(srcPathARM32)) {
-          if (!copy_file(srcPathARM32, destPathARM32)) {
-            MSG_NOT_SILENT_ID_CAP(silent, destPathARM32.c_str(),
-                                  IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-            return 1;
-          }
-          retval += func(destPathARM32, true, true, true, profile, silent);
-        }
-      }
-
-      // Then install the ARM64 (and x64) version.
-
-      std::wstring srcPathX64 = srcPath;
-      std::wstring destPathX64 = destPath;
-      ireplace_last(srcPathX64, ext, L"x64" + ext);
-      ireplace_last(destPathX64, ext, L"x64" + ext);
-      if (!copy_file(srcPathX64, destPathX64)) {
-        MSG_NOT_SILENT_ID_CAP(silent, destPathX64.c_str(),
-                              IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+  if (!is_wow64()) {
+    WCHAR sys[MAX_PATH];
+    GetSystemDirectoryW(sys, _countof(sys));
+    const std::wstring dest32 = std::wstring(sys) + L"\\hrime" + ext;
+    if (file_exists(srcX86)) {
+      ImeInstallLog(L"install: native32 copy %ls -> %ls", srcX86.c_str(),
+                    dest32.c_str());
+      if (!copy_file(srcX86, dest32)) {
+        MSG_NOT_SILENT_ID_CAP(silent, dest32.c_str(), IDS_STR_INSTALL_FAILED,
+                              MB_ICONERROR | MB_OK);
         return 1;
       }
+      if (func)
+        retval += func(dest32, true, false, false, profile, silent);
+    }
+    return retval;
+  }
 
-      std::wstring srcPathARM64 = srcPath;
-      std::wstring destPathARM64 = destPath;
-      ireplace_last(srcPathARM64, ext, L"ARM64" + ext);
-      ireplace_last(destPathARM64, ext, L"ARM64" + ext);
-      if (file_exists(srcPathARM64)) {
-        if (!copy_file(srcPathARM64, destPathARM64)) {
-          MSG_NOT_SILENT_ID_CAP(silent, destPathARM64.c_str(),
+  PVOID OldValue = NULL;
+  if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
+  const std::wstring sys32 = NativeSystem32Dir();
+  const std::wstring syswow = SysWow64Dir();
+  ImeInstallLog(L"install: sys32=%ls syswow=%ls arm64=%d", sys32.c_str(),
+                syswow.c_str(), is_arm64_machine() ? 1 : 0);
+
+  if (is_arm64_machine()) {
+    WCHAR sysarm32[MAX_PATH];
+    if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
+      std::wstring srcPathARM32 = srcDir + L"hrimeARM" + ext;
+      std::wstring destPathARM32 = syswow + L"\\hrime" + ext;
+      if (file_exists(srcPathARM32)) {
+        if (!copy_file(srcPathARM32, destPathARM32)) {
+          MSG_NOT_SILENT_ID_CAP(silent, destPathARM32.c_str(),
                                 IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+          Wow64RevertWow64FsRedirection(OldValue);
           return 1;
         }
+        if (func)
+          retval += func(destPathARM32, true, true, true, profile, silent);
       }
-
-      // Since hrimeARM64X is just a redirector we don't have separate
-      // profile variants.
-      srcPath = std::wstring(drive) + dir + L"hrimeARM64X" + ext;
-    } else {
-      ireplace_last(srcPath, ext, L"x64" + ext);
     }
 
-    if (!copy_file(srcPath, destPath)) {
-      MSG_NOT_SILENT_ID_CAP(silent, destPath.c_str(), IDS_STR_INSTALL_FAILED,
+    const std::wstring srcX64 = srcDir + L"hrimex64" + ext;
+    const std::wstring destX64 = sys32 + L"\\hrimex64" + ext;
+    if (!copy_file(srcX64, destX64)) {
+      MSG_NOT_SILENT_ID_CAP(silent, destX64.c_str(), IDS_STR_INSTALL_FAILED,
                             MB_ICONERROR | MB_OK);
+      Wow64RevertWow64FsRedirection(OldValue);
       return 1;
     }
-    retval += func(destPath, true, true, false, profile, silent);
-    if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
-                            IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+
+    const std::wstring srcARM64 = srcDir + L"hrimeARM64" + ext;
+    const std::wstring destARM64 = sys32 + L"\\hrimeARM64" + ext;
+    if (file_exists(srcARM64)) {
+      if (!copy_file(srcARM64, destARM64)) {
+        MSG_NOT_SILENT_ID_CAP(silent, destARM64.c_str(), IDS_STR_INSTALL_FAILED,
+                              MB_ICONERROR | MB_OK);
+        Wow64RevertWow64FsRedirection(OldValue);
+        return 1;
+      }
+    }
+
+    // ARM64X 重定向器放真实 System32\hrime.dll，最后注册它。
+    const std::wstring srcARM64X = srcDir + L"hrimeARM64X" + ext;
+    const std::wstring dstMain = sys32 + L"\\hrime" + ext;
+    if (!copy_file(srcARM64X, dstMain)) {
+      MSG_NOT_SILENT_ID_CAP(silent, dstMain.c_str(), IDS_STR_INSTALL_FAILED,
+                            MB_ICONERROR | MB_OK);
+      Wow64RevertWow64FsRedirection(OldValue);
       return 1;
     }
+    if (func)
+      retval += func(dstMain, true, true, false, profile, silent);
+  } else {
+    // x64 系统：
+    // 1) 32 位 TSF 放真实 SysWOW64\hrime.dll，并用 32 位注册工具注册。
+    if (file_exists(srcX86)) {
+      const std::wstring dstX86 = syswow + L"\\hrime" + ext;
+      ImeInstallLog(L"install: x86 copy %ls -> %ls", srcX86.c_str(),
+                    dstX86.c_str());
+      if (!copy_file(srcX86, dstX86)) {
+        MSG_NOT_SILENT_ID_CAP(silent, dstX86.c_str(), IDS_STR_INSTALL_FAILED,
+                              MB_ICONERROR | MB_OK);
+        Wow64RevertWow64FsRedirection(OldValue);
+        return 1;
+      }
+      if (func)
+        retval += func(dstX86, true, false, false, profile, silent);
+    } else {
+      ImeInstallLog(L"install: 32-bit src not in package: %ls", srcX86.c_str());
+    }
+
+    // 2) 64 位 TSF 放真实 System32\hrime.dll（并同步一份 hrimex64.dll 兼容旧引用）。
+    //    最后注册 System32\hrime.dll，让 InprocServer32 指向它：64 位进程原生读
+    //    System32 得 64 位 DLL，32 位进程经文件系统重定向读 SysWOW64 得 32 位 DLL。
+    //    旧代码把 64 位 hrimex64.dll 拷进了 SysWOW64\hrime.dll，且 System32 里的
+    //    hrime.dll / hrimex64.dll 从未更新（残留旧版本或缺失）。
+    const std::wstring srcX64 = srcDir + L"hrimex64" + ext;
+    const std::wstring dstSysMain = sys32 + L"\\hrime" + ext;
+    const std::wstring dstSysX64 = sys32 + L"\\hrimex64" + ext;
+    ImeInstallLog(L"install: x64 copy %ls -> %ls", srcX64.c_str(),
+                  dstSysMain.c_str());
+    if (!copy_file(srcX64, dstSysMain)) {
+      ImeInstallLog(L"install: FAILED copy to %ls err=%lu",
+                    dstSysMain.c_str(), (unsigned long)GetLastError());
+      MSG_NOT_SILENT_ID_CAP(silent, dstSysMain.c_str(), IDS_STR_INSTALL_FAILED,
+                            MB_ICONERROR | MB_OK);
+      Wow64RevertWow64FsRedirection(OldValue);
+      return 1;
+    }
+    copy_file(srcX64, dstSysX64);
+    if (func)
+      retval += func(dstSysMain, true, true, false, profile, silent);
+  }
+
+  if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
   }
   return retval;
 }
@@ -319,52 +399,50 @@ int uninstall_ime_file(const std::wstring& ext,
                        const std::wstring& profile,
                        bool silent,
                        ime_register_func func) {
-  int retval = 0;
-  WCHAR path[MAX_PATH];
-  GetSystemDirectoryW(path, _countof(path));
-  std::wstring imePath(path);
-  imePath += L"\\hrime" + ext;
-  if (func)
-    retval += func(imePath, false, false, false, profile, silent);
-  delete_file(imePath);
-  if (is_wow64()) {
-    PVOID OldValue = NULL;
-    if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
-                            IDS_STR_UNINSTALL_FAILED, MB_ICONERROR | MB_OK);
-      return 1;
-    }
-
-    if (func)
-      retval += func(imePath, false, true, false, profile, silent);
-    if (is_arm64_machine()) {
-      WCHAR sysarm32[MAX_PATH];
-      if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
-        std::wstring imePathARM32 = std::wstring(sysarm32) + L"\\hrime" + ext;
-        if (func)
-          retval += func(imePathARM32, false, true, true, profile, silent);
-        delete_file(imePathARM32);
-      }
-
-      std::wstring imePathX64 = imePath;
-      ireplace_last(imePathX64, ext, L"x64" + ext);
-      delete_file(imePathX64);
-
-      std::wstring imePathARM64 = imePath;
-      ireplace_last(imePathARM64, ext, L"ARM64" + ext);
-      delete_file(imePathARM64);
-    }
-
-    delete_file(imePath);
-    if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
-                            IDS_STR_UNINSTALL_FAILED, MB_ICONERROR | MB_OK);
-      return 1;
-    }
+  if (!is_wow64()) {
+    WCHAR sys[MAX_PATH];
+    GetSystemDirectoryW(sys, _countof(sys));
+    const std::wstring p32 = std::wstring(sys) + L"\\hrime" + ext;
+    if (func && file_exists(p32))
+      func(p32, false, false, false, profile, silent);
+    delete_file(p32);
+    return 0;
   }
-  return retval;
-}
 
+  PVOID OldValue = NULL;
+  if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE)
+    return 1;
+
+  const std::wstring sys32 = NativeSystem32Dir();
+  const std::wstring syswow = SysWow64Dir();
+  const std::wstring p64Main = sys32 + L"\\hrime" + ext;
+  const std::wstring p64X64 = sys32 + L"\\hrimex64" + ext;
+  const std::wstring p32 = syswow + L"\\hrime" + ext;
+  ImeInstallLog(L"uninstall: cleaning %ls / %ls / %ls", p64Main.c_str(),
+                p64X64.c_str(), p32.c_str());
+
+  // 反注册尽力而为：卸载时不因某个旧文件缺失而让整个卸载返回失败。
+  if (func && file_exists(p32))
+    func(p32, false, false, false, profile, silent);
+  if (func && file_exists(p64Main))
+    func(p64Main, false, true, false, profile, silent);
+  if (is_arm64_machine()) {
+    WCHAR sysarm32[MAX_PATH];
+    if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
+      std::wstring pARM32 = std::wstring(sysarm32) + L"\\hrime" + ext;
+      if (func && file_exists(pARM32))
+        func(pARM32, false, true, true, profile, silent);
+      delete_file(pARM32);
+    }
+    delete_file(sys32 + L"\\hrimeARM64" + ext);
+  }
+  delete_file(p64Main);
+  delete_file(p64X64);
+  delete_file(p32);
+
+  Wow64RevertWow64FsRedirection(OldValue);
+  return 0;
+}
 // 注册IME输入法
 // `register_ime` (IMM/.ime) support removed — TSF-only build
 
@@ -399,8 +477,6 @@ int register_text_service(const std::wstring& tsf_path,
                           bool is_wowarm32,
                           const std::wstring& profile,
                           bool silent) {
-  using RegisterServerFunction = HRESULT(STDAPICALLTYPE*)();
-
   if (!register_ime)
     enable_profile(FALSE, profile);
 
@@ -408,37 +484,60 @@ int register_text_service(const std::wstring& tsf_path,
   if (!register_ime) {
     params = L" /u " + params;  // unregister
   }
-  // if (silent)  // always silent
-  { params = L" /s " + params; }
+  params = L" /s " + params;
 
   if (!SetEnvironmentVariable(L"TEXTSERVICE_PROFILE", profile.c_str())) {
     throw std::runtime_error("SetEnvironmentVariable failed");
   }
 
-  std::wstring app = L"regsvr32.exe";
+  // 显式指定注册工具位数与绝对路径，避免 32 位 HRimeSetup 调用 System32
+  // 时被重定向成 32 位进程去加载 64 位 TSF DLL。
+  std::wstring app;
   if (is_wowarm32) {
     WCHAR sysarm32[MAX_PATH];
-    get_wow_arm32_system_dir(sysarm32, _countof(sysarm32));
-
-    app = std::wstring(sysarm32) + L"\\" + app;
+    if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0)
+      app = std::wstring(sysarm32) + L"\\regsvr32.exe";
+  } else if (is_wow64) {
+    app = NativeSystem32Dir() + L"\\regsvr32.exe";  // 64 位
+  } else {
+    app = SysWow64Dir() + L"\\regsvr32.exe";  // 32 位
+    if (!file_exists(app)) {
+      WCHAR sys[MAX_PATH];
+      GetSystemDirectoryW(sys, _countof(sys));
+      app = std::wstring(sys) + L"\\regsvr32.exe";
+    }
   }
 
   SHELLEXECUTEINFOW shExInfo = {0};
   shExInfo.cbSize = sizeof(shExInfo);
   shExInfo.fMask = SEE_MASK_NOCLOSEPROCESS;
   shExInfo.hwnd = 0;
-  shExInfo.lpVerb = L"open";               // Operation to perform
-  shExInfo.lpFile = app.c_str();           // Application to start
-  shExInfo.lpParameters = params.c_str();  // Additional parameters
+  shExInfo.lpVerb = L"open";
+  shExInfo.lpFile = app.c_str();
+  shExInfo.lpParameters = params.c_str();
   shExInfo.lpDirectory = 0;
   shExInfo.nShow = SW_SHOW;
   shExInfo.hInstApp = 0;
   DWORD exit_code = 1;
+  DWORD gle = 0;
+
+  // 64 位 System32 路径若在重定向开启状态下会被映射到 SysWOW64，这里临时关一下。
+  PVOID redirOld = NULL;
+  const BOOL redirOff =
+      (!is_wowarm32 && Wow64DisableWow64FsRedirection(&redirOld)) != FALSE;
+  ImeInstallLog(L"regsvr32: file=%ls params=%ls", app.c_str(), params.c_str());
   if (ShellExecuteExW(&shExInfo)) {
     WaitForSingleObject(shExInfo.hProcess, INFINITE);
     GetExitCodeProcess(shExInfo.hProcess, &exit_code);
     CloseHandle(shExInfo.hProcess);
+  } else {
+    gle = GetLastError();
   }
+  if (redirOff)
+    Wow64RevertWow64FsRedirection(redirOld);
+  ImeInstallLog(L"regsvr32: exit=%lu gle=%lu", (unsigned long)exit_code,
+                (unsigned long)gle);
+
   if (exit_code != 0) {
     WCHAR msg[100];
     CString str;
@@ -455,10 +554,35 @@ int register_text_service(const std::wstring& tsf_path,
   return 0;
 }
 
+// 候选窗 DLL 也放系统目录（TSF 按架构去 System32 加载）。旧版可能被运行中的
+// 候选窗/TSF 进程锁住，走 copy_file 的改名兜底，不能直接 CopyFile 静默失败。
+static void install_ui_files() {
+  const std::wstring dir = module_directory();
+  if (dir.empty())
+    return;
+  PVOID old_value = NULL;
+  const bool redirected = Wow64DisableWow64FsRedirection(&old_value) != FALSE;
+  WCHAR sys[MAX_PATH] = {0};
+  if (GetSystemDirectoryW(sys, _countof(sys)) != 0) {
+    const std::wstring sys_dir(sys);
+    const std::wstring src = dir + L"\\hrime_ui.dll";
+    if (file_exists(src))
+      copy_file(src, sys_dir + L"\\hrime_ui.dll");
+    if (is_arm64_machine()) {
+      const std::wstring src_x64 = dir + L"\\hrime_ui_x64.dll";
+      if (file_exists(src_x64))
+        copy_file(src_x64, sys_dir + L"\\hrime_ui_x64.dll");
+    }
+  }
+  if (redirected)
+    Wow64RevertWow64FsRedirection(old_value);
+}
+
 int install(const std::wstring& profile, bool silent) {
   std::wstring ime_src_path;
   int retval = 0;
 
+  install_ui_files();
   retval += install_ime_file(ime_src_path, L".dll", profile, silent,
                              &register_text_service);
 
@@ -492,13 +616,6 @@ int install(const std::wstring& profile, bool silent) {
                        profile.c_str(), REG_SZ);
   if (FAILED(HRESULT_FROM_WIN32(ret))) {
     MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_PROFILE,
-                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-    return 1;
-  }
-  ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Hant",
-                       (profile == L"hant" ? 1 : 0), REG_DWORD);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_HANT,
                           IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
     return 1;
   }
@@ -544,28 +661,7 @@ int uninstall(bool silent) {
   // 注销输入法
   int retval = 0;
 
-  const WCHAR KEY[] = L"Software\\Rime\\HRime";
-  HKEY hKey;
-  std::wstring profile = L"hans";
-  LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
-  if (ret == ERROR_SUCCESS) {
-    DWORD type = 0;
-    DWORD data = 0;
-    WCHAR value[MAX_PATH] = {0};
-    DWORD len = sizeof(value);
-    ret = RegQueryValueEx(hKey, L"Profile", NULL, &type, (LPBYTE)value, &len);
-    if (ret == ERROR_SUCCESS && type == REG_SZ && value[0] != L'\0') {
-      profile = value;
-    } else {
-      len = sizeof(data);
-      ret = RegQueryValueEx(hKey, L"Hant", NULL, &type, (LPBYTE)&data, &len);
-      if (ret == ERROR_SUCCESS && type == REG_DWORD) {
-        profile = (data != 0) ? L"hant" : L"hans";
-      }
-    }
-
-    RegCloseKey(hKey);
-  }
+  const std::wstring profile = L"hans";
 
   if (update_user_language_profile(profile, true) ==
       user_language_profile_result::updated) {
@@ -596,10 +692,12 @@ int uninstall(bool silent) {
 }
 
 bool has_installed() {
-  WCHAR path[MAX_PATH];
-  GetSystemDirectory(path, _countof(path));
-  std::wstring sysPath(path);
+  PVOID OldValue = NULL;
+  const BOOL off = Wow64DisableWow64FsRedirection(&OldValue) != FALSE;
+  std::wstring sysPath = NativeSystem32Dir();
   DWORD attr = GetFileAttributesW((sysPath + L"\\hrime.dll").c_str());
+  if (off)
+    Wow64RevertWow64FsRedirection(OldValue);
   return (attr != INVALID_FILE_ATTRIBUTES &&
           !(attr & FILE_ATTRIBUTE_DIRECTORY));
 }

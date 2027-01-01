@@ -18,36 +18,12 @@ LRESULT InstallOptionsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   custom_dir_.Attach(GetDlgItem(IDC_RADIO_CUSTOM_DIR));
   dir_.Attach(GetDlgItem(IDC_EDIT_DIR));
 
-  struct ProfileOption {
-    const wchar_t* value;
-    const wchar_t* zhHansText;
-    const wchar_t* zhHantText;
-    const wchar_t* enText;
-  };
-  // Hydrogen-Rime is Simplified Chinese only; there is nothing to choose.
-  const ProfileOption options[] = {
-      {L"hans", L"中文（简体，中国大陆）", L"中文（簡體，中國大陸）",
-       L"Chinese (Simplified, China)"},
-  };
-  const auto uiLang = PRIMARYLANGID(GetThreadUILanguage());
-  const auto uiSubLang = SUBLANGID(GetThreadUILanguage());
-
-  int selected = 0;
-  for (int i = 0; i < static_cast<int>(_countof(options)); ++i) {
-    const wchar_t* label = options[i].enText;
-    if (uiLang == LANG_CHINESE) {
-      const bool isTraditional = (uiSubLang == SUBLANG_CHINESE_TRADITIONAL ||
-                                  uiSubLang == SUBLANG_CHINESE_HONGKONG ||
-                                  uiSubLang == SUBLANG_CHINESE_MACAU);
-      label = isTraditional ? options[i].zhHantText : options[i].zhHansText;
-    }
-    int index = profile_.AddString(label);
-    profile_.SetItemData(index, i);
-    if (profile == options[i].value) {
-      selected = index;
-    }
-  }
-  profile_.SetCurSel(selected);
+  const bool chinese = PRIMARYLANGID(GetThreadUILanguage()) == LANG_CHINESE;
+  const wchar_t* label =
+      chinese ? L"中文（简体，中国大陆）" : L"Chinese (Simplified, China)";
+  int index = profile_.AddString(label);
+  profile_.SetItemData(index, 0);
+  profile_.SetCurSel(0);
 
   CheckRadioButton(
       IDC_RADIO_DEFAULT_DIR, IDC_RADIO_CUSTOM_DIR,
@@ -79,27 +55,7 @@ LRESULT InstallOptionsDialog::OnClose(UINT, WPARAM, LPARAM, BOOL&) {
 }
 
 LRESULT InstallOptionsDialog::OnOK(WORD, WORD code, HWND, BOOL&) {
-  int selected = profile_.GetCurSel();
-  if (selected == CB_ERR) {
-    selected = 0;
-  }
-  switch (static_cast<int>(profile_.GetItemData(selected))) {
-    case 1:
-      profile = L"hant";
-      break;
-    case 2:
-      profile = L"hongkong";
-      break;
-    case 3:
-      profile = L"macau";
-      break;
-    case 4:
-      profile = L"singapore";
-      break;
-    default:
-      profile = L"hans";
-      break;
-  }
+  profile = L"hans";
   if (IsDlgButtonChecked(IDC_RADIO_CUSTOM_DIR) == BST_CHECKED) {
     CStringW text;
     dir_.GetWindowTextW(text);

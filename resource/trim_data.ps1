@@ -1,17 +1,4 @@
-# Trim the bundled oh-my-rime data to the components Hydrogen-Rime ships.
-#
-# Hydrogen-Rime only bundles the Mint pinyin scheme plus Wubi 86. oh-my-rime's
-# schemas still reference parts we do not ship:
-#   - radical_pinyin / wubi98_mint / stroke  (reverse lookup)
-#   - melt_eng / cn_en                       (English and mixed input)
-# Those references have to go as well; otherwise Rime logs missing-dependency
-# errors on every deploy and the leftover keys open empty candidate lists.
-#
-# Also narrows default.yaml's schema_list to the schemes that actually exist,
-# so a fresh deployment does not advertise removed schemes.
-#
-# Usage: powershell -ExecutionPolicy Bypass -File trim_data.ps1 <data-dir>
-
+﻿# Trim oh-my-rime data to the bundled schemas and remove unused files.
 param(
   [Parameter(Mandatory = $true)][string]$DataDir
 )
@@ -31,7 +18,8 @@ $schemas = @('rime_mint.schema.yaml', 'wubi86_jidian.schema.yaml')
 
 # Top-level blocks that belong to dropped schemes or dropped reverse lookups.
 $blocks = @('wubi98_mint', 'stroke', 'radical_reverse_lookup', 'reverse_lookup',
-            'melt_eng', 'cn_en', 'reduce_english_filter')
+            'melt_eng', 'cn_en', 'reduce_english_filter', 'lua_translator',
+            'lua_filter')
 
 # Dependency entries, segmentors, translators and filters pointing at dropped
 # parts. radical_reverse_lookup is the translator that consumed radical_pinyin.
@@ -44,6 +32,12 @@ foreach ($name in $schemas) {
     exit 1
   }
   $text = Read-Text $schemaPath
+
+  # 方案标识沿用 rime_mint 以兼容已有用户配置，显示名换成白霜拼音。
+  if ($name -eq 'rime_mint.schema.yaml') {
+    $text = $text.Replace('name: 薄荷拼音-全拼输入', 'name: 白霜拼音')
+    $text = $text.Replace('Mintimate的薄荷拼音方案。', '白霜拼音词库（rime-frost），方案标识沿用 rime_mint 以兼容旧配置。')
+  }
 
   # Drop whole top-level blocks (definition + its indented body).
   # Keep it line-based: a dotall match would swallow the rest of the file.
@@ -60,8 +54,8 @@ foreach ($name in $schemas) {
   $text = [regex]::Replace($text, "(?m)^[ \t]*-[ \t]+[A-Za-z_]+@($dropped)\b.*\r?\n", '')
   $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+table_translator@(melt_eng|cn_en)\b.*\r?\n', '')
 
-  # English-only lua filters: nothing left for them to work on.
-  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+lua_filter@\*(autocap_filter|reduce_english_filter)\b.*\r?\n', '')
+  # 内置 librime 未编译 librime-lua 插件，所有 lua_translator / lua_filter 引用一律剥掉。
+  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+lua_(translator|filter)(?:@\S+)?[^\r\n]*\r?\n', '')
 
   # Drop recognizer patterns that point at the removed reverse-lookup tags.
   $text = [regex]::Replace($text, '(?m)^[ \t]+(wubi98_mint|stroke|radical_lookup):[ \t]*".*"[ \t]*\r?\n', '')
@@ -69,6 +63,31 @@ foreach ($name in $schemas) {
   # Without the English scheme the uppercase letters in the speller alphabet
   # only produce empty candidate pages; let them pass through to the app.
   $text = [regex]::Replace($text, '(?m)^([ \t]*alphabet:[ \t]*)zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA[ \t]*\r?\n', '${1}zyxwvutsrqponmlkjihgfedcba' + "`r`n")
+
+  if ($name -eq 'wubi86_jidian.schema.yaml') {
+    # 五笔混输：原先的 reverse_lookup_translator@rime_mint 只对单音节拼音有效，
+    # 多音节长句会直接没有候选（候选窗在 inline_preedit 下随之消失）。改用
+    # script_translator@rime_mint，直接复用白霜拼音的整句切词引擎。
+    $text = $text.Replace('- reverse_lookup_translator@rime_mint', '- script_translator@rime_mint')
+    $block = [regex]::Match($text, '(?ms)^rime_mint:\r?\n(?:[ \t]+[^\r\n]*\r?\n)*')
+    if (-not $block.Success) {
+      Write-Error 'missing rime_mint block in wubi86_jidian.schema.yaml'
+      exit 1
+    }
+    $replacement = "rime_mint:`r`n" +
+      "  tag: rime_mint`r`n" +
+      "  dictionary: rime_mint`r`n" +
+      "  prism: rime_mint`r`n" +
+      "  enable_user_dict: false`r`n" +
+      "  enable_completion: true`r`n" +
+      "  enable_sentence: true`r`n" +
+      "  enable_word_completion: true`r`n" +
+      "  initial_quality: 1.0`r`n" +
+      "  spelling_hints: 0`r`n" +
+      "  prefix: `"Up`"`r`n" +
+      "  tips: 〔拼音〕`r`n"
+    $text = $text.Remove($block.Index, $block.Length).Insert($block.Index, $replacement)
+  }
 
   Write-Text $schemaPath $text
   Write-Output "trimmed $name"
@@ -99,3 +118,54 @@ if (Test-Path -LiteralPath $defaultPath) {
   Write-Text $defaultPath ($out -join "`r`n")
   Write-Output "trimmed default.yaml schema_list"
 }
+
+# ---- opencc ---------------------------------------------------------------
+# 只保留当前方案实际引用的简体->繁体与 emoji 所需表；日本/港台等转换表是
+# 旧数据包留下的无用文件，不再随安装包分发。
+$openccPath = Join-Path $DataDir 'opencc'
+if (Test-Path -LiteralPath $openccPath) {
+  $keepOpencc = @('s2t.json', 'emoji.json', 'emoji.txt', 'spoken.txt',
+                  'others.txt', 'STCharacters.ocd2', 'STPhrases.ocd2')
+  Get-ChildItem -LiteralPath $openccPath -File |
+    Where-Object { $keepOpencc -notcontains $_.Name } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+  Write-Output 'trimmed opencc files'
+}
+
+# ---- unused data files ----------------------------------------------------
+$junk = @(
+  'ibus_rime.yaml',
+  'squirrel.yaml',
+  'key_bindings.yaml',
+  'punctuation.yaml',
+  'rime.lua',
+  'dicts/rime_mint.artists.dict.yaml',
+  'dicts/rime_mint.famous.dict.yaml',
+  'lua/autocap_filter.lua',
+  'lua/aux_code_filter.lua',
+  'lua/reduce_english_filter.lua',
+  'lua/tag_user_dict.lua'
+)
+foreach ($rel in $junk) {
+  Remove-Item -LiteralPath (Join-Path $DataDir $rel) -Force -ErrorAction SilentlyContinue
+}
+Remove-Item -LiteralPath (Join-Path $DataDir 'lua') -Recurse -Force -ErrorAction SilentlyContinue
+Write-Output 'removed unused data files'
+# ---- .dict.yaml source comments -------------------------------------------
+# 词库源码里的整行 # 注释和空行不进安装包（librime 编表只读词条行）。
+# 保留 YAML 头字段、--- 与 ... 分隔行以及全部词条行。
+$dictFiles = Get-ChildItem -LiteralPath $DataDir -Recurse -Filter '*.dict.yaml' -File -ErrorAction SilentlyContinue
+$dictSaved = 0
+foreach ($dictFile in $dictFiles) {
+  $rawText = Read-Text $dictFile.FullName
+  $kept = New-Object System.Collections.Generic.List[string]
+  foreach ($line in ($rawText -split '\r?\n')) {
+    $trimmed = $line.Trim()
+    if ($trimmed -eq '' -or $trimmed.StartsWith('#')) { continue }
+    $kept.Add($line.TrimEnd("`r"))
+  }
+  $newText = ($kept -join "`n").TrimEnd("`n") + "`n"
+  $dictSaved += ([System.Text.Encoding]::UTF8.GetByteCount($rawText) - [System.Text.Encoding]::UTF8.GetByteCount($newText))
+  Write-Text $dictFile.FullName $newText
+}
+Write-Output ("stripped .dict.yaml comments/blank lines (saved {0} KiB raw)" -f [math]::Round($dictSaved / 1KB, 1))

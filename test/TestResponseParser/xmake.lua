@@ -1,7 +1,7 @@
 target("TestResponseParser")
   set_kind("binary")
   add_files("./*.cpp")
-  add_deps("HRimeIPC", "HRimeIPCServer")
+  add_deps("HRimeIPC")
   add_rules("subcmd")
   before_build(function(target)
     local target_dir = path.join(target:targetdir(), target:name())

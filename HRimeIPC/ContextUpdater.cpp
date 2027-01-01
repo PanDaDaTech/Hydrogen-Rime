@@ -70,18 +70,21 @@ void ContextUpdater::_StoreText(Text& target,
 
 void ContextUpdater::_StoreCand(Deserializer::KeyType k,
                                 std::wstring const& value) {
-  CandidateInfo& cinfo = m_pTarget->p_context->cinfo;
   std::wstringstream ss(value);
   boost::archive::text_wiarchive ia(ss);
 
-  TryDeserialize(ia, cinfo);
+  CandidateInfo parsed;
+  if (!TryDeserialize(ia, parsed))
+    return;
 
-  for (auto& cand : cinfo.candies)
+  for (auto& cand : parsed.candies)
     cand.str = unescape_string(cand.str);
-  for (auto& lalel : cinfo.labels)
-    lalel.str = unescape_string(lalel.str);
-  for (auto& comment : cinfo.comments)
+  for (auto& label : parsed.labels)
+    label.str = unescape_string(label.str);
+  for (auto& comment : parsed.comments)
     comment.str = unescape_string(comment.str);
+
+  m_pTarget->p_context->cinfo = parsed;
 }
 
 // StatusUpdater
@@ -123,6 +126,11 @@ void StatusUpdater::Store(Deserializer::KeyType const& k,
 
   if (k[1] == L"full_shape") {
     m_pTarget->p_status->full_shape = bool_value;
+    return;
+  }
+
+  if (k[1] == L"ascii_punct") {
+    m_pTarget->p_status->ascii_punct = bool_value;
     return;
   }
 }

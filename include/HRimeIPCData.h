@@ -155,7 +155,8 @@ struct Status {
         ascii_mode(false),
         composing(false),
         disabled(false),
-        full_shape(false) {}
+        full_shape(false),
+        ascii_punct(false) {}
   void reset() {
     schema_name.clear();
     schema_id.clear();
@@ -163,13 +164,15 @@ struct Status {
     composing = false;
     disabled = false;
     full_shape = false;
+    ascii_punct = false;
     type = SCHEMA;
   }
   bool operator==(const Status& status) const {
     return (status.schema_name == schema_name &&
             status.schema_id == schema_id && status.ascii_mode == ascii_mode &&
             status.composing == composing && status.disabled == disabled &&
-            status.full_shape == full_shape && status.type == type);
+            status.full_shape == full_shape &&
+            status.ascii_punct == ascii_punct && status.type == type);
   }
   // 輸入方案
   std::wstring schema_name;
@@ -183,15 +186,22 @@ struct Status {
   bool disabled;
   // 全角状态
   bool full_shape;
+  // 英文标点（Rime ascii_punct 开关，true 表示英文标点）
+  bool ascii_punct;
   // 图标类型, schema/full_shape
   IconType type;
 };
 
 // 用於向前端告知設置信息
 struct Config {
-  Config() : inline_preedit(false) {}
-  void reset() { inline_preedit = false; }
+  Config() : inline_preedit(false), toolbar_mode(L"auto") {}
+  void reset() {
+    inline_preedit = false;
+    toolbar_mode = L"auto";
+  }
   bool inline_preedit;
+  // 悬浮工具栏模式：auto（仅 PE）/ always / never
+  std::wstring toolbar_mode;
 };
 
 struct UIStyle {

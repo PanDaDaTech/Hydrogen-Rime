@@ -5,6 +5,7 @@
 #include "HRimeTSF.h"
 #include "LanguageBar.h"
 #include "CandidateList.h"
+#include "ResponseParser.h"
 #include <HRimeUtility.h>
 
 static const DWORD LANGBARITEMSINK_COOKIE = 0x42424242;
@@ -42,11 +43,6 @@ static LPCWSTR GetHRimeRegName() {
     HRIME_REG_NAME_ = L"Software\\Rime\\HRime";
 
   return HRIME_REG_NAME_;
-}
-
-static bool open(const std::wstring& path) {
-  return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
-                                  SW_SHOWNORMAL) > 32;
 }
 
 CLangBarItemButton::CLangBarItemButton(com_ptr<HRimeTSF> pTextService,
@@ -105,7 +101,9 @@ STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
   pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                    TF_LBI_STYLE_SHOWNINTRAY;
   pInfo->ulSort = 1;
-  lstrcpyW(pInfo->szDescription, L"HRime 输入法");
+  lstrcpyW(pInfo->szDescription, get_language_id() == TEXTSERVICE_LANGID_HANS
+                                    ? L"HRime 中/英输入模式"
+                                    : L"HRime Chinese/English mode");
   return S_OK;
 }
 
@@ -135,14 +133,13 @@ static LANGID GetActiveProfileLangId() {
 }
 
 STDMETHODIMP CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
-  LANGID langid = get_language_id();
-  if (langid == TEXTSERVICE_LANGID_HANS) {
-    *pbstrToolTip = SysAllocString(L"左键切换模式，右键打开菜单");
-  } else {
-    *pbstrToolTip = SysAllocString(
-        L"Left-click to switch modes\n\nRight-click for more options");
-  }
-
+  const bool chinese = get_language_id() == TEXTSERVICE_LANGID_HANS;
+  const wchar_t* text;
+  if (chinese)
+    text = ascii_mode ? L"英文模式" : L"中文模式";
+  else
+    text = ascii_mode ? L"English mode" : L"Chinese mode";
+  *pbstrToolTip = SysAllocString(text);
   return (*pbstrToolTip == NULL) ? E_OUTOFMEMORY : S_OK;
 }
 
@@ -154,7 +151,8 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
         ascii_mode ? ID_HRIMETRAY_DISABLE_ASCII : ID_HRIMETRAY_ENABLE_ASCII);
     ascii_mode = !ascii_mode;
     if (_pLangBarItemSink) {
-      _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
+      _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON | TF_LBI_TEXT |
+                                  TF_LBI_TOOLTIP);
     }
   } else if (click == TF_LBI_CLK_RIGHT) {
     /* Open menu */
@@ -192,34 +190,27 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
-  if (ascii_mode) {
-    if (_style.current_ascii_icon.empty())
-      *phIcon = (HICON)LoadImageW(
-          g_hInst, MAKEINTRESOURCEW(IsUserDarkMode() ? IDI_EN_DARK : IDI_EN),
-          IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-          GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+  const int cx = GetSystemMetrics(SM_CXSMICON);
+  const int cy = GetSystemMetrics(SM_CYSMICON);
+  const std::wstring& custom =
+      ascii_mode ? _style.current_ascii_icon : _style.current_zhung_icon;
+  if (!custom.empty()) {
+    *phIcon = (HICON)LoadImageW(NULL, custom.c_str(), IMAGE_ICON, cx, cy,
+                                LR_LOADFROMFILE);
   } else {
-    if (_style.current_zhung_icon.empty())
-      *phIcon = (HICON)LoadImageW(
-          g_hInst, MAKEINTRESOURCEW(IsUserDarkMode() ? IDI_ZH_DARK : IDI_ZH),
-          IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-          GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    UINT id;
+    if (ascii_mode)
+      id = IsTaskbarDarkMode() ? IDI_EN_DARK : IDI_EN;
     else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+      id = IsTaskbarDarkMode() ? IDI_ZH_DARK : IDI_ZH;
+    *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(id), IMAGE_ICON, cx,
+                                cy, 0);
   }
   return (*phIcon == NULL) ? E_FAIL : S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
-  *pbstrText = SysAllocString(L"HRime 输入法");
+  *pbstrText = SysAllocString(ascii_mode ? L"英" : L"中");
   return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
 }
 
@@ -258,7 +249,8 @@ void CLangBarItemButton::UpdateHRimeStatus(hrime::Status stat) {
     _current_schema_ascii_icon = _style.current_ascii_icon;
   }
   if (_pLangBarItemSink) {
-    _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
+    _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON | TF_LBI_TEXT |
+                                TF_LBI_TOOLTIP);
   }
 }
 
@@ -291,41 +283,33 @@ std::wstring HRimeTSF::_GetRootDir() {
 }
 
 void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
-  std::wstring dir{};
+  TSFLog("menu id=%u", (unsigned)wID);
   switch (wID) {
     case ID_HRIMETRAY_RERUN_SERVICE:
-    case ID_HRIMETRAY_INSTALLDIR:
-      if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"HRimeRoot",
-                            dir) == ERROR_SUCCESS) {
-        if (wID == ID_HRIMETRAY_RERUN_SERVICE) {
+      {
+        std::wstring dir{};
+        if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"HRimeRoot",
+                              dir) == ERROR_SUCCESS) {
           std::thread th([dir]() {
-            ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                          NULL, dir.c_str(), SW_HIDE);
+            ShellExecuteW(NULL, L"open", (dir + L"\\HRimeServer.exe").c_str(),
+                          L"/restart", dir.c_str(), SW_SHOWNORMAL);
           });
           th.detach();
-        } else
-          open(dir);
+        }
       }
-      break;
-    case ID_HRIMETRAY_USERCONFIG:
-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
-                                   L"RimeUserDir", dir)) ||
-          dir.empty()) {
-        WCHAR _path[MAX_PATH] = {0};
-        ExpandEnvironmentStringsW(L"%AppData%\\HRime", _path, _countof(_path));
-        dir = std::wstring(_path);
-      }
-      if (!dir.empty() && fs::exists(dir))
-        open(dir);
-      else
-        MessageBoxW(NULL, (L"Not found: " + dir).c_str(), L"RimeUserDir",
-                    MB_ICONERROR | MB_OK);
-      break;
-    case ID_HRIMETRAY_LOGDIR:
-      open(HRimeLogPath().wstring());
       break;
     default:
+      // 服务重启过 / 还没握手时先补一次重连，菜单命令别悄悄丢掉。
+      if (!m_client.Echo()) {
+        _Reconnect();
+      }
       m_client.TrayCommand(wID);
+      {
+        hrime::ResponseParser parser(NULL, NULL, &_status, NULL,
+                                     &_cand->style());
+        if (m_client.GetResponseData(std::ref(parser)))
+          _UpdateLanguageBar(_status);
+      }
       break;
   }
 }
@@ -372,7 +356,7 @@ BOOL HRimeTSF::_InitLanguageBar() {
     return FALSE;
   }
 
-  _pLangBarButton->Show(TRUE);
+  _pLangBarButton->Show(_UseToolbar() ? FALSE : TRUE);
   fRet = TRUE;
 
   return fRet;
@@ -407,11 +391,90 @@ void HRimeTSF::_UpdateLanguageBar(hrime::Status stat) {
   _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
 
   _pLangBarButton->UpdateHRimeStatus(stat);
+  _SyncToolbar();
+}
+
+bool HRimeTSF::_UseToolbar() const {
+  const std::wstring& mode = _toolbar_mode;
+  if (mode == L"never" || mode == L"off" || mode == L"0")
+    return false;
+  if (mode == L"always" || mode == L"on" || mode == L"1")
+    return true;
+  return IsWinPE();
+}
+
+void HRimeTSF::_SyncToolbar() {
+  const bool use_toolbar = _UseToolbar();
+  if (use_toolbar) {
+    if (_pLangBarButton)
+      _pLangBarButton->Show(FALSE);
+    _langbar_hidden_by_toolbar = true;
+  } else if (_langbar_hidden_by_toolbar) {
+    _langbar_hidden_by_toolbar = false;
+    if (_pLangBarButton)
+      _pLangBarButton->Show(TRUE);
+  }
+
+  if (!use_toolbar) {
+    if (_toolbar)
+      _toolbar->Hide();
+    return;
+  }
+  if (!_toolbar) {
+    _toolbar.reset(new hrime::Toolbar());
+    _toolbar->SetCallback([this](int action) {
+      _HandleToolbarAction(action);
+    });
+    if (!_toolbar->Create()) {
+      TSFLog("toolbar create failed");
+      _toolbar.reset();
+      return;
+    }
+    TSFLog("toolbar created mode=%ls", _toolbar_mode.c_str());
+  }
+  _toolbar->Update(_status.ascii_mode, _status.ascii_punct, _status.full_shape,
+                   _cand->style());
+  if (_toolbar_focus) {
+    _toolbar->Show();
+  } else {
+    _toolbar->Hide();
+  }
+}
+
+void HRimeTSF::_DestroyToolbar() {
+  if (_toolbar) {
+    _toolbar->Destroy();
+    _toolbar.reset();
+  }
+}
+
+void HRimeTSF::_HandleToolbarAction(int action) {
+  TSFLog("toolbar action=%d ascii=%d punct=%d full=%d", action,
+         (int)_status.ascii_mode, (int)_status.ascii_punct, (int)_status.full_shape);
+  switch (action) {
+    case 1:
+      _HandleLangBarMenuSelect(
+          _status.ascii_mode ? ID_HRIMETRAY_DISABLE_ASCII : ID_HRIMETRAY_ENABLE_ASCII);
+      break;
+    case 2:
+      _HandleLangBarMenuSelect(ID_HRIMETRAY_TOGGLE_ASCII_PUNCT);
+      break;
+    case 3:
+      _HandleLangBarMenuSelect(ID_HRIMETRAY_TOGGLE_FULL_SHAPE);
+      break;
+    case 4:
+      _HandleLangBarMenuSelect(ID_HRIMETRAY_SETTINGS);
+      break;
+    default:
+      break;
+  }
 }
 
 void HRimeTSF::_ShowLanguageBar(BOOL show) {
   if (!_pLangBarButton)
     return;
+  if (_UseToolbar())
+    show = FALSE;
   _pLangBarButton->Show(show);
 }
 

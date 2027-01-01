@@ -160,8 +160,8 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
   ITfRange* pRange;
-  RECT rc;
-  BOOL fClipped;
+  RECT rc = {0, 0, 0, 0};
+  BOOL fClipped = FALSE;
   TF_SELECTION selection;
   ULONG nSelection;
 
@@ -180,51 +180,77 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     pRange = selection.range;
   }
 
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
-      (rc.left != 0 || rc.top != 0)) {
-    // get the foreground window pos and check if rc from GetTextExt is out of
-    // window
-    if (_enhancedPosition) {
-      HWND hwnd;
-      RECT rcForegroundWindow;
-      hwnd = GetForegroundWindow();
-      ::GetWindowRect(hwnd, &rcForegroundWindow);
-
-      if (rc.left < rcForegroundWindow.left ||
-          rc.left > rcForegroundWindow.right ||
-          rc.top < rcForegroundWindow.top ||
-          rc.top > rcForegroundWindow.bottom) {
-        POINT pt;
-        bool hasCaret = ::GetCaretPos(&pt);
-        int offsetx = rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
-        int offsety = rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
-        rc.left += offsetx;
-        rc.right += offsetx;
-        rc.top += offsety;
-        rc.bottom += offsety;
-      }
+  HRESULT hrExt = _pContextView->GetTextExt(ec, pRange, &rc, &fClipped);
+  bool usedFallback = false;
+  if (FAILED(hrExt) || (rc.left == 0 && rc.top == 0)) {
+    // GetTextExt 在 XAML/CoreWindow（任务栏搜索框等）或首键未排版时常失败或返回
+    // (0,0)。绝不能因此丢弃本次候选词更新（否则候选窗不弹或停在旧位置）：
+    // 退回到上下文活动窗口矩形 / 焦点窗口矩形作为定位锚点，并照常发布 UI。
+    usedFallback = true;
+    HWND viewWnd = nullptr;
+    _pContextView->GetWnd(&viewWnd);
+    HWND anchor = viewWnd ? viewWnd : ::GetFocus();
+    if (!anchor || !::GetWindowRect(anchor, &rc)) {
+      rc.left = 100;
+      rc.top = 100;
+      rc.right = 100;
+      rc.bottom = 120;
     }
-    _pTextService->_SetCompositionPosition(rc);
   }
+
+  // get the foreground window pos and check if rc from GetTextExt is out of window
+  if (_enhancedPosition) {
+    HWND hwnd = GetForegroundWindow();
+    RECT rcForegroundWindow = {0, 0, 0, 0};
+    if (hwnd && ::GetWindowRect(hwnd, &rcForegroundWindow) &&
+        (rc.left < rcForegroundWindow.left ||
+         rc.left > rcForegroundWindow.right ||
+         rc.top < rcForegroundWindow.top ||
+         rc.top > rcForegroundWindow.bottom)) {
+      POINT pt = {0, 0};
+      bool hasCaret = ::GetCaretPos(&pt) != 0;
+      int offsetx = rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
+      int offsety = rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
+      rc.left += offsetx;
+      rc.right += offsetx;
+      rc.top += offsety;
+      rc.bottom += offsety;
+    }
+  }
+  TSFLog("get-text-ext hr=0x%lx fallback=%d enhanced=%d rc=(%ld,%ld,%ld,%ld)",
+         (unsigned long)hrExt, usedFallback ? 1 : 0, _enhancedPosition ? 1 : 0,
+         (long)rc.left, (long)rc.top, (long)rc.right, (long)rc.bottom);
+  _pTextService->_SetCompositionPosition(rc);
   return S_OK;
 }
 
 /* Composition Window Handling */
 BOOL HRimeTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   com_ptr<ITfContextView> pContextView;
-  if (pContext->GetActiveView(&pContextView) != S_OK)
+  if (!pContext || pContext->GetActiveView(&pContextView) != S_OK) {
+    // 拿不到视图也要把已排队的候选词发出去，否则 _hasPendingUI 永远卡住。
+    _FlushPendingUI();
     return FALSE;
+  }
   com_ptr<CGetTextExtentEditSession> pEditSession;
   pEditSession.Attach(
       new CGetTextExtentEditSession(this, pContext, pContextView, _pComposition,
                                     _cand->style().enhanced_position));
   if (pEditSession == NULL) {
+    _FlushPendingUI();
     return FALSE;
   }
-  HRESULT hr;
-  pContext->RequestEditSession(_tfClientId, pEditSession,
-                               TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
-  return SUCCEEDED(hr);
+  HRESULT hr = E_FAIL;
+  HRESULT hrReq = pContext->RequestEditSession(
+      _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
+  if (FAILED(hrReq) || FAILED(hr)) {
+    TSFLog("update-comp-win failed hrReq=0x%lx hr=0x%lx",
+           (unsigned long)hrReq, (unsigned long)hr);
+    // 请求排不上会话时立即发布候选词（用上次的或兜底位置），不能静默丢失。
+    _FlushPendingUI();
+    return FALSE;
+  }
+  return TRUE;
 }
 
 void HRimeTSF::_SetCompositionPosition(const RECT& rc) {

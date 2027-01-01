@@ -12,7 +12,18 @@ STDMETHODIMP HRimeTSF::DoEditSession(TfEditCookie ec) {
                                &_cand->style());
 
   bool ok = m_client.GetResponseData(std::ref(parser));
+  char commit8[64] = {0};
+  if (!commit.empty()) {
+    std::wstring cut = commit.substr(0, 16);
+    WideCharToMultiByte(CP_UTF8, 0, cut.c_str(), (int)cut.size(), commit8,
+                        (int)sizeof(commit8) - 1, nullptr, nullptr);
+  }
+  TSFLog("DoEditSession this=%p ok=%d comp=%d commit=%s cands=%u",
+         (void*)this, ok ? 1 : 0, (int)_status.composing, commit8,
+         (unsigned)context->cinfo.candies.size());
 
+  if (!config.toolbar_mode.empty())
+    _toolbar_mode = config.toolbar_mode;
   _UpdateLanguageBar(_status);
 
   bool compositionEnded = false;

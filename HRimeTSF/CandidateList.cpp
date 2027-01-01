@@ -74,7 +74,9 @@ STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
 }
 
 STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
-  if (showCandidateWindow)
+  // TSF 的 OnSetFocus->_ShowUI 或宿主 COM 回调可能在组合已结束（comp=0）后仍传 TRUE，
+  // 弹出只剩阴影边距（约 126x98）的空壳窗口并露出黑底。非组合态一律只隐藏。
+  if (showCandidateWindow && _uiStarted && _ui->status().composing)
     _ui->Show();
   else
     _ui->Hide();
@@ -199,6 +201,9 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+  TSFLog("update-ui uiStarted=%d pbShow=%d comp=%d cands=%u", _uiStarted ? 1 : 0,
+         (int)_pbShow, (int)status.composing,
+         (unsigned)ctx.cinfo.candies.size());
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
   } else {
@@ -219,6 +224,7 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
+  _style = sty;
   _ui->style() = sty;
 }
 
@@ -306,13 +312,18 @@ void CCandidateList::StartUI() {
                               bool* const next, bool* const scroll_next) {
       _tsf->HandleUICallback(sel, hov, next, scroll_next);
     });
-  if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
+  HRESULT hrBegin = pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid);
+  TSFLog("StartUI BeginUIElement hr=0x%lx pbShow=%d", (unsigned long)hrBegin,
+         (int)_pbShow);
+  if (FAILED(hrBegin))
     return;
   _uiStarted = true;
   // pUIElementMgr->UpdateUIElement(uiid);
   if (_pbShow) {
     _ui->style() = _style;
     _MakeUIWindow();
+    TSFLog("start-ui-created uiHwnd=%p owner=%p", (void*)_ui->hwnd(),
+           (void*)_GetActiveWnd());
     if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
       // Warm up render resources before first visible paint in TSF path.
       _ui->Refresh();

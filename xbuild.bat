@@ -195,6 +195,8 @@ if defined HRIME_X64_ONLY if %build_installer% == 1 (
   rem "invalid task: HRimeSetup"。
   xmake build HRimeSetup
   if errorlevel 1 goto error
+  xmake build HRimeTSF
+  if errorlevel 1 goto error
 )
 
 if %build_arm64% == 1 (
@@ -207,14 +209,47 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
 )
 if %build_installer% == 1 (
+  rem 安装包里的 Rust 三件套由 CI 事先放到 output\rust\<arch>\；
+  rem 没有就跳过，避免 xmake 变体在本地裸编时直接失败。
+  if exist output\rust\x64\HRimeServer.exe (
+    call :make_installer x64
+    if errorlevel 1 goto error
+    if not defined HRIME_X64_ONLY (
+      call :make_installer x86
+      if errorlevel 1 goto error
+      call :make_installer arm64
+      if errorlevel 1 goto error
+    )
+  ) else (
+    echo [installer] rust binaries not staged, skip installer
+  )
+)
+goto end
+
+:make_installer
+  call :ensure_emoji_opencc
+  if errorlevel 1 exit /b 1
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DHRIME_VERSION=%HRIME_VERSION% ^
   /DHRIME_BUILD=%HRIME_BUILD% ^
   /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  /DHRIME_ARCH=%1 ^
   output\install.nsi
-  if errorlevel 1 goto error
-)
-goto end
+  exit /b %errorlevel%
+
+rem 补齐 oh-my-rime emoji 转换表，避免 emoji.json not found。
+:ensure_emoji_opencc
+  if not exist output\data\opencc mkdir output\data\opencc
+  set "EMOJI_OC_SRC=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime\opencc"
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do (
+    if exist "%EMOJI_OC_SRC%\%%f" (
+      copy /y "%EMOJI_OC_SRC%\%%f" "output\data\opencc\%%f" >nul
+    ) else if not exist "output\data\opencc\%%f" (
+      echo missing emoji opencc source: %EMOJI_OC_SRC%\%%f
+      exit /b 1
+    )
+  )
+  exit /b 0
 
 :clean
   if exist build (

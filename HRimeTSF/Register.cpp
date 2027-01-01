@@ -6,7 +6,7 @@
 #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
 
 static const char c_szInfoKeyPrefix[] = "CLSID\\";
-static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
+static const char c_szTipKeyPrefix[] = "Software\\Microsoft\\CTF\\TIP\\";
 static const char c_szInProcSvr32[] = "InprocServer32";
 static const char c_szModelName[] = "ThreadingModel";
 
@@ -18,15 +18,6 @@ BOOL RegisterProfiles() {
   CComPtr<ITfInputProcessorProfileMgr> pInputProcessorProfileMgr;
   CHECK_HR(pInputProcessorProfileMgr.CoCreateInstance(
       CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
-  WCHAR szProfile[100];
-  std::wstring profile{};
-  DWORD dwSize = GetEnvironmentVariable(L"TEXTSERVICE_PROFILE", szProfile,
-                                        ARRAYSIZE(szProfile));
-  if (dwSize > 0) {
-    profile = szProfile;
-  }
-  (void)profile;
-  // Hydrogen-Rime ships Simplified Chinese only.
   BOOL hansEnable = TRUE;
 
   const auto text_service_desc = get_hrime_ime_name();
@@ -60,10 +51,10 @@ void UnregisterProfiles() {
                                                  c_guidProfile, 0);
   };
   unregister_profile(TEXTSERVICE_LANGID_HANS);
-  unregister_profile(TEXTSERVICE_LANGID_HANT);
-  unregister_profile(TEXTSERVICE_LANGID_HONGKONG);
-  unregister_profile(TEXTSERVICE_LANGID_MACAU);
-  unregister_profile(TEXTSERVICE_LANGID_SINGAPORE);
+  unregister_profile(MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL));
+  unregister_profile(MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG));
+  unregister_profile(MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU));
+  unregister_profile(MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE));
 }
 
 const GUID SupportCategories0[] = {

@@ -32,14 +32,24 @@ inline std::wstring getUsername() {
   return res;
 }
 
-// data directories
-std::filesystem::path HRimeSharedDataPath();
-std::filesystem::path HRimeUserDataPath();
+// WinPE 专用标识：系统盘注册表存在 `Control\MiniNT` 键（正常 Windows 不存在）。
+inline bool IsWinPE() {
+  static int cached = -1;
+  if (cached >= 0)
+    return cached != 0;
+  HKEY key = nullptr;
+  LONG rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                         L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                         0, KEY_READ, &key);
+  if (rc == ERROR_SUCCESS) {
+    RegCloseKey(key);
+    cached = 1;
+  } else {
+    cached = 0;
+  }
+  return cached != 0;
+}
 
-// 改名前的版本把用户配置写在 user data 下的 weasel.custom.yaml，新版读的是
-// hrime.custom.yaml。首次运行时把旧文件搬过来，用户的字号、配色、
-// app_options、app_schemas 不用重配一遍。幂等：新文件已存在就什么都不做。
-void MigrateLegacyUserConfig();
 inline fs::path HRimeLogPath() {
   WCHAR _path[MAX_PATH] = {0};
   // default location
@@ -55,6 +65,24 @@ inline BOOL IsUserDarkMode() {
   constexpr const LPCWSTR key =
       L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
   constexpr const LPCWSTR value = L"AppsUseLightTheme";
+
+  DWORD type;
+  DWORD data;
+  DWORD size = sizeof(DWORD);
+  LSTATUS st = RegGetValue(HKEY_CURRENT_USER, key, value, RRF_RT_REG_DWORD,
+                           &type, &data, &size);
+
+  if (st == ERROR_SUCCESS && type == REG_DWORD)
+    return data == 0;
+  return false;
+}
+
+// 任务栏 / 系统 UI 是否深色。Win10 默认主题下应用是浅色、任务栏是深色，
+// 语言栏与托盘图标画在任务栏上，要按 SystemUsesLightTheme 选深浅色图标。
+inline BOOL IsTaskbarDarkMode() {
+  constexpr const LPCWSTR key =
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+  constexpr const LPCWSTR value = L"SystemUsesLightTheme";
 
   DWORD type;
   DWORD data;
@@ -189,21 +217,11 @@ inline std::basic_string<CharT> unescape_string(
   return res.str();
 }
 
-// resource
-std::string GetCustomResource(const char* name, const char* type);
-
 inline std::wstring get_hrime_ime_name() {
-  LANGID langId = GetUserDefaultUILanguage();
-
-  if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
-    return L"轻韵";
-  } else {
-    return L"HRime";
-  }
+  return GetUserDefaultUILanguage() ==
+                 MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED)
+             ? L"轻韵"
+             : L"HRime";
 }
 
 inline LONG RegGetStringValue(HKEY key,
@@ -222,27 +240,15 @@ inline LONG RegGetStringValue(HKEY key,
 }
 
 inline LANGID get_language_id() {
+  const LANGID zh_cn =
+      MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+  const LANGID en_us = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
   std::wstring lang{};
   if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
                         L"Language", lang) == ERROR_SUCCESS) {
-    if (lang == L"eng")
-      return MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
-    // Hydrogen-Rime ships Simplified Chinese only.
-    return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+    return lang == L"eng" ? en_us : zh_cn;
   }
-  LANGID langId = GetUserDefaultUILanguage();
-  if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE)) {
-    langId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
-  } else if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
-             langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
-             langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
-    // Traditional Chinese locales fall back to Simplified.
-    langId = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
-  } else {
-    langId = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
-  }
-  return langId;
+  return GetUserDefaultUILanguage() == zh_cn ? zh_cn : en_us;
 }
 
 #define wtou8(x) wstring_to_string(x, CP_UTF8)

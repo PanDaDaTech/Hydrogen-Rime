@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.18.0"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/PanDaDaTech/Hydrogen-Rime"
+
+# vendor/cpui 是 cpui 0.4.3 的补丁副本：
+# 1. platform.rs 给 winit 事件循环加上 `with_any_thread(true)`，让候选窗 DLL 能在
+#    TSF 进程的非主线程里运行 CPUI（cpui 上游没有暴露这个开关）。
+# 2. platform/windows/minimize.rs 修复无边框窗口最小化：winit 对 WM_NCCALCSIZE 一律
+#    返回 0，导致最小化时变成桌面左下角的小标题条；子类在 IsIconic 时交回 DefWindowProcW。
+[patch.crates-io]
+cpui = { path = "vendor/cpui" }
+# vendor/cpui-render 是 cpui-render 0.4.3 的补丁副本：修复 Layered 在尺寸不匹配导致
+# present() 未提交位图时仍把 drawn 置 true、以及补回 WS_EX_LAYERED 后不重交位图，
+# 从而让 retains() 误判为已有有效分层位图而跳过重绘，窗口残留纯黑底的问题。
+cpui-render = { path = "vendor/cpui-render" }
+
+[workspace.dependencies]
+cpui = "0.4.1"
+hrime-core = { path = "crates/hrime-core" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

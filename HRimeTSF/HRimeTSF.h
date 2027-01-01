@@ -3,6 +3,9 @@
 #include "Globals.h"
 #include <HRimeIPC.h>
 #include <HRimeIPCData.h>
+#include <HRimeUI.h>
+
+void TSFLog(const char* fmt, ...);
 
 class CCandidateList;
 class CLangBarItemButton;
@@ -192,6 +195,12 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   void _ShowLanguageBar(BOOL show);
   void _EnableLanguageBar(BOOL enable);
 
+  // 悬浮工具栏（WinPE 默认开启并隐藏 TSF 语言栏图标）
+  bool _UseToolbar() const;
+  void _SyncToolbar();
+  void _DestroyToolbar();
+  void _HandleToolbarAction(int action);
+
   BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
 
   // 表格类程序里方向键是「确认并移动单元格」，配对后光标退不回中间，
@@ -208,6 +217,7 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   void _UninitCompartment();
   HRESULT _HandleCompartment(REFGUID guidCompartment);
 
+  void _LogInputState(const char* tag);
   void _Reconnect();
   std::wstring _GetRootDir();
 
@@ -233,6 +243,10 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfComposition> _pComposition;
 
   com_ptr<CLangBarItemButton> _pLangBarButton;
+  std::unique_ptr<hrime::Toolbar> _toolbar;
+  std::wstring _toolbar_mode = L"auto";
+  bool _toolbar_focus = false;
+  bool _langbar_hidden_by_toolbar = false;
 
   com_ptr<CCandidateList> _cand;
 

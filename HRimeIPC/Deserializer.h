@@ -4,14 +4,14 @@
 
 namespace hrime {
 
+// 在宿主 TSF 回调线程里绝不弹模态框；失败返回 false 由调用方丢弃本次数据。
 template <typename T>
-void TryDeserialize(boost::archive::text_wiarchive& ia, T& t) {
+bool TryDeserialize(boost::archive::text_wiarchive& ia, T& t) {
   try {
     ia >> t;
-  } catch (const boost::archive::archive_exception& e) {
-    const std::string msg =
-        std::string("boost::archive::archive_exception: ") + e.what();
-    MessageBoxA(NULL, msg.c_str(), "IPC exception", MB_OK | MB_ICONERROR);
+    return true;
+  } catch (...) {
+    return false;
   }
 }
 class Deserializer {

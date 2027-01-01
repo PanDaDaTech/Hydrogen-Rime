@@ -13,12 +13,15 @@ void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
     *pfEaten = FALSE;
+    TSFLog("key-pass vk=0x%x reason=disabled/openclose disabled=%d",
+           (unsigned)wParam, (int)_IsKeyboardDisabled());
     return;
   }
 
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
     *pfEaten = FALSE;
+    TSFLog("key-pass vk=0x%x reason=no-server", (unsigned)wParam);
     return;
   }
   hrime::KeyEvent ke;
@@ -63,6 +66,7 @@ void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 }
 
 STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
+  TSFLog("keysink-setfocus this=%p fg=%d", (void*)this, (int)fForeground);
   if (fForeground)
     m_client.FocusIn();
   else {
@@ -90,9 +94,12 @@ STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
   _fTestKeyUpPending = FALSE;
   if (_fTestKeyDownPending) {
     *pfEaten = TRUE;
+    TSFLog("OnTestKeyDown dup vk=0x%x eaten=1", (unsigned)wParam);
     return S_OK;
   }
   _ProcessKeyEvent(wParam, lParam, pfEaten);
+  TSFLog("OnTestKeyDown vk=0x%x eaten=%d comp=%d", (unsigned)wParam,
+         (int)*pfEaten, (int)_status.composing);
   _UpdateComposition(pContext);
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
@@ -107,8 +114,11 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
   if (_fTestKeyDownPending) {
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
+    TSFLog("OnKeyDown pending-clear vk=0x%x", (unsigned)wParam);
   } else {
     _ProcessKeyEvent(wParam, lParam, pfEaten);
+    TSFLog("OnKeyDown vk=0x%x eaten=%d comp=%d", (unsigned)wParam,
+           (int)*pfEaten, (int)_status.composing);
     _UpdateComposition(pContext);
   }
   return S_OK;
@@ -162,6 +172,7 @@ BOOL HRimeTSF::_InitKeyEventSink() {
 
   hr = pKeystrokeMgr->AdviseKeyEventSink(_tfClientId, (ITfKeyEventSink*)this,
                                          TRUE);
+  TSFLog("advise-keysink this=%p hr=0x%08x", (void*)this, (unsigned)hr);
 
   return (hr == S_OK);
 }

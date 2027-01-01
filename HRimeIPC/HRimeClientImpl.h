@@ -11,12 +11,16 @@ class ClientImpl {
 
   bool Connect(ServerLauncher const& launcher);
   void Disconnect();
+  void DisconnectPipe();
   void ShutdownServer();
   void StartSession();
   void EndSession();
   void StartMaintenance();
   void EndMaintenance();
   bool Echo();
+  bool IsConnected() const { return _Connected(); }
+  bool IsSessionActive() const { return _Active(); }
+  DWORD LastConnectError() const { return channel.LastConnectError(); }
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
   bool CommitComposition();
   bool ClearComposition();

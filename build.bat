@@ -189,7 +189,7 @@ if %build_hrime% == 1 (
   if not exist output\data\essay.txt (
     set build_data=1
   )
-  if not exist output\data\opencc\TSCharacters.ocd* (
+  if not exist output\data\opencc\STCharacters.ocd2 (
     set build_opencc=1
   )
 )
@@ -233,6 +233,10 @@ rem x64-only 仍然要出安装包，而安装器本身（HRimeSetup）在 sln �
 rem Win32，x64 配置下会被跳过。整台 Win32 编一遍要八九分钟，但这个小工程
 rem 只依赖 kernel32，单独编十几秒，够 installer 打包用了。
 if defined HRIME_X64_ONLY if %build_installer% == 1 (
+  rem X64 安装包同时附带 32 位 TSF（hrime.dll -> SysWOW64\hrime.dll），
+  rem 只编 TSF 及其静态库依赖（HRimeIPC/HRimeUI），不整编 Win32 方案。
+  msbuild.exe HRimeTSF\HRimeTSF.vcxproj %build_option% /p:Configuration=%build_config% /p:Platform="Win32" /p:SolutionDir=%HRIME_ROOT%\ %build_sdk_option%
+  if errorlevel 1 goto error
   rem 单独编工程时没有 SolutionDir，而 vcxproj 用 $(SolutionDir)output\ 作
   rem 输出目录，不传就会落到 HRimeSetup\output\ 里去。
   rem TargetName 不传的话 MSBuild 认为产物叫 HRimeSetup.exe（工程名），
@@ -252,13 +256,18 @@ if %build_arm64% == 1 (
 )
 
 if %build_installer% == 1 (
-  call :prebuilt_deploy
-  "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
-  /DHRIME_VERSION=%HRIME_VERSION% ^
-  /DHRIME_BUILD=%HRIME_BUILD% ^
-  /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
-  output\install.nsi
+  rem 预编译 build 缓存与 data/cn_dicts 源词库重复，单占安装包约 7.5MB（近一半）。
+  rem 默认不预编译/不打包，装后首次部署由服务端自动编一次码表；需要预编译缓存时
+  rem 可显式设 HRIME_PREBUILT=1 恢复旧行为。
+  if /i "%HRIME_PREBUILT%"=="1" call :prebuilt_deploy
+  call :make_installer x64
   if errorlevel 1 goto error
+  if not defined HRIME_X64_ONLY (
+    call :make_installer x86
+    if errorlevel 1 goto error
+    call :make_installer arm64
+    if errorlevel 1 goto error
+  )
 )
 
 goto end
@@ -282,9 +291,7 @@ rem 失败不影响出包（拿不到缓存就是回到老样子）。
   )
   reg add "HKCU\Software\Rime\HRime" /v RimeUserDir /t REG_SZ /d "%PREBUILT_DIR%" /f >nul
 
-  pushd output
-  HRimeDeployer.exe /deploy
-  popd
+  "%HRIME_ROOT%\output\rust\x64\HRimeDeployer.exe" /deploy
 
   if defined OLD_USER_DIR (
     reg add "HKCU\Software\Rime\HRime" /v RimeUserDir /t REG_SZ /d "%OLD_USER_DIR%" /f >nul
@@ -299,6 +306,19 @@ rem 失败不影响出包（拿不到缓存就是回到老样子）。
     rd /s /q "%PREBUILT_DIR%" 2>nul
   )
   goto :eof
+
+rem -------------------------------------------------------------------------
+rem 按架构出安装包：install.nsi 用 HRIME_ARCH 决定打包哪套组件
+:make_installer
+  call :ensure_emoji_opencc
+  if errorlevel 1 exit /b 1
+  "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
+  /DHRIME_VERSION=%HRIME_VERSION% ^
+  /DHRIME_BUILD=%HRIME_BUILD% ^
+  /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  /DHRIME_ARCH=%1 ^
+  output\install.nsi
+  exit /b %errorlevel%
 
 rem -------------------------------------------------------------------------
 rem build boost
@@ -366,7 +386,10 @@ rem ---------------------------------------------------------------------------
   set oh_my_rime=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime
   if exist "%oh_my_rime%\dicts" xcopy /e /i /y /q "%oh_my_rime%\dicts" "output\data\dicts" >nul
   if exist "%oh_my_rime%\lua" xcopy /e /i /y /q "%oh_my_rime%\lua" "output\data\lua" >nul
-  if exist "%oh_my_rime%\rime.lua" copy /y "%oh_my_rime%\rime.lua" output\data\rime.lua >nul
+  rem emoji.json 等四件套只在上游 opencc/ 目录里（不在 librime 预编译 opencc 里），
+  rem trim_data.ps1 白名单已保留它们，这里直接拷进 output\data\opencc。
+  call :ensure_emoji_opencc
+  if errorlevel 1 goto error
   rem 仅打包薄荷拼音与五笔86，其余方案全部移除
   del /q output\data\double_pinyin.schema.yaml output\data\double_pinyin_abc.schema.yaml output\data\double_pinyin_flypy.schema.yaml output\data\double_pinyin_mspy.schema.yaml output\data\double_pinyin_sogou.schema.yaml output\data\double_pinyin_ziguang.schema.yaml 2>nul
   del /q output\data\t9.schema.yaml 2>nul
@@ -379,19 +402,19 @@ rem ---------------------------------------------------------------------------
   del /q output\data\melt_eng.schema.yaml output\data\melt_eng.dict.yaml 2>nul
   del /q output\data\dicts\rime_ice.en.dict.yaml output\data\dicts\rime_ice.en_ext.dict.yaml 2>nul
   del /q output\data\dicts\rime_ice.cn_en*.txt 2>nul
-  rem replace the mint pinyin dictionaries with rime-ice's (smaller) word lists
-  if exist rime-ice-src rmdir /s /q rime-ice-src
-  git clone --depth 1 https://github.com/iDvel/rime-ice rime-ice-src
+  rem replace the mint pinyin dictionaries with 白霜拼音 (rime-frost) core word
+  rem lists: 8105 / 41448 / base / ext / others / corrections（与清风输入法取用一致）
+  if exist rime-frost-src rmdir /s /q rime-frost-src
+  git clone --depth 1 https://github.com/gaboolic/rime-frost rime-frost-src
   if errorlevel 1 goto error
   if not exist output\data\cn_dicts mkdir output\data\cn_dicts
-  copy /y rime-ice-src\cn_dicts\8105.dict.yaml output\data\cn_dicts\ >nul
-  copy /y rime-ice-src\cn_dicts\base.dict.yaml output\data\cn_dicts\ >nul
-  copy /y rime-ice-src\cn_dicts\others.dict.yaml output\data\cn_dicts\ >nul
+  del /q output\data\cn_dicts\*.* 2>nul
+  for %%f in (8105 41448 base ext others corrections) do copy /y rime-frost-src\cn_dicts\%%f.dict.yaml output\data\cn_dicts\ >nul
   copy /y "%HRIME_ROOT%\resource\rime_mint.dict.yaml" output\data\rime_mint.dict.yaml >nul
-  rmdir /s /q rime-ice-src
+  rmdir /s /q rime-frost-src
   rem drop the big mint/wanxiang and unused dictionaries
   del /q output\data\dicts\rime_mint.chars.dict.yaml output\data\dicts\rime_mint.base.dict.yaml output\data\dicts\rime_mint.correlation.dict.yaml output\data\dicts\rime_mint.compatible.dict.yaml output\data\dicts\rime_mint.places.dict.yaml output\data\dicts\rime_mint.ext.dict.yaml 2>nul
-  del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt 2>nul
+  del /q output\data\dicts\other_emoji.dict.yaml output\data\dicts\rime_ice.ext.dict.yaml output\data\dicts\rime_ice.cn_en.txt output\data\dicts\rime_ice.others.dict.yaml 2>nul
   del /q output\data\dicts\wubi98_base.dict.yaml 2>nul
   rem enable wubi <-> pinyin mixed input: let abc_segmentor also tag rime_mint
   if exist output\data\wubi86_jidian.schema.yaml (
@@ -402,7 +425,7 @@ rem ---------------------------------------------------------------------------
       echo     - rime_mint
     )
   )
-  rem 上游 rime-ice 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
+  rem 上游 oh-my-rime 自带一份样式配置，文件名还是旧的 weasel.yaml。我们的前端
   rem 只读 hrime.yaml，那份留着没人读、还容易被当成有效配置去改，直接删掉。
   if exist output\data\weasel.yaml del /q output\data\weasel.yaml
   copy /y "%HRIME_ROOT%\resource\hrime.yaml" output\data\hrime.yaml >nul
@@ -422,9 +445,28 @@ rem ---------------------------------------------------------------------------
   )
   cd %HRIME_ROOT%
   if not exist output\data\opencc mkdir output\data\opencc
-  copy %HRIME_ROOT%\librime\share\opencc\*.* output\data\opencc\
-  if errorlevel 1 goto error
+  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" output\data\opencc\ >nul
+  call :ensure_emoji_opencc
+  if errorlevel 1 exit /b 1
   exit /b
+
+rem 从 oh-my-rime 克隆目录补齐 emoji.json 转换链所需的 4 个文件，逐个校验存在。
+:ensure_emoji_opencc
+  if not exist output\data\opencc mkdir output\data\opencc
+  set "EMOJI_OC_SRC=%HRIME_ROOT%\plum\package\Mintimate\oh-my-rime\opencc"
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do (
+    if exist "%EMOJI_OC_SRC%\%%f" (
+      copy /y "%EMOJI_OC_SRC%\%%f" "output\data\opencc\%%f" >nul
+    ) else if not exist "output\data\opencc\%%f" (
+      echo missing emoji opencc source: %EMOJI_OC_SRC%\%%f
+      exit /b 1
+    )
+  )
+  for %%f in (emoji.json emoji.txt spoken.txt others.txt) do if not exist "output\data\opencc\%%f" (
+    echo missing emoji opencc target: output\data\opencc\%%f
+    exit /b 1
+  )
+  exit /b 0
 
 rem ---------------------------------------------------------------------------
 rem %1 : ARCH

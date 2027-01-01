@@ -53,6 +53,11 @@ void ClientImpl::Disconnect() {
   channel.Disconnect();
 }
 
+void ClientImpl::DisconnectPipe() {
+  channel.Disconnect();
+  session_id = 0;
+}
+
 void ClientImpl::ShutdownServer() {
   _SendMessage(HRIME_IPC_SHUTDOWN_SERVER, 0, 0);
 }
@@ -197,7 +202,7 @@ LRESULT ClientImpl::_SendMessage(HRIME_IPC_COMMAND Msg,
   try {
     PipeMessage req{Msg, wParam, lParam};
     return channel.Transact(req);
-  } catch (DWORD /* ex */) {
+  } catch (...) {
     return 0;
   }
 }
@@ -215,6 +220,10 @@ bool Client::Connect(ServerLauncher launcher) {
 
 void Client::Disconnect() {
   m_pImpl->Disconnect();
+}
+
+void Client::DisconnectPipe() {
+  m_pImpl->DisconnectPipe();
 }
 
 void Client::ShutdownServer() {
@@ -279,6 +288,18 @@ void Client::TrayCommand(UINT menuId) {
 
 bool Client::Echo() {
   return m_pImpl->Echo();
+}
+
+bool Client::IsConnected() const {
+  return m_pImpl->IsConnected();
+}
+
+bool Client::IsSessionActive() const {
+  return m_pImpl->IsSessionActive();
+}
+
+DWORD Client::LastConnectError() const {
+  return m_pImpl->LastConnectError();
 }
 
 bool Client::GetResponseData(ResponseHandler handler) {

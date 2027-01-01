@@ -498,7 +498,6 @@
     <None Include="..\resource\reload.ico" />
     <None Include="..\resource\zh.ico" />
     <None Include="..\resource\hrime.ico" />
-    <None Include="ReadMe.txt" />
     <None Include="HRimeTSF.def" />
   </ItemGroup>
   <ItemGroup>

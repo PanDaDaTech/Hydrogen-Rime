@@ -564,6 +564,11 @@ impl App for UiApp {
         if visible && inner.deadline.is_some_and(|deadline| now >= deadline) {
             visible = false;
         }
+        // 空上下文或纯内联无候选时没有可绘内容：即使 TSF 焦点回调又触发 Show，
+        // 也保持原生窗口隐藏，绝不把只剩阴影边距的空壳窗口亮出来（黑框根因之一）。
+        if visible && inner.snapshot.as_ref().is_none_or(|s| !snapshot_should_draw(s)) {
+            visible = false;
+        }
         #[cfg(windows)]
         if !visible && self.attached_owner_tid != 0 && self.native_hwnd != 0 {
             let wnd_tid = unsafe {
@@ -870,7 +875,9 @@ impl App for UiApp {
         let hwnd = hwnd_val as *mut std::ffi::c_void;
         let should_show = {
             let inner = self.shared.lock();
-            inner.visible && !inner.closed
+            inner.visible
+                && !inner.closed
+                && inner.snapshot.as_ref().is_some_and(snapshot_should_draw)
         };
         // owner 直接用 TSF 活动视图窗口原值（与 main 分支 CreateWindowEx(..., parent) 一致）：
         // 爬 GA_ROOT 会爬到别的顶层窗口上，反而失去相对输入框宿主的 Z 序约束。
@@ -921,6 +928,20 @@ impl App for UiApp {
         }
 
         if !should_show {
+            // 兜底硬隐藏：任何残留原生可见的空窗口立即收回（SWP_HIDEWINDOW，不激活不抢焦点）。
+            unsafe {
+                if IsWindowVisible(hwnd) != 0 {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x0001 | 0x0002 | 0x0010 | 0x0080, // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_HIDEWINDOW
+                    );
+                }
+            }
             return;
         }
         let mut swp_ok = 1;
@@ -943,15 +964,19 @@ impl App for UiApp {
 
             let ex = GetWindowLongW(hwnd, -20) as u32; // GWL_EXSTYLE
             let remove_ex: u32 = 0x0000_0310; // WINDOWEDGE | CLIENTEDGE | ACCEPTFILES
-            let add_ex: u32 = 0x0800_0000 | 0x0008_0000 | 0x0080 | 0x0008; // NOACTIVATE | LAYERED | TOOLWINDOW | TOPMOST
-            let want_ex = (ex & !remove_ex) | add_ex;
+            // WS_EX_TOPMOST(0x8) 不能靠 SetWindowLongW 改（本机实测 SetWindowLongW 会保留原 0x8 位），
+            // 若把它放进比较条件，0x8 被 winit 洗掉后将永远 want_ex != ex，每帧 SetWindowLong +
+            // SWP_FRAMECHANGED + wake 自旋。TOPMOST 只交给下面的 SetWindowPos Z 序恢复。
+            let non_tm_ex = (ex & !remove_ex) | (0x0800_0000 | 0x0008_0000 | 0x0080);
+            let cur_non_tm = ex & !(0x0000_0310 | 0x0000_0008);
+            let want_non_tm = non_tm_ex & !0x0000_0008;
 
-            if want_style != style || want_ex != ex {
+            if want_style != style || cur_non_tm != want_non_tm {
                 if want_style != style {
                     SetWindowLongW(hwnd, -16, want_style as i32);
                 }
-                if want_ex != ex {
-                    SetWindowLongW(hwnd, -20, want_ex as i32);
+                if cur_non_tm != want_non_tm {
+                    SetWindowLongW(hwnd, -20, want_non_tm as i32);
                 }
                 SetWindowPos(
                     hwnd,
@@ -1005,10 +1030,13 @@ impl App for UiApp {
             if let Some((want_x, want_y)) = self.last_want_pos {
                 // 若 owner 有效，显式把候选窗插到 owner 当前的前一窗口之后（即紧贴 owner 上方）；
                 // 本机实测 insertAfter=X 会把窗口放在 X 的下方，所以传 GetWindow(owner, GW_HWNDPREV)。
-                let insert_after = if want_owner != 0 {
+                let has_topmost_ex = (GetWindowLongW(hwnd, -20) as u32) & 0x8 != 0;
+                let insert_after = if !has_topmost_ex {
+                    -1isize as *mut std::ffi::c_void // HWND_TOPMOST(-1)：先经 SetWindowPos 补回 0x8 位
+                } else if want_owner != 0 {
                     let prev = GetWindow(want_owner as *mut std::ffi::c_void, 3); // GW_HWNDPREV = 3
                     if prev.is_null() || prev == hwnd {
-                        std::ptr::null_mut() // HWND_TOP(0)
+                        -1isize as *mut std::ffi::c_void // 已在最顶：保持 HWND_TOPMOST 而不是掉到非置顶 HWND_TOP
                     } else if (GetWindowLongW(prev, -20) as u32) & 0x8 != 0 {
                         prev // prev 也是置顶窗：插到它紧后（owner 紧上方）
                     } else {
@@ -1179,10 +1207,10 @@ fn draw_rich_line(
     }
 }
 
-fn panel_should_draw(plan: &LayoutPlan, snapshot: &Snapshot) -> bool {
+fn snapshot_should_draw(snapshot: &Snapshot) -> bool {
     let style = &snapshot.style;
     let context = &snapshot.context;
-    let has_candidates = !plan.items.is_empty();
+    let has_candidates = !context.cinfo.candies.is_empty();
     let inline_preedit = layout::is_inline_preedit(style);
     let context_empty = context.preedit.str_.is_empty() && context.aux.str_.is_empty() && !has_candidates;
     (!context_empty && !inline_preedit)
@@ -1192,8 +1220,9 @@ fn panel_should_draw(plan: &LayoutPlan, snapshot: &Snapshot) -> bool {
 fn draw_candidate(p: &mut Painter<'_>, plan: &LayoutPlan, snapshot: &Snapshot, hover_local: Option<usize>) {
     let style = &snapshot.style;
     // 与 C++ DoPaint 一致：内联预编辑且没有候选/注释时不画任何东西（窗口全
-    // 透明），避免输入初期闪出一个空白候选框。
-    if !panel_should_draw(plan, snapshot) {
+    // 透明），避免输入初期闪出一个空白候选框。窗口显隐在 update()/after_frame
+    // 也按同一 predicate 收敛，因此走到这里基本是真正有内容的帧。
+    if !snapshot_should_draw(snapshot) {
         return;
     }
     // 外框圆角（C++ `round_corner_ex`）与高亮块圆角（`round_corner`）是两套值。

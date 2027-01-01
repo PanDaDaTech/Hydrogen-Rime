@@ -182,6 +182,7 @@ impl Layered {
             self.bitmap = Bitmap::new(self.width, self.height);
         }
         let Some(bitmap) = &self.bitmap else {
+            self.drawn = false;
             return true;
         };
         let (width, height) = (self.width as usize, self.height as usize);
@@ -200,10 +201,12 @@ impl Layered {
 
     /// Presents the last frame again if the window stopped being a layered one.
     pub(crate) fn restore(&mut self) {
-        // HRime 补丁：set_style(true) 把被洗掉的 WS_EX_LAYERED 加回时，DWM 中原先的
-        // 分层位图已失效（只剩黑色 GDI 重定向面）。只要本地还有画好的位图就立即重投，
-        // 不等下一帧；若重投失败则 draw=false 让下一帧重绘。
-        if self.set_style(true) && self.bitmap.is_some() {
+        // HRime 补丁：view.rs 的 ensure_layered_style 会在 window_changed() 之前先把
+        // WS_EX_LAYERED 补回，若只凭 set_style(true) 是否改位判断就不重投，而 winit
+        // set_visible(true) 洗掉再加回 WS_EX_LAYERED 早已让 DWM 丢弃分层位图（只剩黑色
+        // GDI 底），且 retains() 还会误判可跳过重绘。这里只要本地有位图就重投一次
+        //（present 内部有尺寸一致性保护并会补 set_style），重投失败置 drawn=false 下帧重绘。
+        if self.bitmap.is_some() {
             self.drawn = self.present();
         }
     }

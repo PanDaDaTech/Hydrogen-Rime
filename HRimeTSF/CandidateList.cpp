@@ -74,7 +74,9 @@ STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
 }
 
 STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
-  if (showCandidateWindow)
+  // TSF 的 OnSetFocus->_ShowUI 或宿主 COM 回调可能在组合已结束（comp=0）后仍传 TRUE，
+  // 弹出只剩阴影边距（约 126x98）的空壳窗口并露出黑底。非组合态一律只隐藏。
+  if (showCandidateWindow && _uiStarted && _ui->status().composing)
     _ui->Show();
   else
     _ui->Hide();

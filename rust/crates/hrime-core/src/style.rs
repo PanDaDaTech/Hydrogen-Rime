@@ -1,13 +1,10 @@
-//! 样式配置键表：对应 C++ 的 `include/HRimeStyleKeys.h` 里除配色方案外的键。
+//! 候选窗样式配置键表（除配色方案外的常用样式项）。
+//!
+//! 这里只列界面真正提供、且渲染层确实消费的键。`style/click_to_capture` 与
+//! `style/ascii_tip_follow_cursor` 只在旧版 IPC 结构体里序列化，没有任何渲染
+//! 或行为代码读取，已从设置页移除；wire 结构体字段保持不变以兼容协议。
 
 use crate::config::StyleConfig;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum StylePage {
-    Input,
-    Candidate,
-    Advanced,
-}
 
 #[derive(Clone, Copy)]
 pub struct Choice {
@@ -27,7 +24,6 @@ pub struct StyleKey {
     pub key: &'static str,
     pub label: &'static str,
     pub hint: &'static str,
-    pub page: StylePage,
     pub kind: ValueKind,
     /// 基础配置里缺这个键时用的显示值。
     pub default: &'static str,
@@ -36,15 +32,15 @@ pub struct StyleKey {
 const LAYOUT_TYPES: &[Choice] = &[
     Choice {
         value: "vertical",
-        label: "竖直",
+        label: "竖排",
     },
     Choice {
         value: "horizontal",
-        label: "水平",
+        label: "横排",
     },
     Choice {
         value: "vertical_text",
-        label: "竖排",
+        label: "文字竖排",
     },
 ];
 
@@ -70,11 +66,11 @@ const PREEDIT_TYPES: &[Choice] = &[
     },
     Choice {
         value: "preview",
-        label: "预览",
+        label: "首选预览",
     },
     Choice {
         value: "preview_all",
-        label: "预览全部",
+        label: "全部预览",
     },
 ];
 
@@ -85,7 +81,7 @@ const HOVER_TYPES: &[Choice] = &[
     },
     Choice {
         value: "semi_hilite",
-        label: "半高亮",
+        label: "浅高亮",
     },
     Choice {
         value: "hilite",
@@ -93,157 +89,123 @@ const HOVER_TYPES: &[Choice] = &[
     },
 ];
 
-/// 顺序与 `HRimeStyleKeys.h` 一致（去掉配色方案两项）。
 pub const STYLE_KEYS: &[StyleKey] = &[
     StyleKey {
         key: "style/layout/type",
-        label: "布局方向",
-        hint: "候选的排列方向",
-        page: StylePage::Candidate,
+        label: "排列方向",
+        hint: "横排横向排列候选，竖排每行一个候选，文字竖排把候选文字逐字竖排",
         kind: ValueKind::Enum(LAYOUT_TYPES),
         default: "horizontal",
     },
     StyleKey {
         key: "style/layout/align_type",
-        label: "对齐方式",
-        hint: "候选窗相对光标的对齐位置",
-        page: StylePage::Candidate,
+        label: "行内对齐",
+        hint: "同一行里序号、候选文字与注释的纵向对齐位置",
         kind: ValueKind::Enum(ALIGN_TYPES),
         default: "center",
     },
     StyleKey {
         key: "style/preedit_type",
         label: "编码显示方式",
-        hint: "编码怎么显示：只显示编码，或直接预览转换结果",
-        page: StylePage::Input,
+        hint: "编码显示原始输入码；首选预览把首选候选写进预编辑；全部预览在预编辑行列出候选",
         kind: ValueKind::Enum(PREEDIT_TYPES),
         default: "composition",
     },
     StyleKey {
         key: "style/hover_type",
         label: "悬停效果",
-        hint: "鼠标停在候选上时的效果",
-        page: StylePage::Input,
+        hint: "鼠标移到候选上时的背景高亮方式",
         kind: ValueKind::Enum(HOVER_TYPES),
         default: "none",
     },
     StyleKey {
         key: "style/inline_preedit",
         label: "内联编码",
-        hint: "编码直接显示在光标处，不再单开一行",
-        page: StylePage::Input,
+        hint: "开启后编码直接嵌在文档光标处，候选窗不再单独显示编码行",
         kind: ValueKind::Bool,
         default: "true",
     },
     StyleKey {
         key: "style/auto_pair",
         label: "标点配对",
-        hint: "打「（」自动补「）」，光标停在中间；再打「）」直接跳过",
-        page: StylePage::Input,
+        hint: "输入左括号等成对标点时自动补右半，再打右半直接跳过",
         kind: ValueKind::Bool,
         default: "true",
     },
     StyleKey {
         key: "style/show_comment",
         label: "显示候选注释",
-        hint: "在候选词后面显示注释（如拼音提示）",
-        page: StylePage::Candidate,
+        hint: "在候选词旁显示拼音提示等注释文字",
         kind: ValueKind::Bool,
         default: "false",
     },
     StyleKey {
         key: "style/display_tray_icon",
         label: "显示托盘图标",
-        hint: "在任务栏通知区域显示 HRime 图标",
-        page: StylePage::Input,
-        kind: ValueKind::Bool,
-        default: "false",
-    },
-    StyleKey {
-        key: "style/ascii_tip_follow_cursor",
-        label: "英文提示跟随光标",
-        hint: "英文状态提示跟着光标位置走",
-        page: StylePage::Input,
+        hint: "在任务栏通知区域显示输入法图标",
         kind: ValueKind::Bool,
         default: "false",
     },
     StyleKey {
         key: "style/paging_on_scroll",
         label: "滚轮翻页",
-        hint: "鼠标滚轮在候选窗上直接翻页",
-        page: StylePage::Input,
-        kind: ValueKind::Bool,
-        default: "false",
-    },
-    StyleKey {
-        key: "style/click_to_capture",
-        label: "点击截屏",
-        hint: "",
-        page: StylePage::Input,
+        hint: "开启后鼠标悬在候选窗上滚动滚轮翻页；关闭则移动高亮候选",
         kind: ValueKind::Bool,
         default: "false",
     },
     StyleKey {
         key: "style/enhanced_position",
         label: "增强定位",
-        hint: "",
-        page: StylePage::Advanced,
+        hint: "向应用程序查询更精确的输入光标范围；个别程序定位异常时可尝试关闭",
         kind: ValueKind::Bool,
         default: "false",
     },
     StyleKey {
         key: "style/candidate_abbreviate_length",
         label: "候选缩写长度",
-        hint: "候选超过指定长度时缩写显示，0 表示不缩写",
-        page: StylePage::Advanced,
+        hint: "候选长度超过该值时截断中段、保留首尾并以省略号连接，0 表示不缩写",
         kind: ValueKind::Int { min: 0, max: 20 },
         default: "0",
     },
     StyleKey {
         key: "style/label_format",
         label: "序号格式",
-        hint: "序号模板，%s 代表序号本身",
-        page: StylePage::Advanced,
+        hint: "%s 代表序号本身，例如 %s. 或 [%s]",
         kind: ValueKind::Text,
         default: "%s",
     },
     StyleKey {
         key: "style/mark_text",
         label: "标记文本",
-        hint: "标记候选用的符号，留空表示不标记",
-        page: StylePage::Advanced,
+        hint: "显示在当前高亮候选旁的标记文字，留空则不显示",
         kind: ValueKind::Text,
         default: "",
     },
     StyleKey {
         key: "style/layout/min_width",
         label: "最小宽度",
-        hint: "",
-        page: StylePage::Advanced,
+        hint: "候选内容的最小宽度（像素），0 表示按内容自适应",
         kind: ValueKind::Int { min: 0, max: 600 },
         default: "10",
     },
     StyleKey {
         key: "style/layout/max_width",
         label: "最大宽度",
-        hint: "0 表示不限制",
-        page: StylePage::Advanced,
+        hint: "候选内容的最大宽度（像素），超出部分换行，0 表示不限制",
         kind: ValueKind::Int { min: 0, max: 600 },
         default: "0",
     },
     StyleKey {
         key: "style/layout/min_height",
         label: "最小高度",
-        hint: "",
-        page: StylePage::Advanced,
+        hint: "候选内容的最小高度（像素），0 表示按内容自适应",
         kind: ValueKind::Int { min: 0, max: 600 },
         default: "0",
     },
     StyleKey {
         key: "style/layout/max_height",
         label: "最大高度",
-        hint: "0 表示不限制",
-        page: StylePage::Advanced,
+        hint: "候选内容的最大高度（像素），0 表示不限制",
         kind: ValueKind::Int { min: 0, max: 600 },
         default: "0",
     },
@@ -255,8 +217,7 @@ pub fn find(key: &str) -> Option<&'static StyleKey> {
 
 /// 读生效配置里某个键的显示值：
 /// - 布尔：只有明确写 `true` / `false` 才算，否则回默认；
-/// - 枚举：不认识的值回默认（与旧窗口 `LoadRowValue` 找不到就落到第 0 项不同，
-///   这里显式按表里的默认值兜底，避免把 `horizontal: true` 这种旧写法误判）；
+/// - 枚举：不认识的值回默认（避免把 `horizontal: true` 这种旧写法误判）；
 /// - 整数：解析后夹到控件范围内；
 /// - 文本：配置里有这个键就原样显示（允许空串），没有才用默认。
 pub fn read_display(cfg: &StyleConfig, item: &StyleKey) -> String {
@@ -287,7 +248,7 @@ pub fn read_display(cfg: &StyleConfig, item: &StyleKey) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{STYLE_KEYS, StylePage, ValueKind, find, read_display};
+    use super::{STYLE_KEYS, ValueKind, find, read_display};
     use crate::config::StyleConfig;
 
     const BASE: &str = r#"
@@ -314,19 +275,23 @@ style:
     }
 
     #[test]
-    fn table_matches_expected_pages() {
-        assert_eq!(STYLE_KEYS.len(), 19);
-        assert_eq!(find("style/auto_pair").unwrap().page, StylePage::Input);
-        assert_eq!(find("style/show_comment").unwrap().page, StylePage::Candidate);
-        assert_eq!(find("style/layout/max_width").unwrap().page, StylePage::Advanced);
+    fn table_matches_expected_keys() {
+        assert_eq!(STYLE_KEYS.len(), 17);
+        assert!(find("style/auto_pair").is_some());
+        assert!(find("style/show_comment").is_some());
+        assert!(find("style/layout/max_width").is_some());
         assert!(find("style/color_scheme").is_none());
+        assert!(find("style/click_to_capture").is_none());
+        assert!(find("style/ascii_tip_follow_cursor").is_none());
     }
 
     #[test]
     fn reads_values_with_defaults_and_clamping() {
         let cfg = load("read", BASE);
-        let auto_pair = find("style/auto_pair").unwrap();
-        assert_eq!(read_display(&cfg, auto_pair), "true"); // 缺省用默认
+        assert_eq!(
+            read_display(&cfg, find("style/auto_pair").unwrap()),
+            "true"
+        );
         assert_eq!(
             read_display(&cfg, find("style/inline_preedit").unwrap()),
             "false"
@@ -335,17 +300,14 @@ style:
             read_display(&cfg, find("style/preedit_type").unwrap()),
             "preview"
         );
-        // 不认识的枚举值回默认
         assert_eq!(
             read_display(&cfg, find("style/hover_type").unwrap()),
             "none"
         );
-        // 超范围夹到上限
         assert_eq!(
             read_display(&cfg, find("style/candidate_abbreviate_length").unwrap()),
             "20"
         );
-        // 文本保留原样（包括空串）
         assert_eq!(
             read_display(&cfg, find("style/label_format").unwrap()),
             "[%s]"

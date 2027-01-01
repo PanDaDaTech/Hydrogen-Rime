@@ -3,9 +3,7 @@ param (
     [switch]$i
 )
 
-$HRIME_SOURCE_PATH = @("RimeWithHRime", "HRimeDeployer",
-  "HRimeIPC", "HRimeIPCServer", "HRimeServer", "HRimeSetup",
-  "HRimeTSF", "HRimeUI", "include", "test")
+$HRIME_SOURCE_PATH = @("HRimeIPC", "HRimeSetup", "HRimeTSF", "HRimeUI", "include", "test")
 $excludePatterns = Get-Content .exclude_pattern.txt
 
 function ShouldExclude($filePath) {

@@ -151,3 +151,21 @@ foreach ($rel in $junk) {
 }
 Remove-Item -LiteralPath (Join-Path $DataDir 'lua') -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output 'removed unused data files'
+# ---- .dict.yaml source comments -------------------------------------------
+# 词库源码里的整行 # 注释和空行不进安装包（librime 编表只读词条行）。
+# 保留 YAML 头字段、--- 与 ... 分隔行以及全部词条行。
+$dictFiles = Get-ChildItem -LiteralPath $DataDir -Recurse -Filter '*.dict.yaml' -File -ErrorAction SilentlyContinue
+$dictSaved = 0
+foreach ($dictFile in $dictFiles) {
+  $rawText = Read-Text $dictFile.FullName
+  $kept = New-Object System.Collections.Generic.List[string]
+  foreach ($line in ($rawText -split '\r?\n')) {
+    $trimmed = $line.Trim()
+    if ($trimmed -eq '' -or $trimmed.StartsWith('#')) { continue }
+    $kept.Add($line.TrimEnd("`r"))
+  }
+  $newText = ($kept -join "`n").TrimEnd("`n") + "`n"
+  $dictSaved += ([System.Text.Encoding]::UTF8.GetByteCount($rawText) - [System.Text.Encoding]::UTF8.GetByteCount($newText))
+  Write-Text $dictFile.FullName $newText
+}
+Write-Output ("stripped .dict.yaml comments/blank lines (saved {0} KiB raw)" -f [math]::Round($dictSaved / 1KB, 1))

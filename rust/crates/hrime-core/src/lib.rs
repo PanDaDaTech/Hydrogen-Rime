@@ -9,3 +9,4 @@ pub mod fonts;
 pub mod paths;
 pub mod schemas;
 pub mod style;
+pub mod theme;

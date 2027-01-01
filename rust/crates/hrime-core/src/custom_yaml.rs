@@ -100,6 +100,61 @@ pub fn remove_patch_key(text: &str, key: &str) -> String {
     join_crlf(lines)
 }
 
+fn find_key_line_ci(lines: &[String], start: usize, end: usize, key: &str) -> Option<usize> {
+    for (idx, line) in lines.iter().enumerate().take(end).skip(start + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.len() > key.len()
+            && trimmed.is_char_boundary(key.len())
+            && trimmed[..key.len()].eq_ignore_ascii_case(key)
+            && trimmed.as_bytes()[key.len()] == b':'
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// 键名忽略大小写写入（用于 `app_schemas/<exe>`，exe 名本身统一小写）。
+pub fn set_patch_value_ci(text: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = split_lines(text)
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect();
+    let new_line = format!("  {key}: {value}");
+    match patch_section(&lines) {
+        Some((start, end)) => match find_key_line_ci(&lines, start, end, key) {
+            Some(idx) => lines[idx] = new_line,
+            None => lines.insert(end, new_line),
+        },
+        None => {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("patch:".to_string());
+            lines.push(new_line);
+        }
+    }
+    join_crlf(lines)
+}
+
+/// 键名忽略大小写删除（清理用户手写的 `app_schemas/DEVENV.exe` 等大小写混合键）。
+pub fn remove_patch_key_ci(text: &str, key: &str) -> String {
+    let mut text = text.to_string();
+    loop {
+        let lines: Vec<String> = split_lines(&text).iter().map(|s| s.to_string()).collect();
+        let Some((start, end)) = patch_section(&lines) else {
+            break;
+        };
+        let Some(idx) = find_key_line_ci(&lines, start, end, key) else {
+            break;
+        };
+        let mut next = lines;
+        next.remove(idx);
+        text = join_crlf(next);
+    }
+    text
+}
+
 /// 单个 YAML 标量写成单引号字符串：字体串（带 `:` 和 `,`）、格式串（`%s`）等
 /// 都走这里，里面的 `'` 按 YAML 规则写成两个 `'`。
 pub fn quote_scalar(value: &str) -> String {
@@ -277,5 +332,23 @@ mod tests {
         );
         let without_dark = set_or_remove_patch_value(&with_dark, "style/color_scheme_dark", None);
         assert_eq!(without_dark, base);
+    }
+}
+
+#[cfg(test)]
+mod ci_patch_tests {
+    use super::{remove_patch_key_ci, set_patch_value_ci};
+
+    #[test]
+    fn ci_patch_replaces_and_removes_mixed_case_exe_keys() {
+        let text = "patch:\r\n  app_schemas/DEVENV.exe: wubi86_jidian\r\n  app_schemas/code.exe: rime_mint\r\n";
+        let replaced = set_patch_value_ci(text, "app_schemas/devenv.exe", "rime_mint");
+        assert_eq!(
+            replaced,
+            "patch:\r\n  app_schemas/devenv.exe: rime_mint\r\n  app_schemas/code.exe: rime_mint\r\n"
+        );
+        let removed = remove_patch_key_ci(&replaced, "app_schemas/DEVENV.EXE");
+        assert!(!removed.to_ascii_lowercase().contains("devenv.exe"));
+        assert!(removed.contains("app_schemas/code.exe"));
     }
 }

@@ -1,4 +1,5 @@
-//! 设置窗口用到的系统操作：打开文件夹/网页、启动算法服务、librime 部署与
+//! 设置窗口用到的系统操作：打开文件夹/网页、启动算法服务、librime 部署与用户词典维护。
+
 
 use std::path::{Path, PathBuf};
 
@@ -74,7 +75,13 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 fn active_window() -> windows_sys::Win32::Foundation::HWND {
-    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() }
+    // 按钮回调里线程活跃窗口可能为空（例如弹窗刚关闭后），回退到主窗口保证文件对话框有属主。
+    let hwnd = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+    if hwnd.is_null() {
+        crate::chrome::main_window()
+    } else {
+        hwnd
+    }
 }
 
 #[cfg(windows)]

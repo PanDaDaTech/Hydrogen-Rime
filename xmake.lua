@@ -54,16 +54,11 @@ add_links("atls", "shell32", "advapi32", "gdi32", "user32", "uuid", "ole32")
 
 includes("HRimeIPC", "HRimeUI", "HRimeTSF")
 
-if is_arch("x64") or is_arch("x86") then
-  includes("RimeWithHRime", "HRimeIPCServer", "HRimeServer", "HRimeDeployer")
-end
-
 if is_arch("x86") then
   includes("HRimeSetup")
 end
 
 if is_mode("debug") then
-  includes("test/TestHRimeIPC")
   includes("test/TestResponseParser")
 else
   add_cxflags("/GL")

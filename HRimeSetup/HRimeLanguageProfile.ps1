@@ -183,7 +183,10 @@ if ($Uninstall) {
 
 # Best-effort diagnostic snapshot of input profile registry state for VM debugging.
 # Skip when driven by the mock-based unit test (parent scope exposes $testState).
-$inUnitTest = [bool](Get-Variable -Name testState -Scope 1 -ErrorAction SilentlyContinue)
+# `powershell.exe -File` runs the script in global scope where -Scope 1 does not
+# exist; an out-of-range scope lookup must be caught rather than emit an error
+# record (which makes `powershell.exe -File` exit non-zero despite `exit 0`).
+$inUnitTest = try { [bool](Get-Variable -Name testState -Scope 1 -ErrorAction Stop) } catch { $false }
 if (-not $inUnitTest) { try {
   $diagDir = 'C:\ProgramData\HRime'
   New-Item -ItemType Directory -Path $diagDir -Force | Out-Null

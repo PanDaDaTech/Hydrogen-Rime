@@ -291,9 +291,7 @@ rem 失败不影响出包（拿不到缓存就是回到老样子）。
   )
   reg add "HKCU\Software\Rime\HRime" /v RimeUserDir /t REG_SZ /d "%PREBUILT_DIR%" /f >nul
 
-  pushd output
-  HRimeDeployer.exe /deploy
-  popd
+  "%HRIME_ROOT%\output\rust\x64\HRimeDeployer.exe" /deploy
 
   if defined OLD_USER_DIR (
     reg add "HKCU\Software\Rime\HRime" /v RimeUserDir /t REG_SZ /d "%OLD_USER_DIR%" /f >nul

@@ -1,4 +1,4 @@
-//! HRime 的数据目录约定，与 C++ 侧 `RimeWithHRime/HRimeUtility.cpp` 保持一致。
+//! HRime 的数据目录与配置文件路径约定。
 
 use std::path::{Path, PathBuf};
 

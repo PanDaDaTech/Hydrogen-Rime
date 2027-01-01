@@ -114,25 +114,28 @@ impl StyleConfig {
             .unwrap_or_default()
     }
 
-    /// `app_schemas`：按程序固定输入方案（exe 名小写 -> 方案 id），按 exe 排序。
+    /// `app_schemas`：按程序固定输入方案（小写 exe 名 -> 方案 id），按 exe 排序并去重。
+    /// 服务端按 `app_name.to_lowercase()` 查表，统一在这里转小写，避免用户手写
+    /// `DEVENV.exe` 时永远匹配不上。
     pub fn app_schemas(&self) -> Vec<(String, String)> {
         let Some(map) = self.get("app_schemas").and_then(Yaml::as_hash) else {
             return Vec::new();
         };
-        let mut list: Vec<(String, String)> = map
-            .iter()
-            .filter_map(|(key, value)| {
-                let exe = key.as_str()?;
-                let schema = match value {
-                    Yaml::String(text) => text.clone(),
-                    Yaml::Integer(number) => number.to_string(),
-                    _ => return None,
-                };
-                Some((exe.to_string(), schema))
-            })
-            .collect();
-        list.sort();
-        list
+        let mut dedup = std::collections::BTreeMap::new();
+        for (key, value) in map {
+            let Some(exe) = key.as_str() else { continue };
+            let exe = exe.trim().to_ascii_lowercase();
+            if exe.is_empty() {
+                continue;
+            }
+            let schema = match value {
+                Yaml::String(text) => text.clone(),
+                Yaml::Integer(number) => number.to_string(),
+                _ => continue,
+            };
+            dedup.insert(exe, schema);
+        }
+        dedup.into_iter().collect()
     }
 
     /// `app_options/<exe>/<option>` 布尔项：返回（小写 exe 名、option、值）。
@@ -377,8 +380,8 @@ preset_color_schemes:
         assert_eq!(
             cfg.app_schemas(),
             vec![
-                ("DEVENV.exe".to_string(), "wubi86_jidian".to_string()),
                 ("code.exe".to_string(), "rime_mint".to_string()),
+                ("devenv.exe".to_string(), "wubi86_jidian".to_string()),
             ]
         );
         let empty = StyleConfig::empty();

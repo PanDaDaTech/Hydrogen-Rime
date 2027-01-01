@@ -32,14 +32,6 @@ inline std::wstring getUsername() {
   return res;
 }
 
-// data directories
-std::filesystem::path HRimeSharedDataPath();
-std::filesystem::path HRimeUserDataPath();
-
-// 改名前的版本把用户配置写在 user data 下的 weasel.custom.yaml，新版读的是
-// hrime.custom.yaml。首次运行时把旧文件搬过来，用户的字号、配色、
-// app_options、app_schemas 不用重配一遍。幂等：新文件已存在就什么都不做。
-void MigrateLegacyUserConfig();
 inline fs::path HRimeLogPath() {
   WCHAR _path[MAX_PATH] = {0};
   // default location
@@ -206,9 +198,6 @@ inline std::basic_string<CharT> unescape_string(
   }
   return res.str();
 }
-
-// resource
-std::string GetCustomResource(const char* name, const char* type);
 
 inline std::wstring get_hrime_ime_name() {
   return GetUserDefaultUILanguage() ==

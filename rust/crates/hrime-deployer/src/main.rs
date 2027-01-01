@@ -1,19 +1,35 @@
-//! 设置窗口。
+//! 轻韵 HRime 设置窗口（Rust + CPUI，视觉与组件对齐 PanDaPE-Maker）。
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod chrome;
+mod icons;
+mod kit;
 mod logging;
+mod motion;
 mod system;
+mod theme;
 
 use std::path::{Path, PathBuf};
 
-use cpui::{App, Color, Options, Ui};
+use cpui::{App, Appearance, Color, Options, Style, Ui};
 use hrime_core::backup;
 use hrime_core::color::{self, SchemeColors};
 use hrime_core::config::{ColorMode, ColorScheme, StyleConfig};
 use hrime_core::schemas::{self, SchemaMode};
 use hrime_core::style::{self, StyleKey, ValueKind};
+use hrime_core::theme::tokens::{DEFAULT_HUE, RADIUS_LARGE, metrics};
+use hrime_core::theme::ThemeMode;
 use hrime_core::{custom_yaml, fonts, paths};
+
+use kit::{BtnKind, BtnWidth};
+use theme::Skin;
+
+const WINDOW_W: f32 = 1000.0;
+const WINDOW_H: f32 = 720.0;
+const WINDOW_MIN_W: f32 = 860.0;
+const WINDOW_MIN_H: f32 = 600.0;
+const WINDOW_TITLE: &str = "轻韵 HRime 设置";
 
 const KEY_COLOR_SCHEME: &str = "style/color_scheme";
 const KEY_COLOR_SCHEME_DARK: &str = "style/color_scheme_dark";
@@ -35,19 +51,22 @@ const FONT_POINT_KEYS: [&str; 3] = [
 const DEFAULT_FONT_FAMILY: &str = "Microsoft YaHei";
 /// 基础配置缺 `font_point` 时的兜底，与 `resource/hrime.yaml` 一致。
 const FALLBACK_FONT_POINT: i64 = 14;
-/// 「恢复默认」回到的磅数，与旧窗口一致。
-const RESET_FONT_POINT: i64 = 12;
+/// 「恢复默认」回到的磅数，与 `resource/hrime.yaml` 的 14 磅一致。
+const RESET_FONT_POINT: i64 = 14;
 
-const WORD_COMPLETION_KEYS: [&str; 2] = [
-    "translator/enable_word_completion",
-    "translator/enable_completion",
-];
+/// 词语补全只写 `enable_word_completion`；`enable_completion` 是词组前缀补全，
+/// 关掉会让五笔丢词组，不能跟「词语补全」绑在一起开关。
+const WORD_COMPLETION_KEY: &str = "translator/enable_word_completion";
 const USER_DICT_KEY: &str = "translator/enable_user_dict";
 const SPELLING_HINTS_KEY: &str = "translator/spelling_hints";
-const CMD_ASCII_KEYS: [&str; 3] = [
+/// 命令行默认英文覆盖的 shell 进程名（保留 `WindowsTerminal.exe` 原有拼写，
+/// 避免旧 patch 行被当成另一项残留）。
+const CMD_ASCII_KEYS: [&str; 5] = [
     "app_options/cmd.exe/ascii_mode",
     "app_options/conhost.exe/ascii_mode",
     "app_options/WindowsTerminal.exe/ascii_mode",
+    "app_options/powershell.exe/ascii_mode",
+    "app_options/pwsh.exe/ascii_mode",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,18 +78,16 @@ enum Page {
     Advanced,
     UserDict,
     Service,
-    About,
 }
 
-const PAGES: [(Page, &str, &str); 8] = [
-    (Page::Appearance, "外观", "配色、候选窗与预览"),
-    (Page::Font, "字体", "字体与字号，一套管全部"),
-    (Page::Input, "输入", "方案与输入行为，设好一次就不用管"),
-    (Page::Candidate, "候选窗", "排列方向与候选注释"),
-    (Page::Advanced, "更多选项", "宽高上限、序号格式、按程序与备份"),
-    (Page::UserDict, "用户词典", "备份、恢复、导入导出与同步"),
-    (Page::Service, "算法服务", "部署、重启、退出与文件夹"),
-    (Page::About, "关于", "版本、主页与组件许可"),
+const PAGES: [(Page, &str, &str, icons::Glyph); 7] = [
+    (Page::Appearance, "外观", "明暗模式、配色方案与候选窗预览", icons::Glyph::Palette),
+    (Page::Font, "字体", "候选字族、字号与显示效果", icons::Glyph::Type),
+    (Page::Input, "输入", "输入方案、词语补全与编码行为", icons::Glyph::Keyboard),
+    (Page::Candidate, "候选窗", "排列方式、悬停效果与候选文本", icons::Glyph::Contrast),
+    (Page::Advanced, "高级", "候选尺寸、定位兼容与按程序设置", icons::Glyph::Gear),
+    (Page::UserDict, "词典与备份", "用户词典维护与整机数据备份", icons::Glyph::Doc),
+    (Page::Service, "服务与关于", "算法服务、目录位置与版本信息", icons::Glyph::Panel),
 ];
 
 /// 样式页的一行：记住加载时的值和当前值，只有两者不同才写回。
@@ -82,6 +99,10 @@ struct StyleRow {
 
 struct Deployer {
     page: Page,
+    scroll_reset: bool,
+    chrome_tries: u32,
+    pending_minimize: bool,
+    pending_close: bool,
     user_dir: PathBuf,
     custom_file: PathBuf,
     color_mode: ColorMode,
@@ -91,6 +112,7 @@ struct Deployer {
     initial_scheme: String,
     schemes: Vec<ColorScheme>,
     scheme_colors: Vec<(String, SchemeColors)>,
+    preview_dark: bool,
     corner_radius: i64,
     initial_corner_radius: i64,
     shadow_radius: i64,
@@ -104,7 +126,7 @@ struct Deployer {
     original_faces: [String; 3],
     font_point: i64,
     initial_font_point: i64,
-    /// `HRimeStyleKeys.h` 里除配色外全部键的当前值，按 [style::STYLE_KEYS] 对齐。
+    /// 样式键当前值，按 `style::STYLE_KEYS` 对齐。
     style_rows: Vec<StyleRow>,
     schema_mode: SchemaMode,
     initial_schema_mode: SchemaMode,
@@ -116,13 +138,15 @@ struct Deployer {
     initial_spelling_hints: i64,
     cmd_ascii: bool,
     initial_cmd_ascii: bool,
-    /// 按程序固定方案（app_schemas/<exe> -> 方案 id）。
+    /// 按程序固定方案（app_schemas/<exe> -> 方案 id），exe 统一小写。
     app_schemas: Vec<(String, String)>,
     initial_app_schemas: Vec<(String, String)>,
     new_app_exe: String,
     new_app_schema: String,
-    /// 等待确认的还原操作（选中备份文件夹后先在页面上确认）。
+    /// 等待确认的整机备份还原目录。
     pending_restore: Option<PathBuf>,
+    /// 等待确认的用户词典快照文件。
+    pending_dict_restore: Option<PathBuf>,
     /// 用户词典（`*.userdb` 目录名），切到词典页时重新扫描。
     dicts: Vec<String>,
     selected_dict: Option<usize>,
@@ -160,17 +184,22 @@ impl Deployer {
             .collect();
 
         let faces = load_font_faces(&cfg);
-        let font_family = fonts::primary_family(&faces[0]);
         let font_point = load_font_point(&cfg);
         let mut families = fonts::font_families();
+        let font_family = pick_display_family(&faces[0], &families);
         if families.is_empty() {
             families.push(DEFAULT_FONT_FAMILY.to_string());
         }
-        for face in &faces {
-            let primary = fonts::primary_family(face);
-            if !primary.is_empty() && !families.iter().any(|item| item == &primary) {
-                families.insert(0, primary);
-            }
+        if !font_family.is_empty() && !families.iter().any(|item| item == &font_family) {
+            families.insert(0, font_family.clone());
+        }
+        if !families.iter().any(|item| item == DEFAULT_FONT_FAMILY) {
+            families.push(DEFAULT_FONT_FAMILY.to_string());
+        }
+        // 默认字族排最前方便选择，其余保持 GDI 枚举排序。
+        if let Some(pos) = families.iter().position(|item| item == DEFAULT_FONT_FAMILY) {
+            let default_fam = families.remove(pos);
+            families.insert(0, default_fam);
         }
 
         let style_rows: Vec<StyleRow> = style::STYLE_KEYS
@@ -190,9 +219,9 @@ impl Deployer {
         let schema_mode = SchemaMode::from_ids(&schemas::read_schema_list(&default_custom));
 
         let word_assoc =
-            read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEYS[0])
+            read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEY)
                 .or_else(|| {
-                    read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEYS[0])
+                    read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEY)
                 })
                 .map(|value| value != "false")
                 .unwrap_or(true);
@@ -211,9 +240,14 @@ impl Deployer {
         let corner_radius = cfg.get_int(KEY_CORNER_RADIUS).unwrap_or(10);
         let shadow_radius = cfg.get_int(KEY_SHADOW_RADIUS).unwrap_or(8);
         let app_schemas = cfg.app_schemas();
+        let preview_dark = color_mode == ColorMode::Dark;
 
         Self {
             page: Page::Appearance,
+            scroll_reset: false,
+            chrome_tries: 0,
+            pending_minimize: false,
+            pending_close: false,
             user_dir,
             custom_file,
             color_mode,
@@ -222,6 +256,7 @@ impl Deployer {
             initial_scheme: scheme,
             schemes,
             scheme_colors,
+            preview_dark,
             corner_radius,
             initial_corner_radius: corner_radius,
             shadow_radius,
@@ -248,35 +283,27 @@ impl Deployer {
             new_app_exe: String::new(),
             new_app_schema: schemas::PINYIN_SCHEMA.to_string(),
             pending_restore: None,
+            pending_dict_restore: None,
             dicts: Vec::new(),
             selected_dict: None,
             status: String::new(),
         }
     }
 
-    /// 某个字体键在界面当前选择下的生效值：新首选字族 + 原有逗号后的回退链。
-    fn effective_face(&self, target: usize) -> String {
-        fonts::merge_family(&self.original_faces[target], &self.font_family)
-    }
-
-    fn save(&mut self) {
-        match self.save_all() {
-            Ok(()) => {
-                // 文件已落盘，先同步快照，避免部署失败后再点保存漏写文件。
-                self.mark_saved();
-                // 光写 *.custom.yaml 不重编 build/ 也不重载服务端引擎，用户会看到
-                // “显示已保存但方案没换”。与 C++ 旧设置页一致，保存后立即重新部署
-                // （服务端维护结束后 initialize 重载引擎并清空旧会话）。
-                match system::deploy() {
-                    Ok(()) => self.status = "已保存并重新部署生效".to_string(),
-                    Err(err) => {
-                        self.status =
-                            format!("已保存配置，但自动部署失败（请到「算法服务」手动重新部署）：{err}")
-                    }
-                }
-            }
-            Err(err) => self.status = format!("保存失败：{err}"),
-        }
+    fn is_dirty(&self) -> bool {
+        self.color_mode != self.initial_color_mode
+            || self.scheme != self.initial_scheme
+            || self.corner_radius != self.initial_corner_radius
+            || self.shadow_radius != self.initial_shadow_radius
+            || self.font_family != self.initial_font_family
+            || self.font_point != self.initial_font_point
+            || self.schema_mode != self.initial_schema_mode
+            || self.word_assoc != self.initial_word_assoc
+            || self.user_dict != self.initial_user_dict
+            || self.spelling_hints != self.initial_spelling_hints
+            || self.cmd_ascii != self.initial_cmd_ascii
+            || self.style_rows.iter().any(|row| row.value != row.initial)
+            || sorted_pairs(&self.app_schemas) != sorted_pairs(&self.initial_app_schemas)
     }
 
     fn mark_saved(&mut self) {
@@ -297,13 +324,47 @@ impl Deployer {
         self.initial_app_schemas = self.app_schemas.clone();
     }
 
-    fn save_all(&mut self) -> Result<(), String> {
+    /// 放弃未保存修改：从磁盘重新加载配置快照，保留当前所在页与提示。
+    fn discard_changes(&mut self) {
+        let page = self.page;
+        *self = Deployer::load();
+        self.page = page;
+        self.chrome_tries = 60;
+        self.reload_dicts();
+        self.status = "已放弃未保存的更改".to_string();
+    }
+
+    /// 某个字体键在界面当前选择下的生效值：新首选字族 + 原有逗号后的回退链。
+    fn effective_face(&self, target: usize) -> String {
+        fonts::merge_family(&self.original_faces[target], &self.font_family)
+    }
+
+    fn save(&mut self) {
+        match self.save_all() {
+            Ok(()) => {
+                // 文件已落盘，先同步快照，避免部署失败后再点保存漏写文件。
+                self.mark_saved();
+                // 光写 *.custom.yaml 不重编 build/ 也不重载服务端引擎，用户会看到
+                // 「已保存但方案没换」。保存后立即重新部署。
+                match system::deploy() {
+                    Ok(()) => self.status = "已保存并重新部署".to_string(),
+                    Err(err) => {
+                        self.status =
+                            format!("已保存配置，自动部署失败（可到「服务与关于」手动重新部署）：{err}")
+                    }
+                }
+            }
+            Err(err) => self.status = format!("保存失败：{err}"),
+        }
+    }
+
+    fn save_all(&self) -> Result<(), String> {
         self.save_custom()?;
         self.save_schema_files()?;
         Ok(())
     }
 
-    /// 写 `hrime.custom.yaml`：只改本次动过的键，没动过的一个字节都不碰。
+    /// 写 `hrime.custom.yaml`：只改本次动过的键，没动过的行原样保留。
     fn save_custom(&self) -> Result<(), String> {
         let original = std::fs::read_to_string(&self.custom_file).unwrap_or_default();
         let mut text = original.clone();
@@ -372,11 +433,11 @@ impl Deployer {
             }
             dirty = true;
         }
-        // 按程序固定方案：删掉的键移除，新增或改过的键写入。
+        // 按程序固定方案：exe 键名忽略大小写清理/写入，兼容用户手写的大写 exe。
         for (exe, _) in &self.initial_app_schemas {
             if !self.app_schemas.iter().any(|(current, _)| current == exe) {
                 let key = format!("app_schemas/{exe}");
-                text = custom_yaml::remove_patch_key(&text, &key);
+                text = custom_yaml::remove_patch_key_ci(&text, &key);
                 dirty = true;
             }
         }
@@ -388,7 +449,7 @@ impl Deployer {
                 .map(|(_, value)| value.as_str());
             if initial != Some(schema.as_str()) {
                 let key = format!("app_schemas/{exe}");
-                text = custom_yaml::set_patch_value(&text, &key, schema);
+                text = custom_yaml::set_patch_value_ci(&text, &key, schema);
                 dirty = true;
             }
         }
@@ -402,9 +463,7 @@ impl Deployer {
     /// 方案选择（`default.custom.yaml`）与各方案自己的 `*.custom.yaml` 开关。
     fn save_schema_files(&self) -> Result<(), String> {
         let default_file = self.user_dir.join("default.custom.yaml");
-        // 只在用户主动切换模式时重写 schema_list；没切就一个字不动。
-        // 以前只要处于 Mixed 就会在校验顺序不符时改回五笔在前，把用户手动
-        // 换好的默认拼音方案/自定义顺序在保存其它设置时悄悄冲掉。
+        // 只在用户主动切换模式时重写 schema_list，保留用户手动调整过的方案顺序。
         if self.schema_mode != self.initial_schema_mode {
             let text = std::fs::read_to_string(&default_file).unwrap_or_default();
             let current = schemas::read_schema_list(&text);
@@ -418,9 +477,7 @@ impl Deployer {
         if self.word_assoc != self.initial_word_assoc {
             let value = bool_text(self.word_assoc);
             for id in [schemas::PINYIN_SCHEMA, schemas::WUBI_SCHEMA] {
-                for key in WORD_COMPLETION_KEYS {
-                    set_schema_option(&self.user_dir, id, key, value)?;
-                }
+                set_schema_option(&self.user_dir, id, WORD_COMPLETION_KEY, value)?;
             }
         }
         if self.user_dict != self.initial_user_dict {
@@ -446,6 +503,11 @@ impl Deployer {
         if mode == ColorMode::FollowSystem && self.scheme == DARK_SCHEME {
             self.scheme = LIGHT_SCHEME.to_string();
         }
+        self.preview_dark = match mode {
+            ColorMode::Dark => true,
+            ColorMode::Light => false,
+            ColorMode::FollowSystem => self.preview_dark,
+        };
     }
 
     fn style_value(&self, key: &str) -> String {
@@ -457,7 +519,7 @@ impl Deployer {
     }
 
     fn preview_colors(&self) -> SchemeColors {
-        let target = if self.color_mode == ColorMode::Dark {
+        let target = if self.preview_dark {
             DARK_SCHEME
         } else {
             self.scheme.as_str()
@@ -469,154 +531,293 @@ impl Deployer {
             .unwrap_or_default()
     }
 
-    fn save_bar<'a>(&mut self, ui: &mut Ui<'a>) {
-        ui.row().gap(8).items_center().children(|ui| {
-            if ui.button("保存").primary().clicked() {
-                self.save();
+    // -----------------------------------------------------------------------
+    // 外壳与公共控件
+    // -----------------------------------------------------------------------
+
+    fn title_bar<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(metrics::TITLEBAR_HEIGHT)
+                .pl(20)
+                .pr(8)
+                .items_center()
+                .gap(10),
+        )
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(metrics::TITLEBAR_HEIGHT)
+                .items_center()
+                .gap(10)
+                .drag_window()
+                .children(|ui| {
+                    ui.container(
+                        Style::row()
+                            .size(28, 28)
+                            .items_center()
+                            .justify_center()
+                            .bg(skin.primary())
+                            .rounded(skin.radius(8.0)),
+                    )
+                    .children(|ui| {
+                        kit::icon(ui, icons::Glyph::Keyboard, 17.0, skin.on_primary());
+                    });
+                    ui.text(WINDOW_TITLE).text_size(15).text_color(skin.t90());
+                });
+
+            if kit::chrome_button(ui, icons::Glyph::Minimize, false, skin) {
+                self.pending_minimize = true;
             }
-            if !self.status.is_empty() {
-                ui.text(self.status.clone()).muted();
+            if kit::chrome_button(ui, icons::Glyph::Close, true, skin) {
+                self.pending_close = true;
             }
         });
     }
 
-    fn status_line<'a>(&self, ui: &mut Ui<'a>) {
-        if !self.status.is_empty() {
-            ui.text(self.status.clone()).muted();
+    fn page_header<'a>(&self, ui: &mut Ui<'a>, page: Page, skin: Skin) {
+        let (_, title, subtitle, glyph) = PAGES
+            .iter()
+            .find(|(p, _, _, _)| *p == page)
+            .copied()
+            .unwrap_or(PAGES[0]);
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(kit::PAGE_HEADER_H)
+                .items_center()
+                .gap(14),
+        )
+        .children(|ui| {
+            ui.container(
+                Style::row()
+                    .size(kit::HEADER_ICON_TILE, kit::HEADER_ICON_TILE)
+                    .items_center()
+                    .justify_center()
+                    .bg(skin.regular())
+                    .rounded(skin.radius(10.0)),
+            )
+            .children(|ui| {
+                kit::icon(ui, glyph, 22.0, skin.primary());
+            });
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text(title)
+                    .text_size(kit::HEADER_TITLE_SIZE)
+                    .text_color(skin.title())
+                    .w_fill()
+                    .truncate();
+                ui.text(subtitle)
+                    .text_size(kit::HEADER_SUB_SIZE)
+                    .text_color(skin.t50())
+                    .w_fill()
+                    .truncate();
+            });
+        });
+    }
+
+    fn footer_bar<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        let dirty = self.is_dirty();
+        let status = if !self.status.is_empty() {
+            self.status.clone()
+        } else if dirty {
+            "有未保存的更改，保存后自动重新部署生效".to_string()
+        } else {
+            "配置已与磁盘文件同步".to_string()
+        };
+        let status_color = if dirty { skin.primary() } else { skin.t50() };
+
+        ui.container(
+            Style::row()
+                .w_fill()
+                .h(56)
+                .px(16)
+                .items_center()
+                .gap(12)
+                .bg(skin.card())
+                .rounded(kit::card_radius(skin)),
+        )
+        .children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                if dirty {
+                    ui.container(Style::row().size(8, 8).rounded(4).bg(skin.primary()))
+                        .children(|_| {});
+                }
+                ui.text(status)
+                    .text_size(12)
+                    .text_color(status_color)
+                    .w_fill()
+                    .truncate();
+            });
+            ui.row().items_center().gap(10).children(|ui| {
+                if kit::action(
+                    ui,
+                    "放弃更改",
+                    None,
+                    BtnKind::Regular,
+                    BtnWidth::Fixed(kit::BAR_BUTTON_W),
+                    dirty,
+                    skin,
+                ) {
+                    self.discard_changes();
+                }
+                if kit::action(
+                    ui,
+                    "保存并生效",
+                    None,
+                    BtnKind::Primary,
+                    BtnWidth::Fixed(kit::BAR_BUTTON_W),
+                    dirty,
+                    skin,
+                ) {
+                    self.save();
+                }
+            });
+        });
+    }
+
+    /// 画一行样式设置（开关 / 分段 / 滑杆 / 文本框），标题与说明左对齐在文字列。
+    fn style_row<'a>(&mut self, ui: &mut Ui<'a>, key: &str, skin: Skin) {
+        let Some(idx) = self.style_rows.iter().position(|row| row.key.key == key) else {
+            return;
+        };
+        let item: &'static StyleKey = self.style_rows[idx].key;
+        let current = self.style_rows[idx].value.clone();
+        match item.kind {
+            ValueKind::Bool => {
+                let on = current == "true";
+                if kit::toggle_row(ui, None, item.label, item.hint, on, skin, item.key) {
+                    self.style_rows[idx].value = if on { "false" } else { "true" }.to_string();
+                }
+            }
+            ValueKind::Enum(choices) => {
+                let opts: Vec<(usize, &str)> = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, c.label))
+                    .collect();
+                let sel = choices.iter().position(|c| c.value == current).unwrap_or(0);
+                let mut chosen: Option<usize> = None;
+                kit::setting_row(ui, None, item.label, item.hint, skin, |ui| {
+                    chosen = kit::segmented(ui, &opts, sel, false, skin);
+                });
+                if let Some(i) = chosen {
+                    if let Some(choice) = choices.get(i) {
+                        self.style_rows[idx].value = choice.value.to_string();
+                    }
+                }
+            }
+            ValueKind::Int { min, max } => {
+                let mut value = current.parse::<i64>().unwrap_or(min);
+                slider_row(ui, item.label, item.hint, &mut value, min, max, "", 180.0, skin);
+                self.style_rows[idx].value = value.to_string();
+            }
+            ValueKind::Text => {
+                let mut value = current;
+                kit::setting_row(ui, None, item.label, item.hint, skin, |ui| {
+                    let _ = ui.text_input(&mut value).w(220).changed();
+                });
+                self.style_rows[idx].value = value;
+            }
         }
     }
 
-    fn appearance_page<'a>(&mut self, ui: &mut Ui<'a>) {
-        let modes = [
-            (ColorMode::FollowSystem, "跟随系统"),
-            (ColorMode::Light, "浅色"),
-            (ColorMode::Dark, "深色"),
-        ];
-        let schemes = self.schemes.clone();
+    // -----------------------------------------------------------------------
+    // 各页面
+    // -----------------------------------------------------------------------
 
-        ui.column().w_fill().gap(12).children(|ui| {
-            // 明暗模式
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
+    fn appearance_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin)
                 .children(|ui| {
-                    ui.heading("明暗模式");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        for (mode, label) in modes {
-                            let clicked = if self.color_mode == mode {
-                                ui.button(label).primary().clicked()
-                            } else {
-                                ui.button(label).clicked()
-                            };
-                            if clicked {
-                                self.set_color_mode(mode);
-                            }
+                    kit::section(ui, "明暗与配色", skin);
+                    kit::setting_row(ui, None, "明暗模式", "深色模式使用深色配色，跟随系统随 Windows 主题切换", skin, |ui| {
+                        let options = [
+                            (ColorMode::FollowSystem, "跟随系统"),
+                            (ColorMode::Light, "浅色"),
+                            (ColorMode::Dark, "深色"),
+                        ];
+                        if let Some(mode) = kit::segmented(ui, &options, self.color_mode, false, skin) {
+                            self.set_color_mode(mode);
                         }
                     });
-                    ui.text("跟随系统时，Windows 切到深色，候选窗和托盘图标一起跟着变")
-                        .muted();
-                });
 
-            // 配色方案
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("配色方案");
-                    for scheme in &schemes {
-                        // 深色方案跟浅色配对、由「明暗模式」统一切换，不单独列。
-                        if scheme.id == DARK_SCHEME {
-                            continue;
-                        }
-                        let label = format!("{}  ({})", scheme.name, scheme.id);
-                        let selected =
-                            self.color_mode != ColorMode::Dark && self.scheme == scheme.id;
-                        let clicked = if selected {
-                            ui.button(label).primary().clicked()
-                        } else {
-                            ui.button(label).clicked()
-                        };
-                        if clicked {
-                            self.scheme = scheme.id.clone();
-                            if self.color_mode == ColorMode::Dark {
-                                self.color_mode = ColorMode::Light;
-                            }
+                    let light_schemes: Vec<&ColorScheme> = self
+                        .schemes
+                        .iter()
+                        .filter(|s| s.id != DARK_SCHEME)
+                        .collect();
+                    if light_schemes.len() >= 2 {
+                        let options: Vec<(String, String)> = light_schemes
+                            .iter()
+                            .map(|s| (s.id.clone(), s.name.clone()))
+                            .collect();
+                        let mut selected = self.scheme.clone();
+                        kit::setting_row(ui, None, "浅色配色方案", "浅色模式下使用的配色方案", skin, |ui| {
+                            let _ = ui.combobox(&mut selected, &options).w(280).changed();
+                        });
+                        if selected != self.scheme {
+                            self.scheme = selected;
                         }
                     }
+                    kit::divider(ui, skin);
+                    kit::setting_row(ui, None, "圆角半径", "候选窗与候选项的背景圆角（像素）", skin, |ui| {
+                        slider_value(ui, &mut self.corner_radius, 0, 30, " px", 180.0);
+                    });
+                    kit::setting_row(ui, None, "阴影半径", "候选窗外阴影扩散半径，0 表示不显示阴影", skin, |ui| {
+                        slider_value(ui, &mut self.shadow_radius, 0, 30, " px", 180.0);
+                    });
                 });
 
-            // 候选窗
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("候选窗");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("圆角半径");
-                        if ui.button("−").clicked() {
-                            self.corner_radius = (self.corner_radius - 1).max(0);
-                        }
-                        ui.text(format!("{}", self.corner_radius));
-                        if ui.button("+").clicked() {
-                            self.corner_radius = (self.corner_radius + 1).min(30);
-                        }
-                    });
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("阴影半径");
-                        if ui.button("−").clicked() {
-                            self.shadow_radius = (self.shadow_radius - 1).max(0);
-                        }
-                        ui.text(format!("{}", self.shadow_radius));
-                        if ui.button("+").clicked() {
-                            self.shadow_radius = (self.shadow_radius + 1).min(30);
-                        }
-                    });
-                    ui.text("改完点保存，再重新部署一次才会作用到候选窗").muted();
-                });
-
-            self.preview_card(ui);
-            self.save_bar(ui);
+            self.preview_card(ui, skin);
         });
     }
 
-    fn preview_card<'a>(&self, ui: &mut Ui<'a>) {
-        let colors = self.preview_colors();
-        let layout = self.style_value("style/layout/type");
-        let vertical = matches!(layout.as_str(), "vertical" | "vertical_text");
-        let show_comment = self.style_value("style/show_comment") == "true";
-        let label_format = self.style_value("style/label_format");
-        let point = (self.font_point as f32 * 4.0 / 3.0).max(8.0);
-        let radius = self.corner_radius.max(0) as f32;
-        let shadow = self.shadow_radius.max(0) as f32;
-        let sample: [(&str, &str); 5] = [
-            ("主题", "zhǔ tí"),
-            ("主", "zhǔ"),
-            ("提", "tí"),
-            ("体", "tǐ"),
-            ("题", "tí"),
-        ];
+    fn preview_card<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        kit::card(ui, skin).children(|ui| {
+            ui.row().w_fill().items_center().gap(12).children(|ui| {
+                ui.container(Style::row().w_fill().h(24).items_center().gap(10))
+                    .children(|ui| {
+                        ui.container(Style::row().size(4, 16).rounded(2).bg(skin.primary()))
+                            .children(|_| {});
+                        ui.text("候选窗预览").text_size(18).text_color(skin.title());
+                    });
+                let preview_opts = [(false, "浅色预览"), (true, "深色预览")];
+                if let Some(v) = kit::segmented(ui, &preview_opts, self.preview_dark, false, skin) {
+                    self.preview_dark = v;
+                }
+            });
 
-        ui.column()
-            .w_fill()
-            .p(16)
-            .gap(10)
-            .bordered()
-            .rounded_md()
+            let colors = self.preview_colors();
+            let layout = self.style_value("style/layout/type");
+            let vertical = matches!(layout.as_str(), "vertical" | "vertical_text");
+            let show_comment = self.style_value("style/show_comment") == "true";
+            let label_format = self.style_value("style/label_format");
+            let mark_text = self.style_value("style/mark_text");
+            let inline = self.style_value("style/inline_preedit") == "true";
+            let point = (self.font_point as f32 * 4.0 / 3.0).clamp(8.0, 40.0);
+            let radius = self.corner_radius.clamp(0, 60) as f32;
+            let shadow = self.shadow_radius.clamp(0, 60) as f32;
+            let sample: [(&str, &str); 6] = [
+                ("轻韵", "qīng yùn"),
+                ("主题", "zhǔ tí"),
+                ("输入法", "shū rù fǎ"),
+                ("候选", "hòu xuǎn"),
+                ("词库", "cí kù"),
+                ("预览", "yù lǎn"),
+            ];
+
+            // 预览画布底色与设置页卡片拉开明度差，不用 1px 描边框住。
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .py(28)
+                    .px(24)
+                    .items_center()
+                    .bg(skin.on_page(0.06))
+                    .rounded(skin.radius(12.0)),
+            )
             .children(|ui| {
-                ui.heading("候选窗预览");
-                ui.text("按当前配色、圆角、阴影、字号和排列方向实时预览；保存并重新部署后作用到候选窗")
-                    .muted()
-                    .text_sm();
-
                 let mut window = ui
                     .column()
                     .self_start()
@@ -635,14 +836,13 @@ impl Deployer {
                     window = window.border(1, to_color(colors.border));
                 }
                 window.children(|ui| {
-                    ui.row().gap(2).items_center().children(|ui| {
-                        ui.text("轻韵")
-                            .text_color(to_color(colors.text))
-                            .text_size(point);
-                        ui.text("zhu ti")
-                            .text_color(to_color(colors.hilited_text))
-                            .text_size(point);
-                    });
+                    if !inline {
+                        ui.row().gap(2).items_center().children(|ui| {
+                            ui.text("轻韵")
+                                .text_color(to_color(colors.text))
+                                .text_size(point);
+                        });
+                    }
                     if vertical {
                         ui.column().gap(4).children(|ui| {
                             for (index, (candidate, comment)) in sample.iter().enumerate() {
@@ -654,13 +854,14 @@ impl Deployer {
                                     &label,
                                     candidate,
                                     comment,
+                                    &mark_text,
                                     point,
                                     colors,
                                 );
                             }
                         });
                     } else {
-                        ui.row().gap(12).items_center().children(|ui| {
+                        ui.row().gap(10).items_center().children(|ui| {
                             for (index, (candidate, comment)) in sample.iter().enumerate() {
                                 let label = label_format.replace("%s", &(index + 1).to_string());
                                 let comment = if show_comment { *comment } else { "" };
@@ -670,6 +871,7 @@ impl Deployer {
                                     &label,
                                     candidate,
                                     comment,
+                                    &mark_text,
                                     point,
                                     colors,
                                 );
@@ -678,405 +880,291 @@ impl Deployer {
                     }
                 });
             });
+            ui.text("预览随当前未保存的样式设置实时更新，点「保存并生效」后应用到输入法")
+                .text_size(12)
+                .text_color(skin.t50());
+        });
     }
 
-    fn font_page<'a>(&mut self, ui: &mut Ui<'a>) {
+    fn font_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
         let options: Vec<(String, String)> = self
             .families
             .iter()
             .map(|family| (family.clone(), family.clone()))
             .collect();
 
-        ui.column().w_fill().gap(12).children(|ui| {
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("字体与字号");
-
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("字体");
-                        let mut family = self.font_family.clone();
-                        let changed = ui
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "字体与字号", skin);
+                let mut family = self.font_family.clone();
+                kit::setting_row(
+                    ui,
+                    None,
+                    "字族",
+                    "候选词、序号与注释统一使用的字体；候选窗其他文字保留回退字体",
+                    skin,
+                    |ui| {
+                        let _ = ui
                             .combobox(&mut family, &options)
-                            .w(320)
-                            .placeholder("选择字体（可输入筛选）")
+                            .w(280)
+                            .placeholder("选择中文字体（可输入筛选）")
                             .changed();
-                        if changed {
-                            self.font_family = family;
-                            self.status = "字体已选，点「保存」写入".to_string();
-                        }
-                    });
-                    ui.text("候选词、序号、注释统一用这一套字体；列表只列中文字体，可直接输入筛选")
-                        .muted();
+                    },
+                );
+                if family != self.font_family {
+                    self.font_family = family;
+                }
 
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text("字号");
-                        ui.slider(&mut self.font_point, 8..=32).step(1).w(240);
-                        ui.text(format!("{} 磅", self.font_point));
-                    });
-                    ui.text("单位是磅，候选窗里所有文字统一用这个字号").muted();
+                kit::setting_row(ui, None, "字号", "候选窗正文字号（磅），序号与注释同步调整", skin, |ui| {
+                    slider_value(ui, &mut self.font_point, 8, 32, " 磅", 200.0);
+                });
 
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("恢复默认").clicked() {
+                kit::divider(ui, skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "恢复默认字体",
+                    "回到微软雅黑 14 磅，保存后生效",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "恢复默认", None, BtnKind::Regular, true, skin) {
                             self.font_family = DEFAULT_FONT_FAMILY.to_string();
                             self.font_point = RESET_FONT_POINT;
-                            self.status =
-                                "已恢复默认字体（微软雅黑 12 磅），点「保存」写入".to_string();
+                            self.status.clear();
                         }
-                        ui.text("回到微软雅黑 12 磅").muted();
-                    });
-                });
+                    },
+                );
+            });
 
-            self.save_bar(ui);
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "显示预览", skin);
+                let sample_size = (self.font_point as f32 * 4.0 / 3.0).clamp(10.0, 48.0);
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .p(20)
+                        .gap(10)
+                        .bg(skin.on_page(0.06))
+                        .rounded(skin.radius(12.0)),
+                )
+                .children(|ui| {
+                    ui.text("轻韵 HRime 输入法 · 中文排版预览")
+                        .text_size(sample_size)
+                        .text_color(skin.t90())
+                        .w_fill();
+                    ui.text("0123456789 ABC abc ，。；！？（）【】")
+                        .text_size((sample_size * 0.85).max(10.0))
+                        .text_color(skin.t60())
+                        .w_fill();
+                });
+                ui.text(format!("当前字族：{} · {} 磅", self.font_family, self.font_point))
+                    .text_size(12)
+                    .text_color(skin.t50());
+            });
         });
     }
 
-    /// 画一行样式设置（开关 / 分段 / 滑杆 / 文本框），下面接说明。
-    fn style_row<'a>(&mut self, ui: &mut Ui<'a>, key: &str) {
-        let Some(idx) = self.style_rows.iter().position(|row| row.key.key == key) else {
-            return;
-        };
-        let item = self.style_rows[idx].key;
-        ui.row().gap(12).items_center().children(|ui| {
-            ui.text(item.label);
-            let row = &mut self.style_rows[idx];
-            match item.kind {
-                ValueKind::Bool => {
-                    let mut on = row.value == "true";
-                    if ui.switch(&mut on, "").changed() {
-                        row.value = if on {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        };
+    fn input_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "输入方案", skin);
+                kit::setting_row(ui, None, "方案列表", "五笔混输内嵌拼音词库，可直接混打；不改你已有的手动排序", skin, |ui| {
+                    let options = [
+                        (SchemaMode::Pinyin, "拼音"),
+                        (SchemaMode::Wubi, "五笔 86"),
+                        (SchemaMode::Mixed, "五笔混输"),
+                    ];
+                    if let Some(mode) = kit::segmented(ui, &options, self.schema_mode, false, skin) {
+                        self.schema_mode = mode;
                     }
-                }
-                ValueKind::Enum(choices) => {
-                    let mut current = row.value.clone();
-                    let changed = ui.segmented(&mut current).children(|group| {
-                        for choice in choices {
-                            group.item(choice.value.to_string(), choice.label);
-                        }
-                    });
-                    if changed {
-                        row.value = current;
-                    }
-                }
-                ValueKind::Int { min, max } => {
-                    let mut value = row.value.parse::<i64>().unwrap_or(min);
-                    if ui.slider(&mut value, min..=max).step(1).w(220).changed() {
-                        row.value = value.to_string();
-                    }
-                    ui.text(format!("{value}"));
-                }
-                ValueKind::Text => {
-                    let mut value = row.value.clone();
-                    if ui.text_input(&mut value).w(240).changed() {
-                        row.value = value;
-                    }
-                }
-            }
-        });
-        if !item.hint.is_empty() {
-            ui.text(item.hint).muted().text_sm();
-        }
-    }
-
-    fn input_page<'a>(&mut self, ui: &mut Ui<'a>) {
-        ui.column().w_fill().gap(12).children(|ui| {
-            // 输入方案
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("输入方案");
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("方案");
-                        let changed = ui.segmented(&mut self.schema_mode).children(|group| {
-                            group.item(SchemaMode::Pinyin, "拼音");
-                            group.item(SchemaMode::Wubi, "五笔 86");
-                            group.item(SchemaMode::Mixed, "五笔混输");
-                        });
-                        if changed {
-                            self.status = "方案已选，点「保存」写入".to_string();
-                        }
-                    });
-                    ui.text("五笔混输内嵌白霜拼音词库，五笔码与拼音不用加前缀直接混打；已有混输列表时保留你的方案顺序").muted();
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("临时切换");
-                        ui.text("Ctrl + `").muted();
-                    });
-                    ui.text("方案菜单的快捷键，只影响当前这一次").muted().text_sm();
                 });
+                kit::divider(ui, skin);
+                if kit::toggle_row(
+                    ui,
+                    None,
+                    "词语补全",
+                    "输入码未输完时预测并补出整词（对应 enable_word_completion，不影响五笔词组补全）",
+                    self.word_assoc,
+                    skin,
+                    "word-completion",
+                ) {
+                    self.word_assoc = !self.word_assoc;
+                }
+                kit::divider(ui, skin);
+                if kit::toggle_row(
+                    ui,
+                    None,
+                    "用户词频",
+                    "记录选词频率并调整候选顺序；关闭后按词典默认顺序排列",
+                    self.user_dict,
+                    skin,
+                    "user-dict",
+                ) {
+                    self.user_dict = !self.user_dict;
+                }
+            });
 
-            // 输入行为
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("输入行为");
-                    switch_row(
-                        ui,
-                        "词语联想",
-                        &mut self.word_assoc,
-                        "打一个词能带出整句，关掉只出单字",
-                    );
-                    self.style_row(ui, "style/auto_pair");
-                    self.style_row(ui, "style/preedit_type");
-                    self.style_row(ui, "style/inline_preedit");
-                    self.style_row(ui, "style/hover_type");
-                    self.style_row(ui, "style/click_to_capture");
-                    self.style_row(ui, "style/paging_on_scroll");
-                });
-
-            // 托盘与光标
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("托盘与光标");
-                    self.style_row(ui, "style/display_tray_icon");
-                    self.style_row(ui, "style/ascii_tip_follow_cursor");
-                });
-
-            // 词频与学习
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("词频与学习");
-                    switch_row(
-                        ui,
-                        "用户词频",
-                        &mut self.user_dict,
-                        "记录你选过的词，下次把它往前排；关掉后只按词典顺序",
-                    );
-                });
-
-            self.save_bar(ui);
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "编码与标点", skin);
+                self.style_row(ui, "style/inline_preedit", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/preedit_type", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/auto_pair", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/display_tray_icon", skin);
+            });
         });
     }
 
-    fn candidate_page<'a>(&mut self, ui: &mut Ui<'a>) {
-        ui.column().w_fill().gap(12).children(|ui| {
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("排列");
-                    self.style_row(ui, "style/layout/type");
-                    self.style_row(ui, "style/layout/align_type");
-                });
+    fn candidate_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "排列与交互", skin);
+                self.style_row(ui, "style/layout/type", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/layout/align_type", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/hover_type", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/paging_on_scroll", skin);
+            });
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("候选注释");
-                    self.style_row(ui, "style/show_comment");
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("拼音提示位数");
-                        ui.slider(&mut self.spelling_hints, 0..=8).step(1).w(220);
-                        ui.text(format!("{}", self.spelling_hints));
-                    });
-                    ui.text("只对拼音方案有效：显示几个音节的提示，0 表示不显示")
-                        .muted()
-                        .text_sm();
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "注释与文本", skin);
+                self.style_row(ui, "style/show_comment", skin);
+                kit::divider(ui, skin);
+                let hints_desc = if self.style_value("style/show_comment") == "true" {
+                    "拼音方案显示候选拼音提示的音节位数，0 表示不提示"
+                } else {
+                    "需开启上方「显示候选注释」才会显示（拼音方案有效，0 表示不提示）"
+                };
+                kit::setting_row(ui, None, "拼音提示位数", hints_desc, skin, |ui| {
+                    slider_value(ui, &mut self.spelling_hints, 0, 8, "", 200.0);
                 });
-
-            self.save_bar(ui);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/label_format", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/mark_text", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/candidate_abbreviate_length", skin);
+            });
         });
     }
 
-    fn advanced_page<'a>(&mut self, ui: &mut Ui<'a>) {
-        ui.column().w_fill().gap(12).children(|ui| {
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("尺寸");
-                    self.style_row(ui, "style/layout/min_width");
-                    self.style_row(ui, "style/layout/max_width");
-                    self.style_row(ui, "style/layout/min_height");
-                    self.style_row(ui, "style/layout/max_height");
-                });
+    fn advanced_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "候选窗尺寸", skin);
+                self.style_row(ui, "style/layout/min_width", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/layout/max_width", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/layout/min_height", skin);
+                kit::divider(ui, skin);
+                self.style_row(ui, "style/layout/max_height", skin);
+            });
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("其它");
-                    self.style_row(ui, "style/enhanced_position");
-                    self.style_row(ui, "style/candidate_abbreviate_length");
-                    self.style_row(ui, "style/label_format");
-                    self.style_row(ui, "style/mark_text");
-                });
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "程序兼容", skin);
+                self.style_row(ui, "style/enhanced_position", skin);
+                kit::divider(ui, skin);
+                if kit::toggle_row(
+                    ui,
+                    None,
+                    "命令行默认英文",
+                    "在 cmd、conhost、PowerShell（powershell/pwsh）和 Windows Terminal 中默认使用英文输入",
+                    self.cmd_ascii,
+                    skin,
+                    "cmd-ascii",
+                ) {
+                    self.cmd_ascii = !self.cmd_ascii;
+                }
+            });
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("按程序");
-                    switch_row(
-                        ui,
-                        "命令行默认英文",
-                        &mut self.cmd_ascii,
-                        "cmd、PowerShell、Windows Terminal 里默认进英文，免得敲命令时被输入法吃掉",
-                    );
-                });
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "按程序固定方案", skin);
+                ui.text("让指定程序打开时自动使用某个方案（填 exe 文件名，大小写均可），不改变全局默认方案")
+                    .text_size(12)
+                    .text_color(skin.t50())
+                    .w_fill();
 
-            // 按程序固定方案
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("按程序固定方案");
-                    ui.text("让某个程序总是用某个方案（exe 名写小写），只影响它自己，不改全局方案")
-                        .muted()
-                        .text_sm();
-                    let count = self.app_schemas.len();
-                    let mut remove_idx: Option<usize> = None;
-                    for i in 0..count {
-                        let exe = self.app_schemas[i].0.clone();
-                        let current = self.app_schemas[i].1.clone();
-                        let options = app_schema_options(&current);
-                        ui.row().gap(8).items_center().children(|ui| {
-                            ui.text(exe.clone());
-                            let mut schema = self.app_schemas[i].1.clone();
-                            let changed = ui.combobox(&mut schema, &options).w(260).changed();
-                            if changed {
-                                self.app_schemas[i].1 = schema;
-                            }
-                            if ui.button("删除").clicked() {
-                                remove_idx = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = remove_idx {
-                        if i < self.app_schemas.len() {
-                            self.app_schemas.remove(i);
-                            self.status = "已删除，点「保存」写入".to_string();
-                        }
-                    }
-                    let add_options = app_schema_options(&self.new_app_schema);
-                    ui.row().gap(8).items_center().children(|ui| {
-                        ui.text_input(&mut self.new_app_exe)
-                            .w(200)
-                            .placeholder("程序名，如 code.exe");
-                        let mut schema = self.new_app_schema.clone();
-                        let changed = ui.combobox(&mut schema, &add_options).w(260).changed();
-                        if changed {
-                            self.new_app_schema = schema;
-                        }
-                        if ui.button("添加").clicked() {
-                            self.add_app_schema();
+                if self.app_schemas.is_empty() {
+                    ui.text("尚未添加按程序规则").text_size(13).text_color(skin.t50());
+                }
+                let mut remove_idx: Option<usize> = None;
+                for i in 0..self.app_schemas.len() {
+                    let exe = self.app_schemas[i].0.clone();
+                    let mut schema = self.app_schemas[i].1.clone();
+                    let options = app_schema_options(&schema);
+                    ui.row().w_fill().items_center().gap(12).children(|ui| {
+                        ui.text(exe).text_size(13).text_color(skin.t90()).w(180).truncate();
+                        let _ = ui.combobox(&mut schema, &options).w(250).changed();
+                        if kit::action_inline(ui, "移除", None, BtnKind::Plain, true, skin) {
+                            remove_idx = Some(i);
                         }
                     });
-                });
+                    if schema != self.app_schemas[i].1 {
+                        self.app_schemas[i].1 = schema;
+                    }
+                }
+                if let Some(i) = remove_idx {
+                    if i < self.app_schemas.len() {
+                        let removed = self.app_schemas.remove(i).0;
+                        self.status = format!("已移除 {removed} 的规则，保存后生效");
+                    }
+                }
 
-            // 备份与还原
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("备份与还原");
-                    ui.text("把用户词典、词频、各方案设置整体复制到指定文件夹，换机器时搬过去；build 缓存不抄")
-                        .muted()
-                        .text_sm();
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("导出备份…").clicked() {
-                            if let Some(parent) = system::pick_folder("选择备份放在哪个文件夹") {
-                                self.export_backup_to(&parent);
-                            }
-                        }
-                        if ui.button("从备份还原…").clicked() {
-                            if let Some(dir) = system::pick_folder("选择要还原的备份文件夹") {
-                                self.pending_restore = Some(dir);
-                            }
-                        }
-                    });
-                    let pending = self.pending_restore.clone();
-                    if let Some(dir) = pending {
-                        ui.text(format!(
-                            "还原会用 {} 里的内容覆盖当前用户词典、词频和各方案设置；覆盖前会在用户目录留一份 _before_restore_ 备份。",
-                            dir.display()
-                        ))
-                        .muted()
-                        .text_sm();
-                        ui.row().gap(8).items_center().children(|ui| {
-                            if ui.button("确认还原").danger().clicked() {
-                                self.confirm_restore(&dir);
-                            }
-                            if ui.button("取消").clicked() {
-                                self.pending_restore = None;
-                            }
-                        });
+                kit::divider(ui, skin);
+                let add_options = app_schema_options(&self.new_app_schema);
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    ui.text_input(&mut self.new_app_exe)
+                        .w(180)
+                        .placeholder("如 code.exe");
+                    let mut schema = self.new_app_schema.clone();
+                    let _ = ui.combobox(&mut schema, &add_options).w(240);
+                    if schema != self.new_app_schema {
+                        self.new_app_schema = schema;
+                    }
+                    if kit::action_inline(ui, "添加规则", None, BtnKind::Regular, true, skin) {
+                        self.add_app_schema();
                     }
                 });
-
-            self.save_bar(ui);
+            });
         });
     }
 
     fn add_app_schema(&mut self) {
-        let exe = self.new_app_exe.trim().to_lowercase();
+        let mut exe = self.new_app_exe.trim().to_ascii_lowercase();
         if exe.is_empty() {
-            self.status = "先填程序名（exe 文件名）".to_string();
+            self.status = "请先填写程序文件名（如 code.exe）".to_string();
             return;
+        }
+        if exe.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '/' | '\\' | ':' | ',' | '<' | '>' | '*' | '?' | '"' | '|')
+        }) {
+            self.status = "程序名只能是单个文件名，不能包含路径、空格或标点分隔符".to_string();
+            return;
+        }
+        // 不带扩展名时补 .exe：TSF 上报的是完整 exe 文件名，少写 .exe 永远匹配不上。
+        if !exe.contains('.') {
+            exe.push_str(".exe");
         }
         if self.new_app_schema.trim().is_empty() {
-            self.status = "先选一个方案".to_string();
-            return;
-        }
-        if exe.contains('/') || exe.contains(',') {
-            self.status = "程序名里不能有 / 或 ,".to_string();
+            self.status = "请先选择方案".to_string();
             return;
         }
         if let Some(entry) = self.app_schemas.iter_mut().find(|(item, _)| item == &exe) {
             entry.1 = self.new_app_schema.clone();
+            self.status = format!("已更新 {exe} 的方案，保存后生效");
         } else {
             self.app_schemas
                 .push((exe.clone(), self.new_app_schema.clone()));
+            self.status = format!("已添加 {exe} 的规则，保存后生效");
         }
         self.new_app_exe.clear();
-        self.status = format!("已添加 {exe}，点「保存」写入");
     }
 
     fn export_backup_to(&mut self, parent: &Path) {
@@ -1097,11 +1185,12 @@ impl Deployer {
                 let page = self.page;
                 *self = Deployer::load();
                 self.page = page;
+                self.chrome_tries = 60;
                 self.reload_dicts();
                 match system::deploy() {
                     Ok(()) => {
                         self.status = format!(
-                            "已还原并重新部署（还原前数据留在 {}）",
+                            "已还原并重新部署（还原前数据备份在 {}）",
                             safety.display()
                         )
                     }
@@ -1141,7 +1230,7 @@ impl Deployer {
 
     fn backup_selected_dict(&mut self) {
         let Some(dict) = self.selected_dict_name() else {
-            self.status = "先在上面选一部用户词典".to_string();
+            self.status = "请先选择一部用户词典".to_string();
             return;
         };
         match system::dict_backup(&dict) {
@@ -1152,14 +1241,17 @@ impl Deployer {
 
     fn restore_dict_snapshot(&mut self, path: &Path) {
         match system::dict_restore(path) {
-            Ok(()) => self.status = format!("已恢复：{}", path.display()),
+            Ok(()) => {
+                self.status = format!("已从快照恢复：{}", path.display());
+                self.pending_dict_restore = None;
+            }
             Err(err) => self.status = format!("恢复失败：{err}"),
         }
     }
 
     fn export_selected_dict(&mut self, path: &Path) {
         let Some(dict) = self.selected_dict_name() else {
-            self.status = "先在上面选一部用户词典".to_string();
+            self.status = "请先选择一部用户词典".to_string();
             return;
         };
         match system::dict_export(&dict, path) {
@@ -1170,7 +1262,7 @@ impl Deployer {
 
     fn import_selected_dict(&mut self, path: &Path) {
         let Some(dict) = self.selected_dict_name() else {
-            self.status = "先在上面选一部用户词典".to_string();
+            self.status = "请先选择一部用户词典".to_string();
             return;
         };
         match system::dict_import(&dict, path) {
@@ -1181,76 +1273,87 @@ impl Deployer {
 
     fn sync_user_data(&mut self) {
         match system::sync_user_data() {
-            Ok(()) => self.status = "同步完成".to_string(),
+            Ok(()) => self.status = "用户数据同步完成".to_string(),
             Err(err) => self.status = format!("同步失败：{err}"),
         }
     }
 
-    fn user_dict_page<'a>(&mut self, ui: &mut Ui<'a>) {
+    fn user_dict_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
         let dicts = self.dicts.clone();
-        let selected = self.selected_dict;
-        ui.column().w_fill().gap(12).children(|ui| {
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("用户词典");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("刷新").clicked() {
-                            self.reload_dicts();
-                        }
-                        if dicts.is_empty() {
-                            ui.text("还没有用户词典").muted();
-                        } else {
-                            ui.text("选一部词典再操作").muted().text_sm();
-                        }
-                    });
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "用户词典", skin);
+                kit::setting_row(ui, None, "当前词典", "选择要备份、导入或导出的一部用户词典", skin, |ui| {
                     if dicts.is_empty() {
-                        ui.text("打过几个字并上屏之后，这里就会出现对应的词典")
-                            .muted()
-                            .text_sm();
-                    }
-                    for (index, name) in dicts.iter().enumerate() {
-                        let clicked = if selected == Some(index) {
-                            ui.button(name).primary().clicked()
-                        } else {
-                            ui.button(name).clicked()
-                        };
-                        if clicked {
-                            self.selected_dict = Some(index);
+                        ui.text("暂无用户词典").text_size(13).text_color(skin.t50());
+                    } else {
+                        let options: Vec<(String, String)> = dicts
+                            .iter()
+                            .map(|d| (d.clone(), d.clone()))
+                            .collect();
+                        let mut current = self.selected_dict_name().unwrap_or_default();
+                        if ui.combobox(&mut current, &options).w(280).changed() {
+                            if let Some(pos) = self.dicts.iter().position(|d| d == &current) {
+                                self.selected_dict = Some(pos);
+                            }
                         }
+                    }
+                    if kit::action_inline(ui, "刷新", None, BtnKind::Regular, true, skin) {
+                        self.reload_dicts();
                     }
                 });
+            });
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("备份与恢复");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("备份当前词典").clicked() {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "单部词典维护", skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "词典快照",
+                    "在同步目录生成 <词典名>.userdb.txt 快照，或从快照文件恢复该词典",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "备份快照", None, BtnKind::Primary, true, skin) {
                             self.backup_selected_dict();
                         }
-                        if ui.button("从快照恢复…").clicked() {
-                            if let Some(path) = system::pick_open_file(
+                        if kit::action_inline(ui, "从快照恢复…", None, BtnKind::Regular, true, skin) {
+                            if self.selected_dict_name().is_none() {
+                                self.status = "请先选择一部用户词典".to_string();
+                            } else if let Some(path) = system::pick_open_file(
                                 "选择要恢复的用户词典快照",
                                 "文本文件",
                                 "txt",
                             ) {
-                                self.restore_dict_snapshot(&path);
+                                self.pending_dict_restore = Some(path);
                             }
                         }
+                    },
+                );
+                if let Some(path) = self.pending_dict_restore.clone() {
+                    kit::notice_strip(
+                        ui,
+                        &format!("确认用 {} 恢复所选词典？当前未保存的词频改动可能被覆盖。", path.display()),
+                        skin,
+                    );
+                    ui.row().w_fill().justify_end().gap(10).items_center().children(|ui| {
+                        if kit::action_inline(ui, "取消", None, BtnKind::Plain, true, skin) {
+                            self.pending_dict_restore = None;
+                        }
+                        if kit::action_inline(ui, "确认恢复", None, BtnKind::Danger, true, skin) {
+                            self.restore_dict_snapshot(&path);
+                        }
                     });
-                    ui.text("备份会在同步目录生成一份 <词典名>.userdb.txt 快照").muted().text_sm();
+                }
 
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("导出为文本…").clicked() {
+                kit::divider(ui, skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "导入与导出文本",
+                    "每行一条词条的纯文本文件，方便编辑或合并外部词表",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "导出文本…", None, BtnKind::Regular, true, skin) {
                             if let Some(dict) = self.selected_dict_name() {
                                 if let Some(path) = system::pick_save_file(
                                     "导出用户词典",
@@ -1261,12 +1364,12 @@ impl Deployer {
                                     self.export_selected_dict(&path);
                                 }
                             } else {
-                                self.status = "先在上面选一部用户词典".to_string();
+                                self.status = "请先选择一部用户词典".to_string();
                             }
                         }
-                        if ui.button("从文本导入…").clicked() {
+                        if kit::action_inline(ui, "导入文本…", None, BtnKind::Regular, true, skin) {
                             if self.selected_dict_name().is_none() {
-                                self.status = "先在上面选一部用户词典".to_string();
+                                self.status = "请先选择一部用户词典".to_string();
                             } else if let Some(path) = system::pick_open_file(
                                 "选择要导入的词典文本",
                                 "文本文件",
@@ -1275,178 +1378,239 @@ impl Deployer {
                                 self.import_selected_dict(&path);
                             }
                         }
-                    });
-                    ui.text("一行一条，方便编辑或把外部词表并进当前词典").muted().text_sm();
-                });
+                    },
+                );
+            });
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("用户数据同步");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("立即同步").clicked() {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "同步与整机备份", skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "用户数据同步",
+                    "将用户目录与同步目录中的词条和配置做双向合并",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "立即同步", None, BtnKind::Regular, true, skin) {
                             self.sync_user_data();
                         }
-                        ui.text("与同步目录双向合并词条与配置").muted().text_sm();
+                    },
+                );
+                kit::divider(ui, skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "整机用户数据备份",
+                    "把全部用户词典、词频与方案设置复制到指定文件夹（不含 build 编译缓存），用于换机迁移",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "导出备份…", None, BtnKind::Regular, true, skin) {
+                            if let Some(parent) = system::pick_folder("选择备份存放位置") {
+                                self.export_backup_to(&parent);
+                            }
+                        }
+                        if kit::action_inline(ui, "从备份还原…", None, BtnKind::Regular, true, skin) {
+                            if let Some(dir) = system::pick_folder("选择要还原的备份文件夹") {
+                                self.pending_restore = Some(dir);
+                            }
+                        }
+                    },
+                );
+                if let Some(dir) = self.pending_restore.clone() {
+                    kit::notice_strip(
+                        ui,
+                        &format!(
+                            "还原会用 {} 覆盖当前用户词典、词频和方案设置；覆盖前自动保留一份 _before_restore_ 备份。",
+                            dir.display()
+                        ),
+                        skin,
+                    );
+                    ui.row().w_fill().justify_end().gap(10).items_center().children(|ui| {
+                        if kit::action_inline(ui, "取消", None, BtnKind::Plain, true, skin) {
+                            self.pending_restore = None;
+                        }
+                        if kit::action_inline(ui, "确认还原并部署", None, BtnKind::Danger, true, skin) {
+                            self.confirm_restore(&dir);
+                        }
                     });
-                });
-
-            self.status_line(ui);
+                }
+            });
         });
     }
 
-    fn service_page<'a>(&mut self, ui: &mut Ui<'a>) {
+    fn service_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
         let install_dir = system::install_dir();
-        ui.column().w_fill().gap(12).children(|ui| {
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("部署与算法服务");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("重新部署").primary().clicked() {
+        let user_dir = self.user_dir.clone();
+        let log_dir = paths::log_dir();
+        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "算法服务", skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "重新部署",
+                    "重新编译码表并重载配置；更换方案或词库后使用",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "重新部署", None, BtnKind::Primary, true, skin) {
                             match system::deploy() {
-                                Ok(()) => {
-                                    self.status = "部署完成，输入法已按新配置工作".to_string()
-                                }
+                                Ok(()) => self.status = "部署完成，输入法已按新配置工作".to_string(),
                                 Err(err) => self.status = format!("部署失败：{err}"),
                             }
                         }
-                        if ui.button("重启算法服务").clicked() {
+                    },
+                );
+                kit::divider(ui, skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "重启算法服务",
+                    "关闭并重新拉起算法服务进程；输入无响应或候选窗异常时使用",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "重启服务", None, BtnKind::Regular, true, skin) {
                             match system::launch_server(None) {
                                 Ok(()) => self.status = "已请求重启算法服务".to_string(),
                                 Err(err) => self.status = format!("无法启动算法服务：{err}"),
                             }
                         }
-                        if ui.button("退出算法服务").clicked() {
+                    },
+                );
+                kit::divider(ui, skin);
+                kit::setting_row(
+                    ui,
+                    None,
+                    "退出算法服务",
+                    "退出当前算法服务进程，下次输入时会自动重新拉起",
+                    skin,
+                    |ui| {
+                        if kit::action_inline(ui, "退出服务", None, BtnKind::Plain, true, skin) {
                             match system::launch_server(Some("/q")) {
                                 Ok(()) => {
-                                    self.status =
-                                        "已请求退出算法服务，下次输入时自动拉起".to_string()
+                                    self.status = "已请求退出算法服务，下次输入时自动拉起".to_string()
                                 }
                                 Err(err) => self.status = format!("无法退出算法服务：{err}"),
                             }
                         }
-                    });
-                    ui.text("改过方案或码表之后重新部署一次；输入没反应、候选窗不出来时重启算法服务")
-                        .muted()
-                        .text_sm();
-                });
+                    },
+                );
+            });
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("文件夹");
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("用户文件夹").clicked() {
-                            system::explore_folder(&self.user_dir);
-                        }
-                        ui.text("词典、方案与自定义配置都在这里").muted().text_sm();
-                    });
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("程序文件夹").clicked() {
-                            system::explore_folder(&install_dir);
-                        }
-                        ui.text("安装目录").muted().text_sm();
-                    });
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("日志文件夹").clicked() {
-                            system::explore_folder(&paths::log_dir());
-                        }
-                        ui.text("出问题时看这里").muted().text_sm();
-                    });
-                });
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "目录位置", skin);
+                folder_row(ui, "用户数据目录", "词典、方案与用户配置", &user_dir, skin);
+                kit::divider(ui, skin);
+                folder_row(ui, "程序安装目录", "输入法程序与共享数据文件", &install_dir, skin);
+                kit::divider(ui, skin);
+                folder_row(ui, "日志目录", "算法服务与界面日志输出位置", &log_dir, skin);
+            });
 
-            self.status_line(ui);
+            kit::card(ui, skin).children(|ui| {
+                kit::section(ui, "关于轻韵 HRime", skin);
+                let version = env!("CARGO_PKG_VERSION");
+                let arch = if cfg!(target_arch = "aarch64") {
+                    "ARM64"
+                } else if cfg!(target_arch = "x86_64") {
+                    "x64"
+                } else {
+                    "x86"
+                };
+                kit::setting_row(ui, None, "版本与架构", "", skin, |ui| {
+                    ui.text(format!("v{version} · {arch}"))
+                        .text_size(13)
+                        .text_color(skin.t60());
+                });
+                kit::divider(ui, skin);
+                kit::setting_row(ui, None, "开源许可", "本项目 GPL-3.0 · 引擎 librime（BSD-3-Clause）· 界面 CPUI（Apache-2.0）", skin, |ui| {
+                    if kit::action_inline(ui, "项目主页", Some(icons::Glyph::External), BtnKind::Regular, true, skin) {
+                        system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime");
+                    }
+                    if kit::action_inline(ui, "版本发布", None, BtnKind::Regular, true, skin) {
+                        system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime/releases");
+                    }
+                });
+            });
         });
     }
+}
 
-    fn about_page<'a>(&self, ui: &mut Ui<'a>) {
-        let version = env!("CARGO_PKG_VERSION");
-        let arch = if cfg!(target_arch = "aarch64") {
-            "ARM64"
-        } else if cfg!(target_arch = "x86_64") {
-            "x64"
-        } else {
-            "x86"
-        };
-        ui.column().w_fill().gap(12).children(|ui| {
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("轻韵 HRime");
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("版本");
-                        ui.text(version).muted();
-                    });
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("运行架构");
-                        ui.text(arch).muted();
-                    });
-                    ui.row().gap(8).items_center().children(|ui| {
-                        if ui.button("项目主页").clicked() {
-                            system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime");
-                        }
-                        if ui.button("版本发布").clicked() {
-                            system::open_target(
-                                "https://github.com/PanDaDaTech/Hydrogen-Rime/releases",
-                            );
-                        }
-                    });
-                    ui.text("项目主页：github.com/PanDaDaTech/Hydrogen-Rime；版本发布页可下载历史版本与更新说明")
-                        .muted()
-                        .text_sm();
-                });
+fn folder_row<'a>(ui: &mut Ui<'a>, title: &str, desc: &str, path: &Path, skin: Skin) {
+    let path_str = path.display().to_string();
+    let path_buf = path.to_path_buf();
+    kit::setting_row(ui, None, title, desc, skin, |ui| {
+        ui.text(path_str)
+            .text_size(12)
+            .text_color(skin.t50())
+            .w(260)
+            .truncate();
+        if kit::action_inline(ui, "打开", Some(icons::Glyph::Folder), BtnKind::Regular, true, skin) {
+            system::explore_folder(&path_buf);
+        }
+    });
+}
 
-            ui.column()
-                .w_fill()
-                .p(16)
-                .gap(8)
-                .bordered()
-                .rounded_md()
-                .children(|ui| {
-                    ui.heading("组件与许可");
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("输入引擎");
-                        ui.text("librime（BSD-3-Clause）").muted();
-                    });
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("界面基础");
-                        ui.text("Rust / CPUI（Apache-2.0）").muted();
-                    });
-                    ui.row().gap(12).items_center().children(|ui| {
-                        ui.text("本项目");
-                        ui.text("GPL-3.0").muted();
-                    });
-                });
-        });
+/// 字族显示选择：默认 `font_face` 以 `Segoe UI Emoji` 字符范围段开头，
+/// 直接取首段会把下拉框首项显示成 Emoji 字体。优先取回退链里第一个本机中文字体。
+fn pick_display_family(face: &str, families: &[String]) -> String {
+    for seg in face.split(',') {
+        let fam = fonts::primary_family(seg);
+        if !fam.is_empty() && families.iter().any(|f| f == &fam) {
+            return fam;
+        }
     }
+    let primary = fonts::primary_family(face);
+    if primary.is_empty() {
+        DEFAULT_FONT_FAMILY.to_string()
+    } else {
+        primary
+    }
+}
+
+fn sorted_pairs(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut sorted = pairs.to_vec();
+    sorted.sort();
+    sorted
+}
+
+fn slider_value(
+    ui: &mut Ui<'_>,
+    value: &mut i64,
+    min: i64,
+    max: i64,
+    suffix: &str,
+    width: f32,
+) {
+    ui.slider(value, min..=max).step(1).w(width);
+    ui.container(Style::row().w(56).items_center().justify_end()).children(|ui| {
+        ui.text(format!("{value}{suffix}")).text_size(13);
+    });
+}
+
+fn slider_row<'a>(
+    ui: &mut Ui<'a>,
+    title: &str,
+    desc: &str,
+    value: &mut i64,
+    min: i64,
+    max: i64,
+    suffix: &str,
+    width: f32,
+    skin: Skin,
+) {
+    kit::setting_row(ui, None, title, desc, skin, |ui| {
+        slider_value(ui, value, min, max, suffix, width);
+    });
 }
 
 fn app_schema_options(current: &str) -> Vec<(String, String)> {
     let mut options = vec![
         (
             schemas::PINYIN_SCHEMA.to_string(),
-            "拼音 · 白霜词库 (rime_mint)".to_string(),
+            "拼音（白霜词库 rime_mint）".to_string(),
         ),
         (
             schemas::WUBI_SCHEMA.to_string(),
-            "五笔 86 · 极点词库 (wubi86_jidian)".to_string(),
+            "五笔 86（极点词库 wubi86_jidian）".to_string(),
         ),
     ];
     if !current.is_empty() && !options.iter().any(|(value, _)| value == current) {
@@ -1470,6 +1634,7 @@ fn preview_item<'a>(
     label: &str,
     candidate: &str,
     comment: &str,
+    mark_text: &str,
     point: f32,
     colors: SchemeColors,
 ) {
@@ -1483,7 +1648,7 @@ fn preview_item<'a>(
     } else {
         colors.candidate_text
     };
-    let mut item = ui.row().gap(6).items_center().px(6).py(2).rounded(4);
+    let mut item = ui.row().gap(6).items_center().px(8).py(3).rounded(4);
     if highlighted {
         item = item.bg(to_color(colors.hilited_candidate_back));
     }
@@ -1501,22 +1666,16 @@ fn preview_item<'a>(
                 .text_color(to_color(colors.comment))
                 .text_size(point * 0.85);
         }
+        if highlighted && !mark_text.is_empty() {
+            ui.text(mark_text)
+                .text_color(to_color(colors.hilited_mark))
+                .text_size(point * 0.9);
+        }
     });
-}
-
-/// 一行开关加说明。做成自由函数，调用处才能同时借用 `ui` 和 `self` 里的字段。
-fn switch_row<'a>(ui: &mut Ui<'a>, label: &str, on: &mut bool, hint: &str) {
-    ui.row().gap(12).items_center().children(|ui| {
-        ui.text(label);
-        ui.switch(on, "");
-    });
-    if !hint.is_empty() {
-        ui.text(hint).muted().text_sm();
-    }
 }
 
 /// 加载三条 face 配置：`font_face` 缺省用微软雅黑，label / comment 缺省跟随
-/// `font_face`（与 `UIStyleSettings` 一致）。
+/// `font_face`。
 fn load_font_faces(cfg: &StyleConfig) -> [String; 3] {
     let first = cfg.get_string(FONT_FACE_KEYS[0]).unwrap_or_default();
     let first = if first.is_empty() {
@@ -1537,8 +1696,7 @@ fn load_font_faces(cfg: &StyleConfig) -> [String; 3] {
 
 /// 字号：`label_font_point` / `comment_font_point` 缺省跟随 `font_point`。
 fn load_font_point(cfg: &StyleConfig) -> i64 {
-    cfg.get_int(FONT_POINT_KEYS[0])
-        .unwrap_or(FALLBACK_FONT_POINT)
+    cfg.get_int(FONT_POINT_KEYS[0]).unwrap_or(FALLBACK_FONT_POINT)
 }
 
 fn bool_text(value: bool) -> &'static str {
@@ -1581,61 +1739,109 @@ fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
 
 impl App for Deployer {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        let mut page = self.page;
-        // 根容器要铺满窗口，否则右侧列按内容宽度收窄；左栏从顶部开始排完
-        // 8 个导航项（不放 spacer，避免小窗口下底部几项被挤出可见区域），
-        // 右侧内容放进纵向滚动容器，窗口矮时「保存」与底部卡片也能滚到。
-        ui.row().w_fill().h_fill().children(|ui| {
-            ui.column()
-                .w(208)
-                .h_fill()
-                .p(12)
-                .gap(4)
-                .bg_muted()
-                .children(|ui| {
-                    ui.heading("轻韵 HRime");
-                    for (value, label, _) in PAGES {
-                        ui.sidebar_item(&mut page, value, label);
-                    }
-                });
+        kit::set_animations_enabled(true);
+        if self.chrome_tries < 60 {
+            self.chrome_tries += 1;
+            let applied = chrome::adopt();
+            if applied.window_found && applied.maximise_disabled {
+                self.chrome_tries = 60;
+            }
+        }
 
-            ui.scroll()
-                .w_fill()
-                .h_fill()
-                .p(24)
-                .gap(10)
+        let mode = if ui.theme().is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let skin = Skin::new(mode, DEFAULT_HUE, 1.0);
+
+        ui.container(Style::column().w_fill().h_fill().bg(skin.page()))
+            .children(|ui| {
+                self.title_bar(ui, skin);
+
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .h_fill()
+                        .px(kit::PAD_OUTER_X)
+                        .pt(kit::PAGE_TOP_PAD)
+                        .pb(metrics::BODY_PADDING)
+                        .gap(kit::GAP_RAIL_CONTENT)
+                        .items_stretch(),
+                )
                 .children(|ui| {
-                    let (title, subtitle): (&str, &str) = PAGES
-                        .iter()
-                        .find(|(p, _, _)| *p == page)
-                        .map(|(_, title, subtitle)| (*title, *subtitle))
-                        .unwrap_or(("外观", ""));
-                    ui.heading(title);
-                    ui.text(subtitle).muted();
-                    ui.separator();
-                    if page != self.page {
-                        self.page = page;
-                        if page == Page::UserDict {
-                            self.reload_dicts();
+                    // 左侧导航卡（无边框白卡，靠底色差分层）
+                    ui.container(
+                        Style::column()
+                            .w(metrics::SIDEBAR_WIDTH)
+                            .h_fill()
+                            .p(10)
+                            .gap(4)
+                            .bg(skin.card())
+                            .rounded(skin.radius(RADIUS_LARGE)),
+                    )
+                    .children(|ui| {
+                        for (value, label, _, glyph) in PAGES {
+                            let chosen = self.page == value;
+                            if kit::nav_item(ui, glyph, label, chosen, skin) && !chosen {
+                                self.page = value;
+                                self.scroll_reset = true;
+                                self.pending_restore = None;
+                                self.pending_dict_restore = None;
+                                if value == Page::UserDict {
+                                    self.reload_dicts();
+                                }
+                            }
                         }
-                    }
-                    match page {
-                        Page::Appearance => self.appearance_page(ui),
-                        Page::Font => self.font_page(ui),
-                        Page::Input => self.input_page(ui),
-                        Page::Candidate => self.candidate_page(ui),
-                        Page::Advanced => self.advanced_page(ui),
-                        Page::UserDict => self.user_dict_page(ui),
-                        Page::Service => self.service_page(ui),
-                        Page::About => self.about_page(ui),
-                    }
+                    });
+
+                    // 右侧：页头 + 滚动内容 + 固定底栏
+                    ui.container(Style::column().w_fill().h_fill().gap(kit::GAP_SECTION))
+                        .children(|ui| {
+                            self.page_header(ui, self.page, skin);
+                            let reset_scroll = self.scroll_reset;
+                            self.scroll_reset = false;
+                            let (_, scroll_resp) = ui
+                                .scroll()
+                                .w_fill()
+                                .h_fill()
+                                .children_with_response(|ui| {
+                                    ui.column()
+                                        .w_fill()
+                                        .gap(kit::GAP_SECTION)
+                                        .pr(kit::SCROLLBAR_SLOT)
+                                        .pb(4)
+                                        .children(|ui| match self.page {
+                                            Page::Appearance => self.appearance_page(ui, skin),
+                                            Page::Font => self.font_page(ui, skin),
+                                            Page::Input => self.input_page(ui, skin),
+                                            Page::Candidate => self.candidate_page(ui, skin),
+                                            Page::Advanced => self.advanced_page(ui, skin),
+                                            Page::UserDict => self.user_dict_page(ui, skin),
+                                            Page::Service => self.service_page(ui, skin),
+                                        });
+                                });
+                            if reset_scroll {
+                                ui.set_scroll_offset(&scroll_resp, 0.0);
+                            }
+                            self.footer_bar(ui, skin);
+                        });
                 });
-        });
-        self.page = page;
+            });
+
+        // 最小化/关闭必须在当前 ui() 帧内执行，不能延迟到 App::update。
+        if self.pending_minimize {
+            self.pending_minimize = false;
+            ui.minimize_window();
+        }
+        if self.pending_close {
+            self.pending_close = false;
+            ui.close_window();
+        }
     }
 }
 
-/// 命令行帮助（`/?`、`/help`），文案对应 C++ `HRimeDeployer.cpp`。
+/// 命令行帮助（`/?`、`/help`）。
 fn show_help() {
     #[cfg(windows)]
     {
@@ -1646,7 +1852,7 @@ fn show_help() {
             text.encode_utf16().chain(std::iter::once(0)).collect()
         };
         let message = wide(
-            "用法：HRimeDeployer.exe [选项]\n             /? 或 /help\t- 显示本帮助\n             /deploy\t\t- 重新部署（更新工作区）\n             /dict\t\t- 管理用户词典\n             /sync\t\t- 同步用户数据\n             /install\t\t- 安装后首次部署",
+            "用法：HRimeDeployer.exe [选项]\n             /? 或 /help\t- 显示本帮助\n             /deploy\t\t- 重新部署\n             /dict\t\t- 打开词典与备份页\n             /sync\t\t- 同步用户数据",
         );
         let caption = wide("HRime 部署工具");
         unsafe {
@@ -1660,7 +1866,7 @@ fn show_help() {
     }
 }
 
-/// 失败提示框提供「是」按钮直接打开日志目录（Fluxdown 风格）。
+/// 失败提示框提供「是」按钮直接打开日志目录。
 fn show_error_with_logs(title: &str, text: &str) {
     #[cfg(windows)]
     {
@@ -1731,7 +1937,7 @@ fn focus_existing_settings() {
         HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
     };
 
-    let title: Vec<u16> = "轻韵 HRime 设置"
+    let title: Vec<u16> = WINDOW_TITLE
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -1772,20 +1978,18 @@ fn focus_existing_settings() {
 }
 
 fn main() -> Result<(), cpui::Error> {
+    chrome::ensure_dpi_aware();
     let started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(|arg| arg.to_ascii_lowercase());
     crate::log_line!("start args={:?}", args);
 
-    // 安装器 / 托盘 / 快捷方式都按 C++ 版本的命令行约定调用；帮助与版本信息
-    // 不需要加载 librime，先处理。
+    // 帮助与 /sync 等命令行操作优先处理；部署/设置页启动前统一做用户目录准备。
     if args.len() == 1 && matches!(first.as_deref(), Some("/?") | Some("/help")) {
         show_help();
         return Ok(());
     }
 
-    // 与 C++ `Configurator` 构造函数一致：迁移旧配置、按安装器选择落首次部署
-    // 配置、补齐自带 Win11 主题。
     let user_dir = paths::user_data_dir();
     let _ = std::fs::create_dir_all(&user_dir);
     hrime_core::bootstrap::prepare_user_dir(&user_dir);
@@ -1808,8 +2012,7 @@ fn main() -> Result<(), cpui::Error> {
             std::process::exit(code);
         }
         Some("/sync") if args.len() == 1 => {
-            // 同步完只弹一条 Windows 通知（由算法服务的托盘气泡弹出），不再弹
-            // 完成提示框；失败仍用消息框告知原因。服务没在运行时静默结束。
+            // 同步完由算法服务托盘弹通知；失败用消息框告知原因。
             match system::sync_user_data() {
                 Ok(()) => {
                     let notified = hrime_ipc::Client::connect()
@@ -1829,8 +2032,7 @@ fn main() -> Result<(), cpui::Error> {
         _ => {}
     }
 
-    // 设置页单实例：已经开着一个设置窗口（含 /dict 打开的）时，第二次点击只把
-    // 它激活到前台，不再多开窗口，也不弹「禁止多开」的提示框。
+    // 设置页单实例：已开设置窗口时只激活前台窗口。
     #[cfg(windows)]
     match acquire_settings_instance() {
         SettingsInstance::Existing => {
@@ -1840,7 +2042,6 @@ fn main() -> Result<(), cpui::Error> {
         }
         SettingsInstance::Primary(handle) => {
             crate::log_line!("settings window is primary");
-            // 进程存续期间保持互斥量句柄，退出时由系统释放。
             std::mem::forget(handle);
         }
     }
@@ -1848,15 +2049,37 @@ fn main() -> Result<(), cpui::Error> {
     let loaded = std::time::Instant::now();
     let mut app = Deployer::load();
     app.page = page;
+    if page == Page::UserDict {
+        app.reload_dicts();
+    }
     crate::log_line!(
         "settings loaded in {}ms, creating window (total {}ms)",
         loaded.elapsed().as_millis(),
         started.elapsed().as_millis()
     );
-    cpui::run(
-        Options::new("轻韵 HRime 设置")
-            .size(960, 640)
-            .min_size(780, 520),
-        app,
-    )
+
+    let skin_light = Skin::new(ThemeMode::Light, DEFAULT_HUE, 1.0);
+    let skin_dark = Skin::new(ThemeMode::Dark, DEFAULT_HUE, 1.0);
+    let (width, height) = match chrome::work_area() {
+        Some((aw, ah)) => (
+            chrome::fit_to(WINDOW_W, WINDOW_MIN_W, aw),
+            chrome::fit_to(WINDOW_H, WINDOW_MIN_H, ah),
+        ),
+        None => (WINDOW_W, WINDOW_H),
+    };
+    let mut options = Options::new(WINDOW_TITLE)
+        .size(width, height)
+        // 固定尺寸 + 自绘标题栏，避免分层透明窗口手动边缘缩放触发 Aero 边框。
+        .resizable(false)
+        .centered()
+        .decorations(false)
+        .transparent(true)
+        .fonts(Skin::font_set())
+        .themes(skin_light.cpui_theme(true), skin_dark.cpui_theme(true))
+        .appearance(Appearance::System);
+    if let Some(icon) = icons::brand_bitmap() {
+        options = options.icon(icon);
+    }
+    cpui::run(options, app)
 }
+

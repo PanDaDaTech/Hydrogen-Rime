@@ -8,12 +8,12 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 | crate | 对应 C++ | 状态 |
 | :--- | :--- | :--- |
-| `hrime-core` | `include/HRimeUtility.h`、`HRimeDeployer/Configurator.cpp` / `UIStyleSettings.cpp` / `SettingsActions.cpp` 的纯逻辑 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
-| `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/`、`HRimeIPCServer/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
-| `hrime-rime` | `HRimeDeployer/Configurator.cpp`、`RimeWithHRime/RimeWithHRime.cpp` 里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
-| `hrime-server` | `HRimeServer` + `RimeWithHRime` | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
+| `hrime-core` | 原 C++ `HRimeDeployer` 配置逻辑的 Rust 实现 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
+| `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
+| `hrime-rime` | 原 C++ `Configurator` / 算法服务里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
+| `hrime-server` | 原 C++ `HRimeServer` + `RimeWithHRime`（C++ 工程已删除） | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
 | `hrime-ui` | `HRimeUI`（候选窗） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
-| `hrime-deployer` | `HRimeDeployer`（设置窗口） | 八页全部接上真实配置或动作，部署与词典操作直接调 librime；支持 `/deploy`、`/sync`、`/dict`、`/install`、`/?` 命令行，启动前执行首次部署引导（旧配置迁移、按安装器选择写 default/方案 patch、补齐 Win11 主题） |
+| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 7 个导航页（外观 / 字体 / 输入 / 候选窗 / 高级 / 词典与备份 / 服务与关于），无边框自绘标题栏 + PanDa 令牌组件，底部固定保存栏带未保存判断与放弃更改；部署与词典操作直接调 librime；支持 `/deploy`、`/sync`、`/dict`、`/?`（或 `/help`）命令行，启动前执行首次部署引导 |
 
 ## 外观页目前接了什么
 
@@ -21,8 +21,8 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   `data\hrime.yaml`，按 rime 的「基础 + patch」语义合并出生效配置。
 - 明暗模式三态（跟随系统 / 浅色 / 深色）→ `style/color_scheme` +
   `style/color_scheme_dark`（与 `UIStyleSettings::GetColorMode` 一致）。
-- 配色方案列表来自基础配置的 `preset_color_schemes`（深色方案不单独列）。
-- 候选窗 `style/layout/corner_radius` / `shadow_radius`。
+- 配色方案列表来自基础配置的 `preset_color_schemes`（深色方案不单独列；浅色方案少于 2 个时不显示多余的方案选择行）。
+- 候选窗 `style/layout/corner_radius` / `shadow_radius` 滑杆调节，外观页可切换浅色/深色预览。
 - 保存只改 `patch:` 段里对应的行，其余行（注释、缩进、顺序）原样保留。
 
 ## 字体页目前接了什么
@@ -31,30 +31,33 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   竖排变体；`combobox` 可直接输入筛选。
 - 候选词 / 序号 / 注释统一一套字体与字号：选字体时三个 `*_font_face` 键的
   首选字族一起换，并保留各自逗号后的回退链；字号滑杆 8–32 磅。
-- 「恢复默认」回到微软雅黑 12 磅；保存时只写改动过的键，没改的键不碰。
+- 「恢复默认」回到微软雅黑 14 磅（与 `hrime.yaml` 一致）；字体下拉框初始字族自动跳过回退链开头的 `Segoe UI Emoji` 字符范围段，取第一个本机中文字体；保存时只写改动过的键，没改的键不碰。
 
 ## 输入 / 候选窗 / 更多选项
 
-- 样式键表迁自 `include/HRimeStyleKeys.h`（除配色外 19 项）：布尔 → `switch`，
-  枚举 → `segmented`，整数 → `slider`（范围与旧窗口 `RangeForKey` 一致），
-  文本（`label_format` / `mark_text`）→ `text_input`；基础配置缺键时按表里的默认值。
+- 样式键表在 `hrime-core/src/style.rs`（17 个渲染层真实消费的键；只序列化不消费的
+  `style/click_to_capture`、`style/ascii_tip_follow_cursor` 已从设置页与键表移除，
+  IPC wire 结构体字段保持不变）：布尔 → 开关，枚举 → `segmented`，整数 → `slider`，
+  文本（`label_format` / `mark_text`）→ `text_input`；缺键或越界按默认值与范围收敛。
 - 输入页：方案三选一（拼音 / 五笔 86 / 五笔混输）写 `default.custom.yaml` 的
-  `schema_list`（混输强制五笔在前）；词语联想写两个方案的
-  `translator/enable_word_completion` + `enable_completion`；用户词频写两个方案的
-  `translator/enable_user_dict`；标点配对、编码显示、内联编码、悬停、托盘等样式键。
-- 候选窗页：布局方向、对齐方式、显示候选注释、拼音提示位数（`rime_mint` 的
-  `translator/spelling_hints`，0–8）。
-- 更多选项页：宽高上下限、增强定位、候选缩写长度、序号格式、标记文本；按程序
-  「命令行默认英文」写 `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe}/ascii_mode`。
-- 保存只写本次动过的键；没改过的键、注释、缩进、顺序一个字节都不碰。
-- 按程序固定方案（`app_schemas/<exe>`）用界面增删改（exe 名自动转小写 +
-  方案下拉），保存按与加载时的差异写 patch 或删键。
-- 整机备份/还原：导出整个用户目录（跳过 `build`、`_before_restore_*`、
-  `HRime-Backup-*`）到所选文件夹的 `HRime-Backup-年月日-时分`；还原只覆盖不删，
-  覆盖前先留 `_before_restore_*`，还原后自动重新部署。还原确认在页面内完成。
-- 外观页候选窗预览：按当前配色（解析 `preset_color_schemes`，含 ARGB/RGBA/ABGR
-  与 C++ 同款回退链）、圆角、阴影、字号、布局方向（横排/竖排）、序号格式、
-  是否显示注释实时画出模拟候选窗。
+  `schema_list`（混输时 `SchemaMode::plan_ids` 保留用户已有的方案顺序）；词语补全只写两个方案的
+  `translator/enable_word_completion`（不再连写 `enable_completion`，避免关掉五笔词组前缀补全）；
+  用户词频写 `translator/enable_user_dict`；内联编码、编码显示方式、标点配对、托盘图标。
+- 候选窗页：排列方向、行内对齐、悬停效果、滚轮翻页、显示候选注释、拼音提示位数
+  （`rime_mint` 的 `translator/spelling_hints`，0–8）、序号格式、标记文本、候选缩写长度。
+- 高级页：宽高上下限（0–600）、增强定位、命令行默认英文（写
+  `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe,powershell.exe,pwsh.exe}/ascii_mode`）、
+  按程序固定方案。
+- 保存只写本次动过的键；没改过的键、注释、缩进、顺序一个字节都不碰；底部栏「放弃更改」
+  从磁盘重新加载快照丢弃草稿。
+- 按程序固定方案（`app_schemas/<exe>`）用界面增删改：exe 名统一转小写，拒绝路径分隔符与
+  空白字符，缺扩展名自动补 `.exe`；保存用忽略大小写的行级 patch 函数清理/写入，避免用户手写
+  大写 `DEVENV.exe` 后删除或修改残留旧行。
+- 整机备份/还原移到「词典与备份」页：导出用户数据（跳过 `build`、`_before_restore_*`、
+  `HRime-Backup-*`）到所选文件夹；还原只覆盖不删，覆盖前先留 `_before_restore_*`，
+  还原后自动重新部署。还原确认在页面内完成。
+- 外观页候选窗预览：按当前配色、圆角、阴影、字号、排列方向、序号格式、注释与标记文本
+  实时画出模拟候选窗，支持浅色/深色预览切换。
 
 ## 用户词典与算法服务
 

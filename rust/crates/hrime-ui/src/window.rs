@@ -1,11 +1,15 @@
 //! CPUI 候选窗窗口、交互与绘制。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{App, AppControl, Color, Font, Options, Painter, Rect, Ui, Waker, Window};
+use cpui::{
+    App, AppControl, Color, Font, FontSet, FontSpec, FontWeight, FontWeights, Options, Painter, Rect,
+    Ui, Waker, Window,
+};
 use hrime_ipc::model::HoverType;
 
 use crate::layout::{self, LayoutPlan};
@@ -114,6 +118,79 @@ pub struct UiHandle {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// 内嵌兜底字体（复用设置页的 MiSans 子集，纯内存映射，不依赖系统字体目录）。
+const EMBEDDED_FALLBACK_FONT: &[u8] =
+    include_bytes!("../../hrime-deployer/assets/MiSans-Medium.ttf");
+
+/// 候选窗字体栈：优先微软雅黑（名称 + 文件路径），并以宋体路径、内嵌字节字体兜底。
+///
+/// CPUI 默认 `FontSet` 的 `ui` 候选只有 `segoeui.ttf`，`mono` 只有 `CascadiaMono.ttf`/`consola.ttf`
+/// （`msyh.ttc` 仅在 fallbacks 里，不参与主字体挑选）。WinPE 精简掉 `segoeui.ttf`/`consola.ttf`
+/// 后 `Fonts::load` 直接返回 `Err(NoFont)`，`cpui::run` 在窗口 `create()` 阶段失败退出，候选窗
+/// 原生窗口根本建不出来（`hwnd` 恒为 0）。这里补上雅黑/宋体 `Path` 候选（按路径直开，不依赖
+/// 注册表索引）和 `FontSpec::Bytes` 保底，保证精简 PE 下 `ui` 槽必有可用主字体。
+fn candidate_font_set() -> FontSet {
+    let fonts_dir = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    let mut fonts = FontSet::default();
+    fonts.ui = vec![
+        FontSpec::Name("Microsoft YaHei".to_string()),
+        FontSpec::Path(fonts_dir.join("msyh.ttc")),
+        FontSpec::Path(fonts_dir.join("msyh.ttf")),
+        FontSpec::Path(fonts_dir.join("simsun.ttc")),
+        FontSpec::Bytes(EMBEDDED_FALLBACK_FONT),
+    ];
+    fonts.mono = vec![
+        FontSpec::Name("Consolas".to_string()),
+        FontSpec::Path(fonts_dir.join("consola.ttf")),
+        FontSpec::Bytes(EMBEDDED_FALLBACK_FONT),
+    ];
+    fonts.weights = FontWeights::uniform(FontWeight::NORMAL);
+    fonts.cjk_language = Some("zh-CN".to_string());
+    fonts
+}
+
+fn candidate_window_options(owner: isize, offscreen_origin: bool) -> Options {
+    let mut options = Options::new("HRime Candidate")
+        .size(2.0, 2.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .focused(false)
+        .skip_taskbar(true)
+        .visible(false)
+        .fonts(candidate_font_set());
+    if offscreen_origin {
+        options = options.position(-10000.0, -10000.0);
+    }
+    // 建窗时直接传 Win32 owner（CreateWindowEx 的 hWndParent 对 WS_POPUP 即 owner），
+    // 避免事后跨线程 SetWindowLongPtr(GWLP_HWNDPARENT) 在 SearchApp 中报 gle=87 失败。
+    // owner=0（重试兜底）时传 0 保持 winit POPUP 标志。
+    options.owner_window(owner)
+}
+
+fn run_ui_loop(shared: Arc<Shared>, owner: isize, offscreen_origin: bool) -> Result<(), String> {
+    let app = UiApp::new(shared);
+    let options = candidate_window_options(owner, offscreen_origin);
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpui::run(options, app))) {
+        Ok(result) => result.map_err(|e| format!("{e}")),
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "non-string panic payload".to_string()
+            };
+            Err(format!("thread panicked: {msg}"))
+        }
+    }
+}
+
 impl UiHandle {
     pub fn spawn(preview: bool, owner: isize) -> Box<Self> {
         let shared = Arc::new(Shared::new(preview, owner));
@@ -121,21 +198,24 @@ impl UiHandle {
         let thread = std::thread::Builder::new()
             .name("hrime-ui".to_string())
             .spawn(move || {
-                let app = UiApp::new(thread_shared);
-                let options = Options::new("HRime Candidate")
-                    .size(2.0, 2.0)
-                    .position(-10000.0, -10000.0)
-                    .resizable(false)
-                    .decorations(false)
-                    .transparent(true)
-                    .always_on_top(true)
-                    .focused(false)
-                    .skip_taskbar(true)
-                    .visible(false)
-                    // 建窗时直接传 Win32 owner（CreateWindowEx 的 hWndParent 对 WS_POPUP 即 owner），
-                    // 避免事后跨线程 SetWindowLongPtr(GWLP_HWNDPARENT) 在 SearchApp 中报 gle=87 失败。
-                    .owner_window(owner);
-                let _ = cpui::run(options, app);
+                crate::log_ui(&format!(
+                    "ui thread started owner=0x{:x} preview={}",
+                    owner as usize, preview
+                ));
+                match run_ui_loop(Arc::clone(&thread_shared), owner, true) {
+                    Ok(()) => crate::log_ui("ui event loop exited normally"),
+                    Err(first_err) => {
+                        crate::log_ui(&format!(
+                            "ui event loop failed ({first_err}), retrying without owner/position"
+                        ));
+                        match run_ui_loop(Arc::clone(&thread_shared), 0, false) {
+                            Ok(()) => crate::log_ui("ui retry event loop exited normally"),
+                            Err(second_err) => {
+                                crate::log_ui(&format!("ui retry event loop failed ({second_err})"));
+                            }
+                        }
+                    }
+                }
             });
         match thread {
             Ok(thread) => Box::new(Self {
@@ -613,6 +693,7 @@ impl App for UiApp {
                     let hwnd = win32.hwnd.get();
                     self.native_hwnd = hwnd;
                     self.shared.hwnd.store(hwnd, Ordering::SeqCst);
+                    crate::log_ui(&format!("ui hwnd ready 0x{:x}", hwnd as usize));
                     #[cfg(windows)]
                     {
                         disable_dwm_transitions(hwnd);

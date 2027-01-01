@@ -151,12 +151,30 @@ static bool RunAsShellUser(const std::wstring& command_line,
                                env ? CREATE_UNICODE_ENVIRONMENT : 0, env,
                                workdir.c_str(), &si, &pi);
   DWORD err = ok ? 0 : GetLastError();
+  if (!ok) {
+    // WinPE 默认不运行 Secondary Logon 服务（seclogon），CreateProcessWithTokenW
+    // 经其代理创建进程会失败（如 err=1069）。SYSTEM/管理员持有
+    // SeAssignPrimaryTokenPrivilege，直接用 CreateProcessAsUserW 本地建进程。
+    DWORD asuser_err = 0;
+    ok = CreateProcessAsUserW(primary, NULL, cmd.data(), NULL, NULL, FALSE,
+                              (env ? CREATE_UNICODE_ENVIRONMENT : 0) |
+                                  CREATE_NEW_PROCESS_GROUP,
+                              env, workdir.c_str(), &si, &pi);
+    asuser_err = ok ? 0 : GetLastError();
+    if (!ok) {
+      SetupLog(L"shell token: CreateProcessWithTokenW(shell=%lu) failed err=%lu, "
+               L"CreateProcessAsUserW also failed err=%lu",
+               pid, err, asuser_err);
+    } else {
+      SetupLog(L"shell token: CreateProcessAsUserW fallback spawned pid=%lu "
+               L"(WithTokenW err=%lu)",
+               pi.dwProcessId, err);
+    }
+  }
   if (env)
     DestroyEnvironmentBlock(env);
   CloseHandle(primary);
   if (!ok) {
-    SetupLog(L"shell token: CreateProcessWithTokenW(shell=%lu) failed err=%lu",
-             pid, err);
     return false;
   }
   SetupLog(L"shell token: spawned pid=%lu", pi.dwProcessId);

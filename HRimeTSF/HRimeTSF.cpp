@@ -13,9 +13,7 @@
 #include "ResponseParser.h"
 #include <cstdarg>
 #include <cstdio>
-#include <vector>
 
-// 追加写 %TEMP%\hrime_tsf.log。
 void TSFLog(const char* fmt, ...) {
   char msg[512];
   va_list args;
@@ -25,14 +23,14 @@ void TSFLog(const char* fmt, ...) {
   SYSTEMTIME st;
   GetLocalTime(&st);
   char line[700];
-  int n = snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] [%lu] %s\r\n",
+  int n = snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] [%lu:%lu] %s\r\n",
                    st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-                   (unsigned long)GetCurrentProcessId(), msg);
+                   (unsigned long)GetCurrentProcessId(),
+                   (unsigned long)GetCurrentThreadId(), msg);
   if (n <= 0)
     return;
   if (n >= (int)sizeof(line))
     n = (int)sizeof(line) - 1;
-  // 句柄常开复用。
   static SRWLOCK lock = SRWLOCK_INIT;
   static HANDLE handle = INVALID_HANDLE_VALUE;
   static bool opened = false;
@@ -55,6 +53,7 @@ void TSFLog(const char* fmt, ...) {
   ReleaseSRWLockExclusive(&lock);
 }
 
+
 static void error_message(const WCHAR* msg) {
   static DWORD next_tick = 0;
   DWORD now = GetTickCount();
@@ -64,7 +63,10 @@ static void error_message(const WCHAR* msg) {
   }
 }
 
-// 服务不可达时的退避。
+// Shared back-off state. Every pipe I/O call is time-bounded (see
+// PipeChannel), so a slow or hung HRimeServer can no longer freeze a UI
+// thread; the back-off additionally keeps repeated key presses / focus
+// changes from each paying the full timeout again while it is unreachable.
 static std::mutex g_connect_mutex;
 static std::chrono::steady_clock::time_point g_backoff_until{};
 
@@ -158,16 +160,7 @@ STDMETHODIMP HRimeTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP HRimeTSF::Deactivate() {
-  _ClearPendingResponses();
-  {
-    std::lock_guard<std::mutex> lock(_pendingMutex);
-    _editSessionQueued = false;
-    _sessionContext = nullptr;
-  }
-  _pEditSessionContext = nullptr;
-  _status.composing = false;
-  _pComposition = nullptr;
-
+  TSFLog("deactivate this=%p tm=%p", (void*)this, (void*)_pThreadMgr);
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -181,7 +174,7 @@ STDMETHODIMP HRimeTSF::Deactivate() {
 
   _UninitCompartment();
 
-  _UninitThreadFocusSink();
+  _UninitThreadMgrEventSink();
 
   _pThreadMgr = NULL;
 
@@ -195,14 +188,13 @@ STDMETHODIMP HRimeTSF::Deactivate() {
 STDMETHODIMP HRimeTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
                                   TfClientId tfClientId,
                                   DWORD dwFlags) {
-  {
-    wchar_t mod[MAX_PATH] = {0};
-    wchar_t exe[MAX_PATH] = {0};
-    GetModuleFileNameW(g_hInst, mod, MAX_PATH);
-    GetModuleFileNameW(NULL, exe, MAX_PATH);
-    TSFLog("activate tsfdiag1 flags=%lu module=%ls exe=%ls",
-           (unsigned long)dwFlags, mod, exe);
-  }
+  wchar_t exe[MAX_PATH] = {0};
+  GetModuleFileNameW(NULL, exe, MAX_PATH);
+  char exe8[260] = {0};
+  WideCharToMultiByte(CP_UTF8, 0, exe, -1, exe8, 259, nullptr, nullptr);
+  TSFLog("activate this=%p tm=%p client=%lu flags=%lu exe=%s",
+         (void*)this, (void*)pThreadMgr, (unsigned long)tfClientId,
+         (unsigned long)dwFlags, exe8);
   LoadHRimeLogLevelFromRegistry();
   com_ptr<ITfDocumentMgr> pDocMgrFocus;
   _activateFlags = dwFlags;
@@ -258,12 +250,11 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
   if (InServerBackoff())
     return S_OK;
   if (!m_client.Echo()) {
-    _Reconnect();
-    if (!m_client.Echo()) {
-      EnterServerBackoff(2);
-      _EnsureServerRunning();
-      return S_OK;
-    }
+    // Server unreachable: back off and try to bring one up, instead of
+    // stalling this (UI) thread on every focus change.
+    EnterServerBackoff(2);
+    _EnsureServerRunning();
+    return S_OK;
   }
   m_client.ProcessKeyEvent(0);
   hrime::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
@@ -288,13 +279,10 @@ BOOL HRimeTSF::_InitThreadFocusSink() {
 }
 void HRimeTSF::_UninitThreadFocusSink() {
   com_ptr<ITfSource> pSource;
-  if (_pThreadMgr == nullptr || _dwThreadFocusSinkCookie == TF_INVALID_COOKIE)
-    return;
   if (FAILED(_pThreadMgr->QueryInterface(&pSource)))
     return;
   if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
     return;
-  _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
 }
 
 STDMETHODIMP HRimeTSF::OnActivated(REFCLSID clsid,
@@ -320,7 +308,6 @@ void HRimeTSF::_Reconnect() {
   m_client.StartSession();
   hrime::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
   bool ok = m_client.GetResponseData(std::ref(parser));
-  TSFLog("reconnect: response_ok=%d", ok ? 1 : 0);
   if (ok) {
     _UpdateLanguageBar(_status);
   }
@@ -355,62 +342,36 @@ void HRimeTSF::_EnsureServerRunning() {
     return;
   }
   last_attempt = now;
-  int servers = CountServerProcess();
-  if (servers > 0) {
-    TSFLog("ensure_server: %d HRimeServer process(es) exist but pipe unreachable; skip spawn",
-           servers);
+  // A running-but-busy server cannot be helped by spawning another one
+  // (the server is single-instance anyway).
+  if (CountServerProcess() > 0)
     return;
-  }
-  HANDLE hMutex = OpenMutexW(SYNCHRONIZE, FALSE, L"HRimeDeployerMutex");
-  bool deployer_running = (hMutex != NULL);
+  HANDLE hMutex = CreateMutex(NULL, TRUE, L"HRimeDeployerExclusiveMutex");
+  bool deployer_running = (GetLastError() == ERROR_ALREADY_EXISTS);
   if (hMutex)
     CloseHandle(hMutex);
-  if (deployer_running) {
-    TSFLog("ensure_server: deployer running, skip spawn");
+  if (deployer_running)
     return;
-  }
   std::wstring dir = _GetRootDir();
-  std::wstring exe = dir + L"\\HRimeServer.exe";
-  TSFLog("ensure_server: spawning %ls", exe.c_str());
-  std::thread th([exe, dir]() {
-    std::vector<wchar_t> cmd(exe.begin(), exe.end());
-    cmd.push_back(0);
-    STARTUPINFOW si = {0};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi = {0};
-    if (CreateProcessW(exe.c_str(), cmd.data(), NULL, NULL, FALSE, 0, NULL,
-                       dir.c_str(), &si, &pi)) {
-      CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-    }
+  std::thread th([dir]() {
+    ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(), NULL,
+                  dir.c_str(), SW_HIDE);
   });
   th.detach();
 }
 
 bool HRimeTSF::_EnsureServerConnected() {
-  // 会话与管道都在就直接发按键，省掉每键一次 Echo 往返。
-  if (m_client.IsSessionActive())
-    return true;
-
   if (InServerBackoff())
     return false;
 
-  if (m_client.IsConnected()) {
-    m_client.StartSession();
-    if (m_client.Echo())
-      return true;
-  }
-
-  _Reconnect();
-  if (m_client.Echo()) {
-    TSFLog("ensure: connected after reconnect");
+  if (m_client.Echo())
     return true;
-  }
+  _Reconnect();
+  if (m_client.Echo())
+    return true;
 
-  TSFLog("ensure: unreachable after reconnect, backoff 1s");
-  EnterServerBackoff(1);
+  // Server unreachable: back off briefly, then try to bring one up.
+  EnterServerBackoff(2);
   _EnsureServerRunning();
   return false;
 }

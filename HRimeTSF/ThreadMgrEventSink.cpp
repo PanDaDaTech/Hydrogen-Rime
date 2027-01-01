@@ -1,22 +1,10 @@
 #include "stdafx.h"
 #include "HRimeTSF.h"
-#include <cwchar>
 
-STDMETHODIMP HRimeTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {
-  return S_OK;
-}
-
-STDMETHODIMP HRimeTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
-  return S_OK;
-}
-
-// 只读诊断：打印 Win32 真实键盘焦点窗口的类名链、所在线程与键盘布局 HKL。
-// 之前只看 ITfContextView::GetWnd 会拿到外层 CabinetWClass/DefView 或 NULL，
-// 看不到搜索框真实焦点窗口；这里每 250ms 最多记一条，不影响打字。
-static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus) {
+static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus, const void* selfPtr) {
   static DWORD last_log = 0;
   DWORD now = GetTickCount();
-  if (last_log != 0 && now - last_log < 250)
+  if (last_log != 0 && now - last_log < 200)
     return;
   last_log = now;
 
@@ -45,15 +33,22 @@ static void LogWin32FocusDetail(ITfDocumentMgr* pDocMgrFocus) {
   ::WideCharToMultiByte(CP_UTF8, 0, chain, -1, chain8, (int)sizeof(chain8) - 1,
                         nullptr, nullptr);
   unsigned long long hklFocus = (unsigned long long)(::GetKeyboardLayout(ftid));
-  unsigned long long hklSelf = (unsigned long long)(::GetKeyboardLayout(0));
-  TSFLog("focus detail tdim=%p w=%p wt=%lu self=%lu hklF=0x%08I64x hkl0=0x%08I64x chain=%s",
-         (void*)pDocMgrFocus, (void*)w, (unsigned long)ftid,
-         (unsigned long)GetCurrentThreadId(), hklFocus, hklSelf, chain8);
+  TSFLog("focus this=%p tdim=%p w=%p wt=%lu self=%lu hklF=0x%08I64x chain=%s",
+         selfPtr, (void*)pDocMgrFocus, (void*)w, (unsigned long)ftid,
+         (unsigned long)GetCurrentThreadId(), hklFocus, chain8);
+}
+
+STDMETHODIMP HRimeTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {
+  return S_OK;
+}
+
+STDMETHODIMP HRimeTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
+  return S_OK;
 }
 
 STDMETHODIMP HRimeTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                   ITfDocumentMgr* pDocMgrPrevFocus) {
-  LogWin32FocusDetail(pDocMgrFocus);
+  LogWin32FocusDetail(pDocMgrFocus, (const void*)this);
   _InitTextEditSink(pDocMgrFocus);
 
   com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
@@ -95,7 +90,7 @@ BOOL HRimeTSF::_InitThreadMgrEventSink() {
 
 void HRimeTSF::_UninitThreadMgrEventSink() {
   ITfSource* pSource;
-  if (_dwThreadMgrEventSinkCookie == TF_INVALID_COOKIE || !_pThreadMgr)
+  if (_dwThreadMgrEventSinkCookie == TF_INVALID_COOKIE)
     return;
   if (SUCCEEDED(_pThreadMgr->QueryInterface(IID_ITfSource, (void**)&pSource))) {
     pSource->UnadviseSink(_dwThreadMgrEventSinkCookie);

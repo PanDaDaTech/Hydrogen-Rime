@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 
 #include "HRimeTSF.h"
 #include "CandidateList.h"
@@ -21,18 +21,15 @@ STDMETHODIMP CCandidateList::QueryInterface(REFIID riid, void** ppvObj) {
   }
 
   *ppvObj = nullptr;
-  auto pBehavior = static_cast<ITfCandidateListUIElementBehavior*>(this);
-  if (IsEqualIID(riid, IID_IUnknown)) {
-    *ppvObj = static_cast<IUnknown*>(pBehavior);
-  } else if (IsEqualIID(riid, IID_ITfUIElement)) {
-    *ppvObj = static_cast<ITfUIElement*>(pBehavior);
-  } else if (IsEqualIID(riid, IID_ITfCandidateListUIElement)) {
-    *ppvObj = static_cast<ITfCandidateListUIElement*>(pBehavior);
-  } else if (IsEqualIID(riid, IID_ITfCandidateListUIElementBehavior)) {
-    *ppvObj = pBehavior;
-  } else if (IsEqualIID(riid,
+
+  if (IsEqualIID(riid, IID_ITfUIElement) ||
+      IsEqualIID(riid, IID_ITfCandidateListUIElement) ||
+      IsEqualIID(riid, IID_ITfCandidateListUIElementBehavior)) {
+    *ppvObj = (ITfCandidateListUIElementBehavior*)this;
+  } else if (IsEqualIID(riid, IID_IUnknown) ||
+             IsEqualIID(riid,
                         __uuidof(ITfIntegratableCandidateListUIElement))) {
-    *ppvObj = static_cast<ITfIntegratableCandidateListUIElement*>(this);
+    *ppvObj = (ITfIntegratableCandidateListUIElement*)this;
   }
 
   if (*ppvObj) {
@@ -60,15 +57,14 @@ STDMETHODIMP_(ULONG) CCandidateList::Release(void) {
 }
 
 STDMETHODIMP CCandidateList::GetDescription(BSTR* pbstr) {
-  if (!pbstr)
-    return E_INVALIDARG;
-  *pbstr = SysAllocString(L"Candidate List");
-  return *pbstr ? S_OK : E_OUTOFMEMORY;
+  static auto str = SysAllocString(L"Candidate List");
+  if (pbstr) {
+    *pbstr = str;
+  }
+  return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
-  if (!pguid)
-    return E_INVALIDARG;
   /// 36c3c795-7159-45aa-ab12-30229a51dbd3
   *pguid = {0x36c3c795,
             0x7159,
@@ -122,16 +118,15 @@ STDMETHODIMP CCandidateList::GetSelection(UINT* pSelectedCandidateIndex) {
 }
 
 STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) {
-  if (!pbstr)
-    return E_INVALIDARG;
   *pbstr = nullptr;
   auto& cinfo = _ui->ctx().cinfo;
   if (uIndex >= cinfo.candies.size())
     return E_INVALIDARG;
 
   auto& str = cinfo.candies[uIndex].str;
-  *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()));
-  return *pbstr ? S_OK : E_OUTOFMEMORY;
+  *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()) + 1);
+
+  return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetPageIndex(UINT* pIndex,
@@ -156,16 +151,12 @@ STDMETHODIMP CCandidateList::SetPageIndex(UINT* pIndex, UINT uPageCnt) {
 }
 
 STDMETHODIMP CCandidateList::GetCurrentPage(UINT* puPage) {
-  if (!puPage)
-    return E_INVALIDARG;
-  *puPage = static_cast<UINT>(_ui->ctx().cinfo.currentPage);
+  *puPage = 0;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
-  if (nIndex >= _ui->ctx().cinfo.candies.size())
-    return E_INVALIDARG;
-  _tsf->_HandleMouseHoverEvent(nIndex);
+  _ui->ctx().cinfo.highlighted = nIndex;
   return S_OK;
 }
 
@@ -190,12 +181,10 @@ STDMETHODIMP CCandidateList::GetSelectionStyle(
   return S_OK;
 }
 
-STDMETHODIMP CCandidateList::OnKeyDown(WPARAM /*wParam*/,
-                                       LPARAM /*lParam*/,
+STDMETHODIMP CCandidateList::OnKeyDown(WPARAM wParam,
+                                       LPARAM lParam,
                                        BOOL* pIsEaten) {
-  // 按键统一交给 ITfKeyEventSink 处理，这里绝不吞键。
-  if (pIsEaten)
-    *pIsEaten = FALSE;
+  *pIsEaten = TRUE;
   return S_OK;
 }
 
@@ -210,18 +199,28 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
-  _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
-  _ui->Update(ctx, status);
+  if (_ui->style().inline_preedit) {
+    _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
+  } else {
+    _ui->style().client_caps &= ~hrime::INLINE_PREEDIT_CAPABLE;
+  }
 
-  const bool hasContent =
-      !ctx.cinfo.candies.empty() || !ctx.aux.str.empty() ||
-      !_ui->style().inline_preedit;
-  Show(status.composing && _pbShow && hasContent ? TRUE : FALSE);
+  /// In UWP, candidate window will only be shown
+  /// if it is owned by active view window
+  //_UpdateOwner();
+  _ui->Update(ctx, status);
+  if (_uiStarted)
+    _UpdateUIElement();
+
+  if (status.composing)
+    Show(_pbShow);
+  else
+    Show(FALSE);
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
+  _style = sty;
   _ui->style() = sty;
-  _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
 }
 
 void CCandidateList::UpdateInputPosition(RECT const& rc) {
@@ -240,7 +239,8 @@ void CCandidateList::DestroyAll() {
   _DisposeUIWindowAll();
 }
 UIStyle& CCandidateList::style() {
-  return _ui->style();
+  // return _ui->style();
+  return _style;
 }
 
 HWND CCandidateList::_GetActiveWnd() {
@@ -264,33 +264,83 @@ HWND CCandidateList::_GetActiveWnd() {
 
   if (w == NULL)
     w = ::GetFocus();
-  if (w == NULL)
-    w = ::GetForegroundWindow();
   return w;
+}
+
+HRESULT CCandidateList::_UpdateUIElement() {
+  HRESULT hr = S_OK;
+
+  com_ptr<ITfUIElementMgr> pUIElementMgr;
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  if (nullptr == pThreadMgr) {
+    return S_OK;
+  }
+  hr = pThreadMgr->QueryInterface(IID_ITfUIElementMgr, (void**)&pUIElementMgr);
+
+  if (hr == S_OK) {
+    pUIElementMgr->UpdateUIElement(uiid);
+  }
+
+  return S_OK;
 }
 
 void CCandidateList::StartUI() {
   if (_uiStarted)
     return;
 
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  if (!pThreadMgr) {
+    return;
+  }
+
+  com_ptr<ITfUIElementMgr> pUIElementMgr;
+  auto hr = pThreadMgr->QueryInterface(&pUIElementMgr);
+  if (FAILED(hr))
+    return;
+
+  if (pUIElementMgr == NULL) {
+    return;
+  }
+
   if (!_ui->uiCallback())
     _ui->SetUICallBack([this](size_t* const sel, size_t* const hov,
                               bool* const next, bool* const scroll_next) {
       _tsf->HandleUICallback(sel, hov, next, scroll_next);
     });
-  // 自绘候选窗不经 ITfUIElementMgr 注册：避免宿主候选列表集成回调
-  // Abort/Finalize 清掉 Rime 组合，或与自绘窗抢焦点。按键统一走 KeyEventSink。
-  _pbShow = TRUE;
-  _ui->style().client_caps |= hrime::INLINE_PREEDIT_CAPABLE;
-  _MakeUIWindow();
+  HRESULT hrBegin = pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid);
+  TSFLog("StartUI BeginUIElement hr=0x%lx pbShow=%d", (unsigned long)hrBegin,
+         (int)_pbShow);
+  if (FAILED(hrBegin))
+    return;
   _uiStarted = true;
+  // pUIElementMgr->UpdateUIElement(uiid);
+  if (_pbShow) {
+    _ui->style() = _style;
+    _MakeUIWindow();
+    if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
+      // Warm up render resources before first visible paint in TSF path.
+      _ui->Refresh();
+      _ui->Hide();
+      _ui_warmed_up = true;
+    }
+  }
 }
 
 void CCandidateList::EndUI() {
   if (!_uiStarted)
     return;
+
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  if (pThreadMgr) {
+    com_ptr<ITfUIElementMgr> emgr;
+    auto hr = pThreadMgr->QueryInterface(&emgr);
+    if (FAILED(hr))
+      return;
+    if (emgr != NULL)
+      emgr->EndUIElement(uiid);
+  }
   _uiStarted = false;
-  Show(FALSE);
+  _DisposeUIWindow();
 }
 
 com_ptr<ITfContext> CCandidateList::GetContextDocument() {
@@ -312,6 +362,7 @@ void CCandidateList::_DisposeUIWindowAll() {
 
   // call _ui->Destroy(true) to clean resources
   _ui->Destroy(true);
+  _ui_warmed_up = false;
 }
 
 void CCandidateList::_MakeUIWindow() {
@@ -349,8 +400,15 @@ void HRimeTSF::_DeleteCandidateList() {
 
 void HRimeTSF::_SelectCandidateOnCurrentPage(size_t index) {
   m_client.SelectCandidateOnCurrentPage(index);
-  if (_CaptureResponse(nullptr))
-    _UpdateComposition(_pEditSessionContext);
+  // simulate a VK_SELECT presskey to get data back and DoEditSession
+  // the simulated keycode must be the one make TranslateKeycode Non-Zero return
+  // fix me: are there any better ways?
+  INPUT inputs[2];
+  inputs[0].type = INPUT_KEYBOARD;
+  inputs[0].ki = {VK_SELECT, 0, 0, 0, 0};
+  inputs[1].type = INPUT_KEYBOARD;
+  inputs[1].ki = {VK_SELECT, 0, KEYEVENTF_KEYUP, 0, 0};
+  ::SendInput(sizeof(inputs) / sizeof(INPUT), inputs, sizeof(INPUT));
 }
 
 void HRimeTSF::_HandleMousePageEvent(bool* const nextPage,
@@ -375,11 +433,10 @@ void HRimeTSF::_HandleMousePageEvent(bool* const nextPage,
         m_client.ProcessKeyEvent(ke);
       }
     }
-  } else if (nextPage) {  // from click event
+  } else {  // from click event
     m_client.ChangePage(!(*nextPage));
   }
-  if (_CaptureResponse(nullptr))
-    _UpdateComposition(_pEditSessionContext);
+  _UpdateComposition(_pEditSessionContext);
 }
 
 void HRimeTSF::_HandleMouseHoverEvent(const size_t index) {
@@ -388,8 +445,7 @@ void HRimeTSF::_HandleMouseHoverEvent(const size_t index) {
 
   if (index != current_select) {
     m_client.HighlightCandidateOnCurrentPage(index);
-    if (_CaptureResponse(nullptr))
-      _UpdateComposition(_pEditSessionContext);
+    _UpdateComposition(_pEditSessionContext);
   }
 }
 

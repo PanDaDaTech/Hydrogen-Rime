@@ -7,37 +7,21 @@
 static hrime::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
-static WPARAM s_lastTestDownVk = 0;
-static DWORD s_lastTestDownTick = 0;
-static WPARAM s_lastTestUpVk = 0;
-static DWORD s_lastTestUpTick = 0;
 
-// 按键诊断日志限流：每个宿主进程最多每 2 秒记一条。
-static void LogKeyEvent(WPARAM wParam, int state) {
-  static DWORD last_log = 0;
-  DWORD now = GetTickCount();
-  if (last_log != 0 && now - last_log < 2000)
-    return;
-  last_log = now;
-  TSFLog("key w=0x%x state=%d", (unsigned)wParam, state);
-}
-
-void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
-                                WPARAM wParam,
-                                LPARAM lParam,
-                                BOOL* pfEaten) {
+void HRimeTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
     *pfEaten = FALSE;
-    LogKeyEvent(wParam, 0);
+    TSFLog("key-pass vk=0x%x reason=disabled/openclose disabled=%d",
+           (unsigned)wParam, (int)_IsKeyboardDisabled());
     return;
   }
 
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
     *pfEaten = FALSE;
-    LogKeyEvent(wParam, 1);
+    TSFLog("key-pass vk=0x%x reason=no-server", (unsigned)wParam);
     return;
   }
   hrime::KeyEvent ke;
@@ -53,11 +37,8 @@ void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
     }
-    bool sentKey = false;
-    if (!keyCountToSimulate) {
+    if (!keyCountToSimulate)
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
-      sentKey = true;
-    }
 
     if (ke.keycode == ibus::Caps_Lock) {
       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
@@ -79,12 +60,8 @@ void HRimeTSF::_ProcessKeyEvent(ITfContext* pContext,
         keyCountToSimulate--;
     }
 
-    if (sentKey && _CaptureResponse(pContext))
-      _UpdateComposition(pContext);
-
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
-    LogKeyEvent(wParam, *pfEaten ? 2 : 3);
   }
 }
 
@@ -99,8 +76,15 @@ STDMETHODIMP HRimeTSF::OnSetFocus(BOOL fForeground) {
   return S_OK;
 }
 
-// 部分程序只发 OnKeyDown 或对同一按键发多次 OnTestKeyDown：
-// 用 _fTestKeyDownPending 去重，保证同一按键只发给服务端一次。
+/* Some apps sends strange OnTestKeyDown/OnKeyDown combinations:
+ *  Some sends OnKeyDown() only. (QQ2012)
+ *  Some sends multiple OnTestKeyDown() for a single key event. (MS WORD 2010
+ * x64)
+ *
+ * We assume every key event will eventually cause a OnKeyDown() call.
+ * We use _fTestKeyDownPending to omit multiple OnTestKeyDown() calls,
+ *  and for OnKeyDown() to check if the key has already been sent to the server.
+ */
 
 STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
                                      WPARAM wParam,
@@ -109,11 +93,13 @@ STDMETHODIMP HRimeTSF::OnTestKeyDown(ITfContext* pContext,
   _fTestKeyUpPending = FALSE;
   if (_fTestKeyDownPending) {
     *pfEaten = TRUE;
+    TSFLog("OnTestKeyDown dup vk=0x%x eaten=1", (unsigned)wParam);
     return S_OK;
   }
-  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  s_lastTestDownVk = wParam;
-  s_lastTestDownTick = GetTickCount();
+  _ProcessKeyEvent(wParam, lParam, pfEaten);
+  TSFLog("OnTestKeyDown vk=0x%x eaten=%d comp=%d", (unsigned)wParam,
+         (int)*pfEaten, (int)_status.composing);
+  _UpdateComposition(pContext);
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
@@ -127,12 +113,12 @@ STDMETHODIMP HRimeTSF::OnKeyDown(ITfContext* pContext,
   if (_fTestKeyDownPending) {
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
-  } else if (s_lastTestDownVk == wParam &&
-             GetTickCount() - s_lastTestDownTick < 500) {
-    // 同一按键刚在 OnTestKeyDown 处理过且未被吞，不再二次发给服务端。
-    *pfEaten = FALSE;
+    TSFLog("OnKeyDown pending-clear vk=0x%x", (unsigned)wParam);
   } else {
-    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
+    _ProcessKeyEvent(wParam, lParam, pfEaten);
+    TSFLog("OnKeyDown vk=0x%x eaten=%d comp=%d", (unsigned)wParam,
+           (int)*pfEaten, (int)_status.composing);
+    _UpdateComposition(pContext);
   }
   return S_OK;
 }
@@ -146,9 +132,8 @@ STDMETHODIMP HRimeTSF::OnTestKeyUp(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
-  s_lastTestUpVk = wParam;
-  s_lastTestUpTick = GetTickCount();
+  _ProcessKeyEvent(wParam, lParam, pfEaten);
+  _UpdateComposition(pContext);
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
@@ -162,11 +147,10 @@ STDMETHODIMP HRimeTSF::OnKeyUp(ITfContext* pContext,
   if (_fTestKeyUpPending) {
     _fTestKeyUpPending = FALSE;
     *pfEaten = TRUE;
-  } else if (s_lastTestUpVk == wParam &&
-             GetTickCount() - s_lastTestUpTick < 500) {
-    *pfEaten = FALSE;
   } else {
-    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
+    _ProcessKeyEvent(wParam, lParam, pfEaten);
+    if (!_async_edit)
+      _UpdateComposition(pContext);
   }
   return S_OK;
 }

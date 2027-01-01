@@ -24,28 +24,22 @@ STDMETHODIMP HRimeTSF::OnEndEdit(ITfContext* pContext,
   IEnumTfRanges* pEnumTextChanges;
   ITfRange* pRange;
 
-  if (!pContext || !pEditRecord)
-    return S_OK;
-
   /* did the selection change? */
   if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
       fSelectionChanged) {
     if (_IsComposing()) {
       /* if the caret moves out of composition range, stop the composition */
-      TF_SELECTION tfSelection = {};
-      ULONG cFetched = 0;
+      TF_SELECTION tfSelection;
+      ULONG cFetched;
 
       if (pContext->GetSelection(ecReadOnly, TF_DEFAULT_SELECTION, 1,
                                  &tfSelection, &cFetched) == S_OK &&
           cFetched == 1) {
-        com_ptr<ITfRange> selectionRange;
-        if (tfSelection.range != nullptr)
-          selectionRange.Attach(tfSelection.range);
-        com_ptr<ITfRange> pRangeComposition;
-        if (_pComposition->GetRange(&pRangeComposition) == S_OK &&
-            pRangeComposition != nullptr && selectionRange != nullptr) {
-          if (!IsRangeCovered(ecReadOnly, selectionRange, pRangeComposition))
-            _AbortComposition(true);
+        ITfRange* pRangeComposition;
+        if (_pComposition->GetRange(&pRangeComposition) == S_OK) {
+          if (!IsRangeCovered(ecReadOnly, tfSelection.range, pRangeComposition))
+            _EndComposition(pContext, true);
+          pRangeComposition->Release();
         }
       }
     }
@@ -68,7 +62,7 @@ STDMETHODIMP HRimeTSF::OnLayoutChange(ITfContext* pContext,
   if (!_IsComposing())
     return S_OK;
 
-  if (pContext != _pTextEditSinkContext.p)
+  if (pContext != _pTextEditSinkContext)
     return S_OK;
 
   if (lcode == TF_LC_CHANGE)

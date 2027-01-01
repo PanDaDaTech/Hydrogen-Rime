@@ -36,6 +36,9 @@ class PipeChannelBase {
                   DWORD io_timeout_ms);
   ~PipeChannelBase();
 
+  // 最近一次客户端 _Ensure 失败的 Win32 错误码（成功时为 0）。
+  DWORD LastConnectError() const { return last_connect_error_; }
+
  protected:
   /* To ensure connection before operation */
   bool _Ensure();
@@ -81,6 +84,7 @@ class PipeChannelBase {
   mutable boost::thread_specific_ptr<ChannelContext> context;
   // 0 = blocking (server side); > 0 = bounded waits (client side)
   DWORD io_timeout_ms_;
+  DWORD last_connect_error_ = 0;
 
  private:
   /* Security attributes */

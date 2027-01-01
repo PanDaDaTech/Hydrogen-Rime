@@ -614,9 +614,9 @@ void HRimeTSF::_Reconnect() {
   m_client.StartSession();
   hrime::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
   bool ok = m_client.GetResponseData(std::ref(parser));
-  TSFLog("reconnect this=%p conn=%d ok=%d pipe=%d sess=%d", (void*)this,
+  TSFLog("reconnect this=%p conn=%d ok=%d pipe=%d sess=%d gle=%lu", (void*)this,
          conn ? 1 : 0, ok ? 1 : 0, (int)m_client.IsConnected(),
-         (int)m_client.IsSessionActive());
+         (int)m_client.IsSessionActive(), (unsigned long)m_client.LastConnectError());
   if (ok) {
     _UpdateLanguageBar(_status);
   }
@@ -642,6 +642,26 @@ static int CountServerProcess() {
 // Make sure a HRimeServer process exists, spawning one at most every few
 // seconds. Performs no pipe I/O, so it is safe on any thread.
 void HRimeTSF::_EnsureServerRunning() {
+  // AppContainer / UWP 进程（如 SearchApp.exe）绝不能拉起服务端：子进程会继承
+  // AppContainer 令牌，变成另一个隔离的沙箱服务，连不上正常桌面会话。
+  {
+    static int s_is_ac = -1;
+    if (s_is_ac < 0) {
+      HANDLE tok = NULL;
+      DWORD isAc = 0, cb = sizeof(isAc);
+      if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        if (GetTokenInformation(tok, TokenIsAppContainer, &isAc, cb, &cb))
+          s_is_ac = (int)isAc;
+        else
+          s_is_ac = 0;
+        CloseHandle(tok);
+      } else {
+        s_is_ac = 0;
+      }
+    }
+    if (s_is_ac == 1)
+      return;
+  }
   static std::mutex spawn_mutex;
   static std::chrono::steady_clock::time_point last_attempt{};
   std::lock_guard<std::mutex> guard(spawn_mutex);
@@ -675,8 +695,9 @@ bool HRimeTSF::_EnsureServerConnected() {
 
   if (m_client.Echo())
     return true;
-  TSFLog("ensure-echo-fail this=%p pipe=%d sess=%d", (void*)this,
-         (int)m_client.IsConnected(), (int)m_client.IsSessionActive());
+  TSFLog("ensure-echo-fail this=%p pipe=%d sess=%d gle=%lu", (void*)this,
+         (int)m_client.IsConnected(), (int)m_client.IsSessionActive(),
+         (unsigned long)m_client.LastConnectError());
   _Reconnect();
   if (m_client.Echo())
     return true;

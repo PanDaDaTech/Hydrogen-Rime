@@ -298,6 +298,10 @@ bool Client::IsSessionActive() const {
   return m_pImpl->IsSessionActive();
 }
 
+DWORD Client::LastConnectError() const {
+  return m_pImpl->LastConnectError();
+}
+
 bool Client::GetResponseData(ResponseHandler handler) {
   return m_pImpl->GetResponseData(handler);
 }

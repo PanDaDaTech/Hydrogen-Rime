@@ -26,16 +26,22 @@ const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
 
 /// 给命名管道一个显式安全描述符。
 ///
-/// 两个问题叠在一起会让提权上下文里的服务「普通权限客户端连不上」：
-/// 1. 默认 DACL 只对 Administrators / SYSTEM 开放，属主又是 Administrators；
-/// 2. 高完整性进程创建的管道带 High 强制完整性标签，普通权限（Medium）客户端
-///    受 Mandatory Integrity Control 限制不能写。
-/// 这里给 Everyone 读写，并把强制完整性标签降到 Low（允许向低/同级写入），
-/// 服务即使在提权上下文里跑，Explorer / Edge 里的 TSF 也能立刻连上。
+/// 需要同时满足三类客户端：
+/// 1. 提权上下文跑服务、普通 Medium 客户端连入：默认 DACL 只给 Administrators/SYSTEM，
+///    且高完整性对象默认带 High 标签会挡 Medium 写；这里给 `WD`/`SY`/`BA` 读写，
+///    并把完整性标签降到 Low（`NW` = 禁止向上写，Low/Medium/High 均 >= Low 都可写）。
+/// 2. AppContainer / UWP 宿主（SearchApp.exe 等，`appc=1`）：它们的受限令牌访问检查
+///    不认 `WD`（Everyone），必须显式授权给 `S-1-15-2-1`（ALL APPLICATION PACKAGES）
+///    和 `S-1-15-2-2`（ALL RESTRICTED APPLICATION PACKAGES），否则 CreateFile 报
+///    ERROR_ACCESS_DENIED(5)，TSF 激活正常但永远 `no-server`。
+/// 3. 保持 `PIPE_REJECT_REMOTE_CLIENTS` 仅本机连接；SID 用显式 `S-1-15-2-*` 字符串，
+///    避免依赖 SDDL 别名在旧系统上的解析差异。
 fn pipe_security() -> SECURITY_ATTRIBUTES {
     static DESCRIPTOR: OnceLock<usize> = OnceLock::new();
     let descriptor = *DESCRIPTOR.get_or_init(|| {
-        let sddl = wide("D:(A;;GRGW;;;WD)S:(ML;;NW;;;LW)");
+        let sddl = wide(
+            "D:(A;;GRGW;;;WD)(A;;GRGW;;;S-1-15-2-1)(A;;GRGW;;;S-1-15-2-2)(A;;GRGW;;;SY)(A;;GRGW;;;BA)S:(ML;;NW;;;LW)",
+        );
         let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(

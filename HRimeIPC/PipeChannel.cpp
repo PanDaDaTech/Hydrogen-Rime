@@ -30,13 +30,17 @@ bool PipeChannelBase::_Ensure() {
     HANDLE* phandle = _GetPipeHandle();
     if (_Invalid(*phandle)) {
       *phandle = _Connect(pname.c_str());
-      return !_Invalid(*phandle);
     }
+    last_connect_error_ = 0;
+    return !_Invalid(*phandle);
+  } catch (DWORD err) {
+    last_connect_error_ = err ? err : ERROR_OPEN_FAILED;
   } catch (...) {
-    return false;
+    last_connect_error_ = ::GetLastError();
   }
-
-  return true;
+  if (last_connect_error_ == 0)
+    last_connect_error_ = ERROR_OPEN_FAILED;
+  return false;
 }
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {

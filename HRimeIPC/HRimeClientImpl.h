@@ -20,6 +20,7 @@ class ClientImpl {
   bool Echo();
   bool IsConnected() const { return _Connected(); }
   bool IsSessionActive() const { return _Active(); }
+  DWORD LastConnectError() const { return channel.LastConnectError(); }
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
   bool CommitComposition();
   bool ClearComposition();

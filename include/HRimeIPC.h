@@ -128,6 +128,7 @@ class Client {
   bool Echo();
   bool IsConnected() const;
   bool IsSessionActive() const;
+  DWORD LastConnectError() const;
   // 请求服务处理按键消息
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
   // 上屏正在編輯的文字

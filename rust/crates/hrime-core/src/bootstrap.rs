@@ -152,14 +152,26 @@ pub fn ensure_hrime_custom_settings(user_dir: &Path) {
         content = fixed;
         let _ = std::fs::write(&path, &content);
     }
-    // 只在没有写过 `style/color_scheme` 时补默认配色：以前用 `contains("win11light")`
-    // 判断，用户选了深色模式（`win11dark` 且删掉 dark 键）后下次启动会被整份重写，
-    // 连 `app_options` 等其它 patch 一起冲掉。
+    // 只在没有写过 `style/color_scheme` 时补默认配色，已选深色（`default_dark`
+    // 且删掉 dark 键）的用户不会被整份重写冲掉其它 patch。
     let cfg = crate::config::StyleConfig::load(None, Some(path.as_path()));
+    let mut changed = false;
     if cfg.get_string("style/color_scheme").is_none() {
-        let patched = custom_yaml::set_patch_value(&content, "style/color_scheme", "win11light");
-        let patched = custom_yaml::set_patch_value(&patched, "style/color_scheme_dark", "win11dark");
-        let _ = std::fs::write(&path, patched);
+        content = custom_yaml::set_patch_value(&content, "style/color_scheme", "default");
+        content = custom_yaml::set_patch_value(&content, "style/color_scheme_dark", "default_dark");
+        changed = true;
+    }
+    // 字体选择已从设置页移除，默认统一用微软雅黑；清掉旧版设置页写入的
+    // Segoe UI Emoji 回退链 patch（用户手写其它字体的行不碰）。
+    if cfg
+        .get_string("style/font_face")
+        .is_some_and(|face| face.contains("Segoe UI Emoji"))
+    {
+        content = custom_yaml::remove_patch_key(&content, "style/font_face");
+        changed = true;
+    }
+    if changed {
+        let _ = std::fs::write(&path, content);
     }
 }
 
@@ -242,14 +254,28 @@ mod tests {
         let dir = temp_dir("keep-dark");
         std::fs::write(
             dir.join("hrime.custom.yaml"),
-            "patch:\r\n  style/color_scheme: win11dark\r\n  app_options/cmd.exe/ascii_mode: true\r\n",
+            "patch:\r\n  style/color_scheme: default_dark\r\n  app_options/cmd.exe/ascii_mode: true\r\n",
         )
         .unwrap();
         ensure_hrime_custom_settings(&dir);
         let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
-        assert!(text.contains("style/color_scheme: win11dark"));
-        assert!(!text.contains("color_scheme_dark"));
+        assert!(text.contains("style/color_scheme: default_dark"));
+        assert!(!text.contains("color_scheme_dark:"));
         assert!(text.contains("app_options/cmd.exe/ascii_mode: true"));
+    }
+
+    #[test]
+    fn ensure_custom_drops_legacy_font_chain_patch() {
+        let dir = temp_dir("drop-font");
+        std::fs::write(
+            dir.join("hrime.custom.yaml"),
+            "patch:\r\n  style/font_face: 'Segoe UI Emoji:23:23, Microsoft YaHei'\r\n  style/font_point: 16\r\n",
+        )
+        .unwrap();
+        ensure_hrime_custom_settings(&dir);
+        let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
+        assert!(!text.contains("style/font_face"));
+        assert!(text.contains("style/font_point: 16"));
     }
 
     #[test]
@@ -262,19 +288,18 @@ mod tests {
         .unwrap();
         ensure_hrime_custom_settings(&dir);
         let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
-        assert!(text.contains("win11light"));
-        assert!(text.contains("win11dark"));
+        assert!(text.contains("style/color_scheme: default\r\n"));
+        assert!(text.contains("style/color_scheme_dark: default_dark"));
 
         // 已有主题时保留原内容，只修正缩进。
         std::fs::write(
             dir.join("hrime.custom.yaml"),
-            "patch:\nstyle/color_scheme: win11light\n",
+            "patch:\nstyle/color_scheme: panda\n",
         )
         .unwrap();
         ensure_hrime_custom_settings(&dir);
         let text = std::fs::read_to_string(dir.join("hrime.custom.yaml")).unwrap();
-        assert!(text.contains("  style/color_scheme: win11light"));
-        assert!(text.contains("win11light"));
+        assert!(text.contains("  style/color_scheme: panda"));
     }
 
     #[test]

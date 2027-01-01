@@ -11,18 +11,24 @@ mod system;
 mod theme;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
-use cpui::{App, Appearance, Color, Options, Style, Ui};
+use cpui::{App, AppControl, Appearance, Color, Options, Style, Ui, Waker};
 use hrime_core::backup;
 use hrime_core::color::{self, SchemeColors};
-use hrime_core::config::{ColorMode, ColorScheme, StyleConfig};
+use hrime_core::config::{
+    ColorMode, ColorScheme, DEFAULT_DARK_SCHEME, DEFAULT_LIGHT_SCHEME, StyleConfig,
+};
 use hrime_core::schemas::{self, SchemaMode};
 use hrime_core::style::{self, StyleKey, ValueKind};
-use hrime_core::theme::tokens::{DEFAULT_HUE, RADIUS_LARGE, metrics};
 use hrime_core::theme::ThemeMode;
-use hrime_core::{custom_yaml, fonts, paths};
+use hrime_core::theme::tokens::{DEFAULT_HUE, RADIUS_LARGE, metrics};
+use hrime_core::{custom_yaml, paths};
 
-use kit::{BtnKind, BtnWidth};
+use kit::BtnKind;
 use theme::Skin;
 
 const WINDOW_W: f32 = 1000.0;
@@ -35,24 +41,16 @@ const KEY_COLOR_SCHEME: &str = "style/color_scheme";
 const KEY_COLOR_SCHEME_DARK: &str = "style/color_scheme_dark";
 const KEY_CORNER_RADIUS: &str = "style/layout/corner_radius";
 const KEY_SHADOW_RADIUS: &str = "style/layout/shadow_radius";
-const LIGHT_SCHEME: &str = "win11light";
-const DARK_SCHEME: &str = "win11dark";
+const LIGHT_SCHEME: &str = DEFAULT_LIGHT_SCHEME;
+const DARK_SCHEME: &str = DEFAULT_DARK_SCHEME;
 
-const FONT_FACE_KEYS: [&str; 3] = [
-    "style/font_face",
-    "style/label_font_face",
-    "style/comment_font_face",
-];
 const FONT_POINT_KEYS: [&str; 3] = [
     "style/font_point",
     "style/label_font_point",
     "style/comment_font_point",
 ];
-const DEFAULT_FONT_FAMILY: &str = "Microsoft YaHei";
 /// 基础配置缺 `font_point` 时的兜底，与 `resource/hrime.yaml` 一致。
 const FALLBACK_FONT_POINT: i64 = 14;
-/// 「恢复默认」回到的磅数，与 `resource/hrime.yaml` 的 14 磅一致。
-const RESET_FONT_POINT: i64 = 14;
 
 /// 词语补全只写 `enable_word_completion`；`enable_completion` 是词组前缀补全，
 /// 关掉会让五笔丢词组，不能跟「词语补全」绑在一起开关。
@@ -72,22 +70,20 @@ const CMD_ASCII_KEYS: [&str; 5] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Appearance,
-    Font,
     Input,
     Candidate,
     Advanced,
     UserDict,
-    Service,
+    About,
 }
 
-const PAGES: [(Page, &str, &str, icons::Glyph); 7] = [
-    (Page::Appearance, "外观", "明暗模式、配色方案与候选窗预览", icons::Glyph::Palette),
-    (Page::Font, "字体", "候选字族、字号与显示效果", icons::Glyph::Type),
+const PAGES: [(Page, &str, &str, icons::Glyph); 6] = [
+    (Page::Appearance, "外观", "明暗模式、配色方案与字号预览", icons::Glyph::Palette),
     (Page::Input, "输入", "输入方案、词语补全与编码行为", icons::Glyph::Keyboard),
-    (Page::Candidate, "候选窗", "排列方式、悬停效果与候选文本", icons::Glyph::Contrast),
-    (Page::Advanced, "高级", "候选尺寸、定位兼容与按程序设置", icons::Glyph::Gear),
+    (Page::Candidate, "候选窗", "排列方式与候选文本", icons::Glyph::Contrast),
+    (Page::Advanced, "高级", "定位兼容与命令行输入行为", icons::Glyph::Gear),
     (Page::UserDict, "词典与备份", "用户词典维护与整机数据备份", icons::Glyph::Doc),
-    (Page::Service, "服务与关于", "算法服务、目录位置与版本信息", icons::Glyph::Panel),
+    (Page::About, "关于", "目录位置、版本信息与开源许可", icons::Glyph::Panel),
 ];
 
 /// 样式页的一行：记住加载时的值和当前值，只有两者不同才写回。
@@ -103,13 +99,17 @@ struct Deployer {
     chrome_tries: u32,
     pending_minimize: bool,
     pending_close: bool,
+    closed_flushed: bool,
     user_dir: PathBuf,
     custom_file: PathBuf,
     color_mode: ColorMode,
     initial_color_mode: ColorMode,
-    /// 选中的浅色方案 id（深色模式下也记住，切回浅色 / 跟随系统时用）。
+    /// 浅色方案 id（浅色 / 跟随系统时使用）。
     scheme: String,
     initial_scheme: String,
+    /// 深色方案 id（深色 / 跟随系统时使用）。
+    dark_scheme: String,
+    initial_dark_scheme: String,
     schemes: Vec<ColorScheme>,
     scheme_colors: Vec<(String, SchemeColors)>,
     preview_dark: bool,
@@ -117,13 +117,6 @@ struct Deployer {
     initial_corner_radius: i64,
     shadow_radius: i64,
     initial_shadow_radius: i64,
-    /// 本机中文字体族（GDI 枚举），已确保当前字体在列。
-    families: Vec<String>,
-    /// 候选词 / 序号 / 注释统一用的首选字族。
-    font_family: String,
-    initial_font_family: String,
-    /// 三个字体键加载时的完整值，用来保留逗号后的回退链。
-    original_faces: [String; 3],
     font_point: i64,
     initial_font_point: i64,
     /// 样式键当前值，按 `style::STYLE_KEYS` 对齐。
@@ -138,11 +131,6 @@ struct Deployer {
     initial_spelling_hints: i64,
     cmd_ascii: bool,
     initial_cmd_ascii: bool,
-    /// 按程序固定方案（app_schemas/<exe> -> 方案 id），exe 统一小写。
-    app_schemas: Vec<(String, String)>,
-    initial_app_schemas: Vec<(String, String)>,
-    new_app_exe: String,
-    new_app_schema: String,
     /// 等待确认的整机备份还原目录。
     pending_restore: Option<PathBuf>,
     /// 等待确认的用户词典快照文件。
@@ -151,6 +139,19 @@ struct Deployer {
     dicts: Vec<String>,
     selected_dict: Option<usize>,
     status: String,
+    // ---- 即改即生效状态 ----
+    /// 防抖到点时间；期间继续输入会顺延。
+    apply_at: Option<Instant>,
+    /// 防抖代号：每次重排或取消自增，sleeper 醒来发现代号变了就不唤醒。
+    apply_gen: Arc<AtomicU64>,
+    last_fingerprint: String,
+    /// 已落盘但尚未完成定向编译的 `(文件名, version_key)`。
+    pending_targets: Vec<(String, String)>,
+    /// 正在后台跑的定向编译结果通道。
+    schema_rx: Option<Receiver<Result<(), String>>>,
+    style_reload_pending: bool,
+    waker: Option<Waker>,
+    apply_failed: bool,
 }
 
 impl Deployer {
@@ -161,20 +162,26 @@ impl Deployer {
         let cfg = StyleConfig::load(base_file.as_deref(), Some(custom_file.as_path()));
 
         let color_mode = cfg.color_mode();
-        let scheme = match color_mode {
-            ColorMode::Dark => LIGHT_SCHEME.to_string(),
-            _ => cfg.color_scheme(),
-        };
+        let raw_scheme = cfg.color_scheme();
+        let raw_dark = cfg.dark_color_scheme();
         let mut schemes = cfg.color_schemes();
         if schemes.is_empty() {
             schemes = vec![
                 ColorScheme {
                     id: LIGHT_SCHEME.to_string(),
-                    name: "默认（根据系统）".to_string(),
+                    name: "Default".to_string(),
                 },
                 ColorScheme {
                     id: DARK_SCHEME.to_string(),
-                    name: "Win11 深色".to_string(),
+                    name: "Default Dark".to_string(),
+                },
+                ColorScheme {
+                    id: "panda".to_string(),
+                    name: "轻韵".to_string(),
+                },
+                ColorScheme {
+                    id: "panda_dark".to_string(),
+                    name: "轻韵 Dark".to_string(),
                 },
             ];
         }
@@ -182,26 +189,32 @@ impl Deployer {
             .iter()
             .map(|item| (item.id.clone(), color::load_scheme_colors(&cfg, &item.id)))
             .collect();
+        let is_dark_id = |id: &str| {
+            scheme_colors
+                .iter()
+                .find(|(sid, _)| sid == id)
+                .map(|(_, c)| scheme_luma(c.back) < 0.5)
+                .unwrap_or_else(|| id == DARK_SCHEME || id.ends_with("_dark"))
+        };
 
-        let faces = load_font_faces(&cfg);
+        let dark_scheme = if !raw_dark.is_empty() {
+            raw_dark
+        } else if color_mode == ColorMode::Dark {
+            raw_scheme.clone()
+        } else {
+            DARK_SCHEME.to_string()
+        };
+        let scheme = if color_mode == ColorMode::Dark || is_dark_id(&raw_scheme) {
+            schemes
+                .iter()
+                .map(|s| s.id.clone())
+                .find(|id| !is_dark_id(id) && *id != dark_scheme)
+                .unwrap_or_else(|| LIGHT_SCHEME.to_string())
+        } else {
+            raw_scheme
+        };
+
         let font_point = load_font_point(&cfg);
-        let mut families = fonts::font_families();
-        let font_family = pick_display_family(&faces[0], &families);
-        if families.is_empty() {
-            families.push(DEFAULT_FONT_FAMILY.to_string());
-        }
-        if !font_family.is_empty() && !families.iter().any(|item| item == &font_family) {
-            families.insert(0, font_family.clone());
-        }
-        if !families.iter().any(|item| item == DEFAULT_FONT_FAMILY) {
-            families.push(DEFAULT_FONT_FAMILY.to_string());
-        }
-        // 默认字族排最前方便选择，其余保持 GDI 枚举排序。
-        if let Some(pos) = families.iter().position(|item| item == DEFAULT_FONT_FAMILY) {
-            let default_fam = families.remove(pos);
-            families.insert(0, default_fam);
-        }
-
         let style_rows: Vec<StyleRow> = style::STYLE_KEYS
             .iter()
             .map(|key| {
@@ -214,46 +227,46 @@ impl Deployer {
             })
             .collect();
 
-        let default_custom = std::fs::read_to_string(user_dir.join("default.custom.yaml"))
-            .unwrap_or_default();
+        let default_custom =
+            std::fs::read_to_string(user_dir.join("default.custom.yaml")).unwrap_or_default();
         let schema_mode = SchemaMode::from_ids(&schemas::read_schema_list(&default_custom));
 
-        let word_assoc =
-            read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEY)
-                .or_else(|| {
-                    read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEY)
-                })
-                .map(|value| value != "false")
-                .unwrap_or(true);
+        let word_assoc = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEY)
+            .or_else(|| {
+                read_schema_option(&user_dir, schemas::WUBI_SCHEMA, WORD_COMPLETION_KEY)
+            })
+            .map(|value| value != "false")
+            .unwrap_or(true);
         let user_dict = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, USER_DICT_KEY)
             .map(|value| value != "false")
             .unwrap_or(true);
-        let spelling_hints =
-            read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, SPELLING_HINTS_KEY)
-                .and_then(|value| value.trim().parse::<i64>().ok())
-                .unwrap_or(8)
-                .clamp(0, 8);
+        let spelling_hints = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, SPELLING_HINTS_KEY)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .unwrap_or(8)
+            .clamp(0, 8);
         let cmd_ascii = cfg
             .get_string(CMD_ASCII_KEYS[0])
             .is_some_and(|value| value == "true");
 
         let corner_radius = cfg.get_int(KEY_CORNER_RADIUS).unwrap_or(10);
         let shadow_radius = cfg.get_int(KEY_SHADOW_RADIUS).unwrap_or(8);
-        let app_schemas = cfg.app_schemas();
         let preview_dark = color_mode == ColorMode::Dark;
 
-        Self {
+        let mut app = Self {
             page: Page::Appearance,
             scroll_reset: false,
             chrome_tries: 0,
             pending_minimize: false,
             pending_close: false,
+            closed_flushed: false,
             user_dir,
             custom_file,
             color_mode,
             initial_color_mode: color_mode,
             scheme: scheme.clone(),
             initial_scheme: scheme,
+            dark_scheme: dark_scheme.clone(),
+            initial_dark_scheme: dark_scheme,
             schemes,
             scheme_colors,
             preview_dark,
@@ -261,10 +274,6 @@ impl Deployer {
             initial_corner_radius: corner_radius,
             shadow_radius,
             initial_shadow_radius: shadow_radius,
-            families,
-            font_family: font_family.clone(),
-            initial_font_family: font_family,
-            original_faces: faces,
             font_point,
             initial_font_point: font_point,
             style_rows,
@@ -278,24 +287,30 @@ impl Deployer {
             initial_spelling_hints: spelling_hints,
             cmd_ascii,
             initial_cmd_ascii: cmd_ascii,
-            app_schemas: app_schemas.clone(),
-            initial_app_schemas: app_schemas,
-            new_app_exe: String::new(),
-            new_app_schema: schemas::PINYIN_SCHEMA.to_string(),
             pending_restore: None,
             pending_dict_restore: None,
             dicts: Vec::new(),
             selected_dict: None,
-            status: String::new(),
-        }
+            status: "即改即生效 · 修改会自动保存并应用到输入法".to_string(),
+            apply_at: None,
+            apply_gen: Arc::new(AtomicU64::new(0)),
+            last_fingerprint: String::new(),
+            pending_targets: Vec::new(),
+            schema_rx: None,
+            style_reload_pending: false,
+            waker: None,
+            apply_failed: false,
+        };
+        app.last_fingerprint = app.draft_fingerprint();
+        app
     }
 
     fn is_dirty(&self) -> bool {
         self.color_mode != self.initial_color_mode
             || self.scheme != self.initial_scheme
+            || self.dark_scheme != self.initial_dark_scheme
             || self.corner_radius != self.initial_corner_radius
             || self.shadow_radius != self.initial_shadow_radius
-            || self.font_family != self.initial_font_family
             || self.font_point != self.initial_font_point
             || self.schema_mode != self.initial_schema_mode
             || self.word_assoc != self.initial_word_assoc
@@ -303,15 +318,14 @@ impl Deployer {
             || self.spelling_hints != self.initial_spelling_hints
             || self.cmd_ascii != self.initial_cmd_ascii
             || self.style_rows.iter().any(|row| row.value != row.initial)
-            || sorted_pairs(&self.app_schemas) != sorted_pairs(&self.initial_app_schemas)
     }
 
     fn mark_saved(&mut self) {
         self.initial_color_mode = self.color_mode;
         self.initial_scheme = self.scheme.clone();
+        self.initial_dark_scheme = self.dark_scheme.clone();
         self.initial_corner_radius = self.corner_radius;
         self.initial_shadow_radius = self.shadow_radius;
-        self.initial_font_family = self.font_family.clone();
         self.initial_font_point = self.font_point;
         for row in &mut self.style_rows {
             row.initial = row.value.clone();
@@ -321,40 +335,224 @@ impl Deployer {
         self.initial_user_dict = self.user_dict;
         self.initial_spelling_hints = self.spelling_hints;
         self.initial_cmd_ascii = self.cmd_ascii;
-        self.initial_app_schemas = self.app_schemas.clone();
     }
 
-    /// 放弃未保存修改：从磁盘重新加载配置快照，保留当前所在页与提示。
-    fn discard_changes(&mut self) {
-        let page = self.page;
-        *self = Deployer::load();
-        self.page = page;
-        self.chrome_tries = 60;
-        self.reload_dicts();
-        self.status = "已放弃未保存的更改".to_string();
+    /// 当前草稿指纹：变了说明用户又改了东西，需要（重新）排防抖。
+    fn draft_fingerprint(&self) -> String {
+        let mut out = format!(
+            "{:?}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
+            self.color_mode,
+            self.scheme,
+            self.dark_scheme,
+            self.corner_radius,
+            self.shadow_radius,
+            self.font_point,
+            self.schema_mode,
+            self.word_assoc,
+            self.user_dict,
+            self.spelling_hints,
+            self.cmd_ascii,
+        );
+        for row in &self.style_rows {
+            out.push('|');
+            out.push_str(&row.value);
+        }
+        out
     }
 
-    /// 某个字体键在界面当前选择下的生效值：新首选字族 + 原有逗号后的回退链。
-    fn effective_face(&self, target: usize) -> String {
-        fonts::merge_family(&self.original_faces[target], &self.font_family)
+    /// 本次未落盘改动里，涉及哪些方案 / 默认配置的合并 YAML 需要定向重编。
+    fn schema_targets(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut add = |file: &str, key: &str| {
+            if !out.iter().any(|(existing, _)| existing == file) {
+                out.push((file.to_string(), key.to_string()));
+            }
+        };
+        if self.schema_mode != self.initial_schema_mode {
+            add("default.yaml", "config_version");
+        }
+        if self.word_assoc != self.initial_word_assoc || self.user_dict != self.initial_user_dict {
+            add(
+                &format!("{}.schema.yaml", schemas::PINYIN_SCHEMA),
+                "schema/version",
+            );
+            add(
+                &format!("{}.schema.yaml", schemas::WUBI_SCHEMA),
+                "schema/version",
+            );
+        }
+        if self.spelling_hints != self.initial_spelling_hints {
+            add(
+                &format!("{}.schema.yaml", schemas::PINYIN_SCHEMA),
+                "schema/version",
+            );
+        }
+        out
     }
 
-    fn save(&mut self) {
-        match self.save_all() {
-            Ok(()) => {
-                // 文件已落盘，先同步快照，避免部署失败后再点保存漏写文件。
-                self.mark_saved();
-                // 光写 *.custom.yaml 不重编 build/ 也不重载服务端引擎，用户会看到
-                // 「已保存但方案没换」。保存后立即重新部署。
-                match system::deploy() {
-                    Ok(()) => self.status = "已保存并重新部署".to_string(),
+    fn merge_pending_targets(&mut self, targets: Vec<(String, String)>) {
+        for (file, key) in targets {
+            if !self.pending_targets.iter().any(|(existing, _)| *existing == file) {
+                self.pending_targets.push((file, key));
+            }
+        }
+    }
+
+    fn schedule_sleeper(&mut self) {
+        self.apply_at = Some(Instant::now() + Duration::from_millis(400));
+        let ticket = self.apply_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let gen_ref = Arc::clone(&self.apply_gen);
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(430));
+            if gen_ref.load(Ordering::SeqCst) == ticket {
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            }
+        });
+    }
+
+    fn kick_schema_worker(&mut self) {
+        if self.schema_rx.is_some() || self.pending_targets.is_empty() {
+            return;
+        }
+        let targets = std::mem::take(&mut self.pending_targets);
+        let (tx, rx) = channel();
+        self.schema_rx = Some(rx);
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let res = system::apply_schema_custom(targets);
+            let _ = tx.send(res);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        });
+        if !self.apply_failed {
+            self.status = "正在应用方案与输入设置…".to_string();
+        }
+    }
+
+    fn push_style_reload(&mut self) {
+        if !self.style_reload_pending {
+            return;
+        }
+        self.style_reload_pending = false;
+        let delivered = hrime_ipc::Client::connect()
+            .is_some_and(|client| client.reload_style());
+        if !self.apply_failed && self.pending_targets.is_empty() && self.schema_rx.is_none() {
+            self.status = if delivered {
+                "更改已自动保存并生效".to_string()
+            } else {
+                "更改已自动保存（后台就绪或下次输入时自动加载）".to_string()
+            };
+        }
+    }
+
+    /// 即改即生效状态机（在 `App::update` 与每帧 `ui` 末尾调用）。
+    fn process_auto_apply(&mut self) {
+        // 1. 收取后台定向编译结果。
+        let recv = self.schema_rx.as_ref().map(|rx| rx.try_recv());
+        if let Some(res) = recv {
+            self.schema_rx = None;
+            match res {
+                Ok(Ok(())) => {
+                    if !self.pending_targets.is_empty() {
+                        self.kick_schema_worker();
+                    } else if self.apply_at.is_none() && !self.apply_failed {
+                        self.status = if hrime_ipc::Client::connect().is_some() {
+                            "更改已自动保存并生效".to_string()
+                        } else {
+                            "更改已自动保存（后台就绪后自动加载）".to_string()
+                        };
+                    }
+                }
+                Ok(Err(err)) => {
+                    self.pending_targets.clear();
+                    self.apply_failed = true;
+                    self.status = format!("配置已保存，但自动应用失败：{err}");
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.pending_targets.clear();
+                    self.apply_failed = true;
+                    self.status = "配置已保存，但应用线程意外退出".to_string();
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
+        // 2. 草稿指纹变化 -> 排防抖；用户手动改回原值 -> 取消防抖。
+        let fp = self.draft_fingerprint();
+        if fp != self.last_fingerprint {
+            self.last_fingerprint = fp;
+            if self.is_dirty() {
+                self.apply_failed = false;
+                self.status = "正在准备应用更改…".to_string();
+                self.schedule_sleeper();
+            } else {
+                self.apply_at = None;
+                self.apply_gen.fetch_add(1, Ordering::SeqCst);
+                if self.schema_rx.is_none() && self.pending_targets.is_empty() {
+                    self.status = "更改已自动保存并生效".to_string();
+                }
+            }
+        }
+
+        // 3. 防抖到点：落盘 + 立即热重载样式，方案项进定向编译队列。
+        if self.apply_at.is_some_and(|at| Instant::now() >= at) {
+            self.apply_at = None;
+            if self.is_dirty() {
+                let targets = self.schema_targets();
+                match self.save_all() {
+                    Ok(()) => {
+                        self.mark_saved();
+                        self.merge_pending_targets(targets);
+                        self.style_reload_pending = true;
+                        self.push_style_reload();
+                    }
                     Err(err) => {
-                        self.status =
-                            format!("已保存配置，自动部署失败（可到「服务与关于」手动重新部署）：{err}")
+                        self.apply_failed = true;
+                        self.status = format!("自动保存失败：{err}");
                     }
                 }
             }
-            Err(err) => self.status = format!("保存失败：{err}"),
+        }
+
+        // 4. 启动 / 续跑定向编译 worker。
+        self.kick_schema_worker();
+    }
+
+    /// 关窗前兜底：把防抖里尚未落盘的更改立刻写盘、热重载样式，并等未完成的
+    /// 定向编译跑完（或同步补跑），避免进程退出把后台编译线程杀掉。
+    fn flush_before_close(&mut self) {
+        if self.closed_flushed {
+            return;
+        }
+        self.closed_flushed = true;
+        self.apply_at = None;
+        self.apply_gen.fetch_add(1, Ordering::SeqCst);
+
+        if self.is_dirty() {
+            let targets = self.schema_targets();
+            if self.save_all().is_ok() {
+                self.mark_saved();
+                self.merge_pending_targets(targets);
+                let _ = hrime_ipc::Client::connect()
+                    .is_some_and(|client| client.reload_style());
+            }
+        }
+
+        if let Some(rx) = self.schema_rx.take() {
+            match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(Err(_)) | Err(_) => {
+                    self.pending_targets.clear();
+                }
+                Ok(Ok(())) => {}
+            }
+        }
+        if !self.pending_targets.is_empty() {
+            let remaining = std::mem::take(&mut self.pending_targets);
+            let _ = system::apply_schema_custom(remaining);
         }
     }
 
@@ -365,6 +563,7 @@ impl Deployer {
     }
 
     /// 写 `hrime.custom.yaml`：只改本次动过的键，没动过的行原样保留。
+    /// 字族固定走基础配置的微软雅黑，不再写 `font_face`。
     fn save_custom(&self) -> Result<(), String> {
         let original = std::fs::read_to_string(&self.custom_file).unwrap_or_default();
         let mut text = original.clone();
@@ -374,11 +573,16 @@ impl Deployer {
         }
         let mut dirty = text != original;
 
-        if self.color_mode != self.initial_color_mode || self.scheme != self.initial_scheme {
+        if self.color_mode != self.initial_color_mode
+            || self.scheme != self.initial_scheme
+            || self.dark_scheme != self.initial_dark_scheme
+        {
             let (scheme, dark) = match self.color_mode {
-                ColorMode::FollowSystem => (self.scheme.as_str(), Some(DARK_SCHEME)),
+                ColorMode::FollowSystem => {
+                    (self.scheme.as_str(), Some(self.dark_scheme.as_str()))
+                }
                 ColorMode::Light => (self.scheme.as_str(), None),
-                ColorMode::Dark => (DARK_SCHEME, None),
+                ColorMode::Dark => (self.dark_scheme.as_str(), None),
             };
             text = custom_yaml::set_patch_value(&text, KEY_COLOR_SCHEME, scheme);
             text = custom_yaml::set_or_remove_patch_value(&text, KEY_COLOR_SCHEME_DARK, dark);
@@ -398,14 +602,6 @@ impl Deployer {
                 KEY_SHADOW_RADIUS,
                 &self.shadow_radius.to_string(),
             );
-            dirty = true;
-        }
-        // 字体：三个键一起换（字体串单引号写入）；没改过就不碰。
-        if self.font_family != self.initial_font_family {
-            for (i, key) in FONT_FACE_KEYS.iter().enumerate() {
-                let face = self.effective_face(i);
-                text = custom_yaml::set_patch_value(&text, key, &custom_yaml::quote_scalar(&face));
-            }
             dirty = true;
         }
         if self.font_point != self.initial_font_point {
@@ -432,26 +628,6 @@ impl Deployer {
                 text = custom_yaml::set_patch_value(&text, key, value);
             }
             dirty = true;
-        }
-        // 按程序固定方案：exe 键名忽略大小写清理/写入，兼容用户手写的大写 exe。
-        for (exe, _) in &self.initial_app_schemas {
-            if !self.app_schemas.iter().any(|(current, _)| current == exe) {
-                let key = format!("app_schemas/{exe}");
-                text = custom_yaml::remove_patch_key_ci(&text, &key);
-                dirty = true;
-            }
-        }
-        for (exe, schema) in &self.app_schemas {
-            let initial = self
-                .initial_app_schemas
-                .iter()
-                .find(|(current, _)| current == exe)
-                .map(|(_, value)| value.as_str());
-            if initial != Some(schema.as_str()) {
-                let key = format!("app_schemas/{exe}");
-                text = custom_yaml::set_patch_value_ci(&text, &key, schema);
-                dirty = true;
-            }
         }
 
         if dirty {
@@ -498,10 +674,29 @@ impl Deployer {
         Ok(())
     }
 
+    fn scheme_is_dark(&self, id: &str) -> bool {
+        self.scheme_colors
+            .iter()
+            .find(|(sid, _)| sid == id)
+            .map(|(_, c)| scheme_luma(c.back) < 0.5)
+            .unwrap_or_else(|| id == DARK_SCHEME || id.ends_with("_dark"))
+    }
+
+    fn first_light_scheme(&self) -> String {
+        self.schemes
+            .iter()
+            .map(|s| s.id.clone())
+            .find(|id| !self.scheme_is_dark(id))
+            .unwrap_or_else(|| LIGHT_SCHEME.to_string())
+    }
+
     fn set_color_mode(&mut self, mode: ColorMode) {
         self.color_mode = mode;
-        if mode == ColorMode::FollowSystem && self.scheme == DARK_SCHEME {
-            self.scheme = LIGHT_SCHEME.to_string();
+        if mode != ColorMode::Dark && self.scheme_is_dark(&self.scheme) {
+            self.scheme = self.first_light_scheme();
+        }
+        if mode != ColorMode::Light && !self.scheme_is_dark(&self.dark_scheme) {
+            self.dark_scheme = DARK_SCHEME.to_string();
         }
         self.preview_dark = match mode {
             ColorMode::Dark => true,
@@ -520,7 +715,7 @@ impl Deployer {
 
     fn preview_colors(&self) -> SchemeColors {
         let target = if self.preview_dark {
-            DARK_SCHEME
+            self.dark_scheme.as_str()
         } else {
             self.scheme.as_str()
         };
@@ -617,62 +812,40 @@ impl Deployer {
     }
 
     fn footer_bar<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
-        let dirty = self.is_dirty();
-        let status = if !self.status.is_empty() {
-            self.status.clone()
-        } else if dirty {
-            "有未保存的更改，保存后自动重新部署生效".to_string()
+        let busy = self.apply_at.is_some()
+            || self.schema_rx.is_some()
+            || !self.pending_targets.is_empty();
+        let dot_color = if self.apply_failed {
+            skin.caution()
+        } else if busy {
+            skin.primary()
         } else {
-            "配置已与磁盘文件同步".to_string()
+            skin.success()
         };
-        let status_color = if dirty { skin.primary() } else { skin.t50() };
+        let status = if self.status.is_empty() {
+            "即改即生效 · 修改会自动保存并应用到输入法".to_string()
+        } else {
+            self.status.clone()
+        };
 
         ui.container(
             Style::row()
                 .w_fill()
-                .h(56)
+                .h(52)
                 .px(16)
                 .items_center()
-                .gap(12)
+                .gap(10)
                 .bg(skin.card())
                 .rounded(kit::card_radius(skin)),
         )
         .children(|ui| {
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                if dirty {
-                    ui.container(Style::row().size(8, 8).rounded(4).bg(skin.primary()))
-                        .children(|_| {});
-                }
-                ui.text(status)
-                    .text_size(12)
-                    .text_color(status_color)
-                    .w_fill()
-                    .truncate();
-            });
-            ui.row().items_center().gap(10).children(|ui| {
-                if kit::action(
-                    ui,
-                    "放弃更改",
-                    None,
-                    BtnKind::Regular,
-                    BtnWidth::Fixed(kit::BAR_BUTTON_W),
-                    dirty,
-                    skin,
-                ) {
-                    self.discard_changes();
-                }
-                if kit::action(
-                    ui,
-                    "保存并生效",
-                    None,
-                    BtnKind::Primary,
-                    BtnWidth::Fixed(kit::BAR_BUTTON_W),
-                    dirty,
-                    skin,
-                ) {
-                    self.save();
-                }
-            });
+            ui.container(Style::row().size(8, 8).rounded(4).bg(dot_color))
+                .children(|_| {});
+            ui.text(status)
+                .text_size(12)
+                .text_color(skin.t50())
+                .w_fill()
+                .truncate();
         });
     }
 
@@ -731,7 +904,7 @@ impl Deployer {
             kit::card(ui, skin)
                 .children(|ui| {
                     kit::section(ui, "明暗与配色", skin);
-                    kit::setting_row(ui, None, "明暗模式", "深色模式使用深色配色，跟随系统随 Windows 主题切换", skin, |ui| {
+                    kit::setting_row(ui, None, "明暗模式", "跟随系统会在浅色与深色配色之间自动切换", skin, |ui| {
                         let options = [
                             (ColorMode::FollowSystem, "跟随系统"),
                             (ColorMode::Light, "浅色"),
@@ -742,25 +915,55 @@ impl Deployer {
                         }
                     });
 
-                    let light_schemes: Vec<&ColorScheme> = self
-                        .schemes
-                        .iter()
-                        .filter(|s| s.id != DARK_SCHEME)
-                        .collect();
-                    if light_schemes.len() >= 2 {
-                        let options: Vec<(String, String)> = light_schemes
+                    let show_light = self.color_mode != ColorMode::Dark;
+                    let show_dark = self.color_mode != ColorMode::Light;
+                    if show_light {
+                        let mut options: Vec<(String, String)> = self
+                            .schemes
                             .iter()
+                            .filter(|s| !self.scheme_is_dark(&s.id))
                             .map(|s| (s.id.clone(), s.name.clone()))
                             .collect();
-                        let mut selected = self.scheme.clone();
-                        kit::setting_row(ui, None, "浅色配色方案", "浅色模式下使用的配色方案", skin, |ui| {
-                            let _ = ui.combobox(&mut selected, &options).w(280).changed();
-                        });
-                        if selected != self.scheme {
-                            self.scheme = selected;
+                        if !options.iter().any(|(id, _)| id == &self.scheme) {
+                            options.push((self.scheme.clone(), self.scheme.clone()));
+                        }
+                        if !options.is_empty() {
+                            kit::divider(ui, skin);
+                            let mut selected = self.scheme.clone();
+                            kit::setting_row(ui, None, "浅色配色", "浅色模式下使用的配色方案", skin, |ui| {
+                                let _ = ui.combobox(&mut selected, &options).w(280).changed();
+                            });
+                            if selected != self.scheme {
+                                self.scheme = selected;
+                            }
                         }
                     }
+                    if show_dark {
+                        let mut options: Vec<(String, String)> = self
+                            .schemes
+                            .iter()
+                            .filter(|s| self.scheme_is_dark(&s.id))
+                            .map(|s| (s.id.clone(), s.name.clone()))
+                            .collect();
+                        if !options.iter().any(|(id, _)| id == &self.dark_scheme) {
+                            options.push((self.dark_scheme.clone(), self.dark_scheme.clone()));
+                        }
+                        if !options.is_empty() {
+                            kit::divider(ui, skin);
+                            let mut selected = self.dark_scheme.clone();
+                            kit::setting_row(ui, None, "深色配色", "深色模式下使用的配色方案", skin, |ui| {
+                                let _ = ui.combobox(&mut selected, &options).w(280).changed();
+                            });
+                            if selected != self.dark_scheme {
+                                self.dark_scheme = selected;
+                            }
+                        }
+                    }
+
                     kit::divider(ui, skin);
+                    kit::setting_row(ui, None, "字号", "候选窗正文字号（磅），字体固定使用微软雅黑", skin, |ui| {
+                        slider_value(ui, &mut self.font_point, 8, 32, " 磅", 180.0);
+                    });
                     kit::setting_row(ui, None, "圆角半径", "候选窗与候选项的背景圆角（像素）", skin, |ui| {
                         slider_value(ui, &mut self.corner_radius, 0, 30, " px", 180.0);
                     });
@@ -880,87 +1083,9 @@ impl Deployer {
                     }
                 });
             });
-            ui.text("预览随当前未保存的样式设置实时更新，点「保存并生效」后应用到输入法")
+            ui.text("预览随当前样式实时更新，所有修改自动保存并应用到输入法")
                 .text_size(12)
                 .text_color(skin.t50());
-        });
-    }
-
-    fn font_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
-        let options: Vec<(String, String)> = self
-            .families
-            .iter()
-            .map(|family| (family.clone(), family.clone()))
-            .collect();
-
-        ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
-            kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "字体与字号", skin);
-                let mut family = self.font_family.clone();
-                kit::setting_row(
-                    ui,
-                    None,
-                    "字族",
-                    "候选词、序号与注释统一使用的字体；候选窗其他文字保留回退字体",
-                    skin,
-                    |ui| {
-                        let _ = ui
-                            .combobox(&mut family, &options)
-                            .w(280)
-                            .placeholder("选择中文字体（可输入筛选）")
-                            .changed();
-                    },
-                );
-                if family != self.font_family {
-                    self.font_family = family;
-                }
-
-                kit::setting_row(ui, None, "字号", "候选窗正文字号（磅），序号与注释同步调整", skin, |ui| {
-                    slider_value(ui, &mut self.font_point, 8, 32, " 磅", 200.0);
-                });
-
-                kit::divider(ui, skin);
-                kit::setting_row(
-                    ui,
-                    None,
-                    "恢复默认字体",
-                    "回到微软雅黑 14 磅，保存后生效",
-                    skin,
-                    |ui| {
-                        if kit::action_inline(ui, "恢复默认", None, BtnKind::Regular, true, skin) {
-                            self.font_family = DEFAULT_FONT_FAMILY.to_string();
-                            self.font_point = RESET_FONT_POINT;
-                            self.status.clear();
-                        }
-                    },
-                );
-            });
-
-            kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "显示预览", skin);
-                let sample_size = (self.font_point as f32 * 4.0 / 3.0).clamp(10.0, 48.0);
-                ui.container(
-                    Style::column()
-                        .w_fill()
-                        .p(20)
-                        .gap(10)
-                        .bg(skin.on_page(0.06))
-                        .rounded(skin.radius(12.0)),
-                )
-                .children(|ui| {
-                    ui.text("轻韵 HRime 输入法 · 中文排版预览")
-                        .text_size(sample_size)
-                        .text_color(skin.t90())
-                        .w_fill();
-                    ui.text("0123456789 ABC abc ，。；！？（）【】")
-                        .text_size((sample_size * 0.85).max(10.0))
-                        .text_color(skin.t60())
-                        .w_fill();
-                });
-                ui.text(format!("当前字族：{} · {} 磅", self.font_family, self.font_point))
-                    .text_size(12)
-                    .text_color(skin.t50());
-            });
         });
     }
 
@@ -1025,8 +1150,6 @@ impl Deployer {
                 kit::divider(ui, skin);
                 self.style_row(ui, "style/layout/align_type", skin);
                 kit::divider(ui, skin);
-                self.style_row(ui, "style/hover_type", skin);
-                kit::divider(ui, skin);
                 self.style_row(ui, "style/paging_on_scroll", skin);
             });
 
@@ -1055,17 +1178,6 @@ impl Deployer {
     fn advanced_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
         ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
             kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "候选窗尺寸", skin);
-                self.style_row(ui, "style/layout/min_width", skin);
-                kit::divider(ui, skin);
-                self.style_row(ui, "style/layout/max_width", skin);
-                kit::divider(ui, skin);
-                self.style_row(ui, "style/layout/min_height", skin);
-                kit::divider(ui, skin);
-                self.style_row(ui, "style/layout/max_height", skin);
-            });
-
-            kit::card(ui, skin).children(|ui| {
                 kit::section(ui, "程序兼容", skin);
                 self.style_row(ui, "style/enhanced_position", skin);
                 kit::divider(ui, skin);
@@ -1081,90 +1193,7 @@ impl Deployer {
                     self.cmd_ascii = !self.cmd_ascii;
                 }
             });
-
-            kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "按程序固定方案", skin);
-                ui.text("让指定程序打开时自动使用某个方案（填 exe 文件名，大小写均可），不改变全局默认方案")
-                    .text_size(12)
-                    .text_color(skin.t50())
-                    .w_fill();
-
-                if self.app_schemas.is_empty() {
-                    ui.text("尚未添加按程序规则").text_size(13).text_color(skin.t50());
-                }
-                let mut remove_idx: Option<usize> = None;
-                for i in 0..self.app_schemas.len() {
-                    let exe = self.app_schemas[i].0.clone();
-                    let mut schema = self.app_schemas[i].1.clone();
-                    let options = app_schema_options(&schema);
-                    ui.row().w_fill().items_center().gap(12).children(|ui| {
-                        ui.text(exe).text_size(13).text_color(skin.t90()).w(180).truncate();
-                        let _ = ui.combobox(&mut schema, &options).w(250).changed();
-                        if kit::action_inline(ui, "移除", None, BtnKind::Plain, true, skin) {
-                            remove_idx = Some(i);
-                        }
-                    });
-                    if schema != self.app_schemas[i].1 {
-                        self.app_schemas[i].1 = schema;
-                    }
-                }
-                if let Some(i) = remove_idx {
-                    if i < self.app_schemas.len() {
-                        let removed = self.app_schemas.remove(i).0;
-                        self.status = format!("已移除 {removed} 的规则，保存后生效");
-                    }
-                }
-
-                kit::divider(ui, skin);
-                let add_options = app_schema_options(&self.new_app_schema);
-                ui.row().w_fill().items_center().gap(10).children(|ui| {
-                    ui.text_input(&mut self.new_app_exe)
-                        .w(180)
-                        .placeholder("如 code.exe");
-                    let mut schema = self.new_app_schema.clone();
-                    let _ = ui.combobox(&mut schema, &add_options).w(240);
-                    if schema != self.new_app_schema {
-                        self.new_app_schema = schema;
-                    }
-                    if kit::action_inline(ui, "添加规则", None, BtnKind::Regular, true, skin) {
-                        self.add_app_schema();
-                    }
-                });
-            });
         });
-    }
-
-    fn add_app_schema(&mut self) {
-        let mut exe = self.new_app_exe.trim().to_ascii_lowercase();
-        if exe.is_empty() {
-            self.status = "请先填写程序文件名（如 code.exe）".to_string();
-            return;
-        }
-        if exe.chars().any(|c| {
-            c.is_whitespace()
-                || c.is_control()
-                || matches!(c, '/' | '\\' | ':' | ',' | '<' | '>' | '*' | '?' | '"' | '|')
-        }) {
-            self.status = "程序名只能是单个文件名，不能包含路径、空格或标点分隔符".to_string();
-            return;
-        }
-        // 不带扩展名时补 .exe：TSF 上报的是完整 exe 文件名，少写 .exe 永远匹配不上。
-        if !exe.contains('.') {
-            exe.push_str(".exe");
-        }
-        if self.new_app_schema.trim().is_empty() {
-            self.status = "请先选择方案".to_string();
-            return;
-        }
-        if let Some(entry) = self.app_schemas.iter_mut().find(|(item, _)| item == &exe) {
-            entry.1 = self.new_app_schema.clone();
-            self.status = format!("已更新 {exe} 的方案，保存后生效");
-        } else {
-            self.app_schemas
-                .push((exe.clone(), self.new_app_schema.clone()));
-            self.status = format!("已添加 {exe} 的规则，保存后生效");
-        }
-        self.new_app_exe.clear();
     }
 
     fn export_backup_to(&mut self, parent: &Path) {
@@ -1183,18 +1212,20 @@ impl Deployer {
         match backup::restore_backup(dir, &self.user_dir, &stamp) {
             Ok((safety, _count)) => {
                 let page = self.page;
+                let waker = self.waker.clone();
                 *self = Deployer::load();
+                self.waker = waker;
                 self.page = page;
                 self.chrome_tries = 60;
                 self.reload_dicts();
                 match system::deploy() {
                     Ok(()) => {
                         self.status = format!(
-                            "已还原并重新部署（还原前数据备份在 {}）",
+                            "已还原并自动生效（还原前数据备份在 {}）",
                             safety.display()
                         )
                     }
-                    Err(err) => self.status = format!("已还原，但重新部署失败：{err}"),
+                    Err(err) => self.status = format!("已还原，但自动重载失败：{err}"),
                 }
             }
             Err(err) => self.status = format!("还原失败：{err}"),
@@ -1429,7 +1460,7 @@ impl Deployer {
                         if kit::action_inline(ui, "取消", None, BtnKind::Plain, true, skin) {
                             self.pending_restore = None;
                         }
-                        if kit::action_inline(ui, "确认还原并部署", None, BtnKind::Danger, true, skin) {
+                        if kit::action_inline(ui, "确认还原", None, BtnKind::Danger, true, skin) {
                             self.confirm_restore(&dir);
                         }
                     });
@@ -1438,71 +1469,18 @@ impl Deployer {
         });
     }
 
-    fn service_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
+    fn about_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
         let install_dir = system::install_dir();
         let user_dir = self.user_dir.clone();
         let log_dir = paths::log_dir();
         ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
-            kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "算法服务", skin);
-                kit::setting_row(
-                    ui,
-                    None,
-                    "重新部署",
-                    "重新编译码表并重载配置；更换方案或词库后使用",
-                    skin,
-                    |ui| {
-                        if kit::action_inline(ui, "重新部署", None, BtnKind::Primary, true, skin) {
-                            match system::deploy() {
-                                Ok(()) => self.status = "部署完成，输入法已按新配置工作".to_string(),
-                                Err(err) => self.status = format!("部署失败：{err}"),
-                            }
-                        }
-                    },
-                );
-                kit::divider(ui, skin);
-                kit::setting_row(
-                    ui,
-                    None,
-                    "重启算法服务",
-                    "关闭并重新拉起算法服务进程；输入无响应或候选窗异常时使用",
-                    skin,
-                    |ui| {
-                        if kit::action_inline(ui, "重启服务", None, BtnKind::Regular, true, skin) {
-                            match system::launch_server(None) {
-                                Ok(()) => self.status = "已请求重启算法服务".to_string(),
-                                Err(err) => self.status = format!("无法启动算法服务：{err}"),
-                            }
-                        }
-                    },
-                );
-                kit::divider(ui, skin);
-                kit::setting_row(
-                    ui,
-                    None,
-                    "退出算法服务",
-                    "退出当前算法服务进程，下次输入时会自动重新拉起",
-                    skin,
-                    |ui| {
-                        if kit::action_inline(ui, "退出服务", None, BtnKind::Plain, true, skin) {
-                            match system::launch_server(Some("/q")) {
-                                Ok(()) => {
-                                    self.status = "已请求退出算法服务，下次输入时自动拉起".to_string()
-                                }
-                                Err(err) => self.status = format!("无法退出算法服务：{err}"),
-                            }
-                        }
-                    },
-                );
-            });
-
             kit::card(ui, skin).children(|ui| {
                 kit::section(ui, "目录位置", skin);
                 folder_row(ui, "用户数据目录", "词典、方案与用户配置", &user_dir, skin);
                 kit::divider(ui, skin);
                 folder_row(ui, "程序安装目录", "输入法程序与共享数据文件", &install_dir, skin);
                 kit::divider(ui, skin);
-                folder_row(ui, "日志目录", "算法服务与界面日志输出位置", &log_dir, skin);
+                folder_row(ui, "日志目录", "输入后台与界面日志输出位置", &log_dir, skin);
             });
 
             kit::card(ui, skin).children(|ui| {
@@ -1549,29 +1527,6 @@ fn folder_row<'a>(ui: &mut Ui<'a>, title: &str, desc: &str, path: &Path, skin: S
     });
 }
 
-/// 字族显示选择：默认 `font_face` 以 `Segoe UI Emoji` 字符范围段开头，
-/// 直接取首段会把下拉框首项显示成 Emoji 字体。优先取回退链里第一个本机中文字体。
-fn pick_display_family(face: &str, families: &[String]) -> String {
-    for seg in face.split(',') {
-        let fam = fonts::primary_family(seg);
-        if !fam.is_empty() && families.iter().any(|f| f == &fam) {
-            return fam;
-        }
-    }
-    let primary = fonts::primary_family(face);
-    if primary.is_empty() {
-        DEFAULT_FONT_FAMILY.to_string()
-    } else {
-        primary
-    }
-}
-
-fn sorted_pairs(pairs: &[(String, String)]) -> Vec<(String, String)> {
-    let mut sorted = pairs.to_vec();
-    sorted.sort();
-    sorted
-}
-
 fn slider_value(
     ui: &mut Ui<'_>,
     value: &mut i64,
@@ -1600,23 +1555,6 @@ fn slider_row<'a>(
     kit::setting_row(ui, None, title, desc, skin, |ui| {
         slider_value(ui, value, min, max, suffix, width);
     });
-}
-
-fn app_schema_options(current: &str) -> Vec<(String, String)> {
-    let mut options = vec![
-        (
-            schemas::PINYIN_SCHEMA.to_string(),
-            "拼音（白霜词库 rime_mint）".to_string(),
-        ),
-        (
-            schemas::WUBI_SCHEMA.to_string(),
-            "五笔 86（极点词库 wubi86_jidian）".to_string(),
-        ),
-    ];
-    if !current.is_empty() && !options.iter().any(|(value, _)| value == current) {
-        options.push((current.to_string(), current.to_string()));
-    }
-    options
 }
 
 fn to_color(abgr: u32) -> Color {
@@ -1674,24 +1612,11 @@ fn preview_item<'a>(
     });
 }
 
-/// 加载三条 face 配置：`font_face` 缺省用微软雅黑，label / comment 缺省跟随
-/// `font_face`。
-fn load_font_faces(cfg: &StyleConfig) -> [String; 3] {
-    let first = cfg.get_string(FONT_FACE_KEYS[0]).unwrap_or_default();
-    let first = if first.is_empty() {
-        DEFAULT_FONT_FAMILY.to_string()
-    } else {
-        first
-    };
-    let mut faces = [first.clone(), first.clone(), first.clone()];
-    faces[0] = first;
-    for (i, face) in faces.iter_mut().enumerate().skip(1) {
-        let value = cfg.get_string(FONT_FACE_KEYS[i]).unwrap_or_default();
-        if !value.is_empty() {
-            *face = value;
-        }
-    }
-    faces
+fn scheme_luma(abgr: u32) -> f32 {
+    let r = (abgr & 0xff) as f32;
+    let g = ((abgr >> 8) & 0xff) as f32;
+    let b = ((abgr >> 16) & 0xff) as f32;
+    (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
 }
 
 /// 字号：`label_font_point` / `comment_font_point` 缺省跟随 `font_point`。
@@ -1738,6 +1663,20 @@ fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl App for Deployer {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        self.waker = Some(app.waker());
+        if app.windows().is_empty() {
+            app.quit();
+            return;
+        }
+        self.process_auto_apply();
+    }
+
+    fn close_requested(&mut self, _window: cpui::Window) -> bool {
+        self.flush_before_close();
+        true
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         kit::set_animations_enabled(true);
         if self.chrome_tries < 60 {
@@ -1795,7 +1734,7 @@ impl App for Deployer {
                         }
                     });
 
-                    // 右侧：页头 + 滚动内容 + 固定底栏
+                    // 右侧：页头 + 滚动内容 + 固定状态栏
                     ui.container(Style::column().w_fill().h_fill().gap(kit::GAP_SECTION))
                         .children(|ui| {
                             self.page_header(ui, self.page, skin);
@@ -1813,12 +1752,11 @@ impl App for Deployer {
                                         .pb(4)
                                         .children(|ui| match self.page {
                                             Page::Appearance => self.appearance_page(ui, skin),
-                                            Page::Font => self.font_page(ui, skin),
                                             Page::Input => self.input_page(ui, skin),
                                             Page::Candidate => self.candidate_page(ui, skin),
                                             Page::Advanced => self.advanced_page(ui, skin),
                                             Page::UserDict => self.user_dict_page(ui, skin),
-                                            Page::Service => self.service_page(ui, skin),
+                                            Page::About => self.about_page(ui, skin),
                                         });
                                 });
                             if reset_scroll {
@@ -1829,6 +1767,11 @@ impl App for Deployer {
                 });
             });
 
+        self.process_auto_apply();
+        if self.apply_at.is_some() || self.schema_rx.is_some() {
+            ui.request_repaint_after(Duration::from_millis(500));
+        }
+
         // 最小化/关闭必须在当前 ui() 帧内执行，不能延迟到 App::update。
         if self.pending_minimize {
             self.pending_minimize = false;
@@ -1836,6 +1779,7 @@ impl App for Deployer {
         }
         if self.pending_close {
             self.pending_close = false;
+            self.flush_before_close();
             ui.close_window();
         }
     }
@@ -1854,7 +1798,7 @@ fn show_help() {
         let message = wide(
             "用法：HRimeDeployer.exe [选项]\n             /? 或 /help\t- 显示本帮助\n             /deploy\t\t- 重新部署\n             /dict\t\t- 打开词典与备份页\n             /sync\t\t- 同步用户数据",
         );
-        let caption = wide("HRime 部署工具");
+        let caption = wide("轻韵 HRime 设置");
         unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),
@@ -2005,7 +1949,7 @@ fn main() -> Result<(), cpui::Error> {
                 }
                 Err(err) => {
                     crate::log_line!("deploy failed: {}", err);
-                    show_error_with_logs("HRime 重新部署", &format!("重新部署失败：{err}"));
+                    show_error_with_logs("HRime 配置更新", &format!("重新部署失败：{err}"));
                     1
                 }
             };

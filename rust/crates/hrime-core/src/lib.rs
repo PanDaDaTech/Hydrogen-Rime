@@ -5,7 +5,6 @@ pub mod bootstrap;
 pub mod color;
 pub mod config;
 pub mod custom_yaml;
-pub mod fonts;
 pub mod paths;
 pub mod schemas;
 pub mod style;

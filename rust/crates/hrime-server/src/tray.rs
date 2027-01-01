@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    KillTimer, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+    KillTimer, LoadImageW, MF_STRING, MSG, PostMessageW, PostQuitMessage,
     RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu,
     SetTimer, TranslateMessage, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, SM_CXSMICON,
@@ -553,18 +553,11 @@ fn run_balloon_click(shared: &TrayShared) {
     }
 }
 
-/// 与 C++ `HRimeServerApp::SetupMenuHandlers` 一致：托盘里只有设置、部署、退出
-/// 三项，且都直接动作（不经过 librime）。
+/// 托盘菜单只保留「打开设置」：不暴露重新部署、退出算法服务等维护概念。
 fn run_menu_command(id: u32) {
     crate::log_line!("tray menu command {}", id);
     match id {
-        hrime_ipc::TRAY_MENU_QUIT => {
-            if let Some(client) = hrime_ipc::Client::connect() {
-                client.shutdown_server();
-            }
-        }
         hrime_ipc::TRAY_MENU_SETTINGS => crate::launcher::launch_deployer(None),
-        hrime_ipc::TRAY_MENU_DEPLOY => crate::launcher::launch_deployer(Some("/deploy")),
         _ => {}
     }
 }
@@ -576,26 +569,11 @@ fn show_menu(hwnd: HWND) {
             return;
         }
         let settings = wide("打开设置(&S)");
-        let deploy = wide("重新部署(&R)");
-        let quit = wide("退出(&Q)");
         AppendMenuW(
             menu,
             MF_STRING,
             hrime_ipc::TRAY_MENU_SETTINGS as usize,
             settings.as_ptr(),
-        );
-        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            hrime_ipc::TRAY_MENU_DEPLOY as usize,
-            deploy.as_ptr(),
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            hrime_ipc::TRAY_MENU_QUIT as usize,
-            quit.as_ptr(),
         );
         SetMenuDefaultItem(menu, hrime_ipc::TRAY_MENU_SETTINGS, 0);
 

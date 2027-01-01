@@ -1,5 +1,4 @@
-//! 设置窗口用到的系统操作：打开文件夹/网页、启动算法服务、librime 部署与用户词典维护。
-
+//! 设置窗口用到的系统操作：打开文件夹/网页、librime 定向配置编译与用户词典维护。
 
 use std::path::{Path, PathBuf};
 
@@ -22,9 +21,28 @@ fn with_rime<T>(action: impl FnOnce(&hrime_rime::Rime) -> Result<T, String>) -> 
     result
 }
 
-/// 重新部署（旧版 `HRimeDeployer.exe /deploy` 的 Rust 版本）。
+/// 重新部署（`HRimeDeployer.exe /deploy` 命令行入口与整机备份还原使用）。
 pub fn deploy() -> Result<(), String> {
     with_rime(|rime| rime.deploy())
+}
+
+/// 定向重编改动过的方案 / 默认配置对应的合并 YAML（不重编词库），结束后由维护会话
+/// 的 Drop 触发服务端恢复并重载引擎。遇到互斥量被其它词典/部署操作占用时短暂重试。
+pub fn apply_schema_custom(targets: Vec<(String, String)>) -> Result<(), String> {
+    const MAX_ATTEMPTS: u32 = 8;
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let result = with_rime(|rime| rime.deploy_config_files(&targets));
+        match result {
+            Err(err)
+                if attempt < MAX_ATTEMPTS && err.contains("另一个部署或词典操作") =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// 备份用户词典，返回生成快照的路径。
@@ -50,22 +68,6 @@ pub fn dict_import(dict: &str, file: &Path) -> Result<i32, String> {
 /// 与同步目录双向合并用户数据。
 pub fn sync_user_data() -> Result<(), String> {
     with_rime(|rime| rime.sync())
-}
-
-/// 启动算法服务：无参数是「已运行则先关再起」，`/q` 是退出。
-pub fn launch_server(args: Option<&str>) -> Result<(), String> {
-    let exe = install_dir().join("HRimeServer.exe");
-    if !exe.is_file() {
-        return Err("找不到 HRimeServer.exe".to_string());
-    }
-    let mut command = std::process::Command::new(&exe);
-    if let Some(args) = args {
-        command.arg(args);
-    }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
 }
 
 #[cfg(windows)]

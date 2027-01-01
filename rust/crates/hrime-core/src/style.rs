@@ -74,21 +74,6 @@ const PREEDIT_TYPES: &[Choice] = &[
     },
 ];
 
-const HOVER_TYPES: &[Choice] = &[
-    Choice {
-        value: "none",
-        label: "无",
-    },
-    Choice {
-        value: "semi_hilite",
-        label: "浅高亮",
-    },
-    Choice {
-        value: "hilite",
-        label: "高亮",
-    },
-];
-
 pub const STYLE_KEYS: &[StyleKey] = &[
     StyleKey {
         key: "style/layout/type",
@@ -110,13 +95,6 @@ pub const STYLE_KEYS: &[StyleKey] = &[
         hint: "编码显示原始输入码；首选预览把首选候选写进预编辑；全部预览在预编辑行列出候选",
         kind: ValueKind::Enum(PREEDIT_TYPES),
         default: "composition",
-    },
-    StyleKey {
-        key: "style/hover_type",
-        label: "悬停效果",
-        hint: "鼠标移到候选上时的背景高亮方式",
-        kind: ValueKind::Enum(HOVER_TYPES),
-        default: "none",
     },
     StyleKey {
         key: "style/inline_preedit",
@@ -181,34 +159,6 @@ pub const STYLE_KEYS: &[StyleKey] = &[
         kind: ValueKind::Text,
         default: "",
     },
-    StyleKey {
-        key: "style/layout/min_width",
-        label: "最小宽度",
-        hint: "候选内容的最小宽度（像素），0 表示按内容自适应",
-        kind: ValueKind::Int { min: 0, max: 600 },
-        default: "10",
-    },
-    StyleKey {
-        key: "style/layout/max_width",
-        label: "最大宽度",
-        hint: "候选内容的最大宽度（像素），超出部分换行，0 表示不限制",
-        kind: ValueKind::Int { min: 0, max: 600 },
-        default: "0",
-    },
-    StyleKey {
-        key: "style/layout/min_height",
-        label: "最小高度",
-        hint: "候选内容的最小高度（像素），0 表示按内容自适应",
-        kind: ValueKind::Int { min: 0, max: 600 },
-        default: "0",
-    },
-    StyleKey {
-        key: "style/layout/max_height",
-        label: "最大高度",
-        hint: "候选内容的最大高度（像素），0 表示不限制",
-        kind: ValueKind::Int { min: 0, max: 600 },
-        default: "0",
-    },
 ];
 
 pub fn find(key: &str) -> Option<&'static StyleKey> {
@@ -255,13 +205,11 @@ mod tests {
 style:
   inline_preedit: false
   preedit_type: preview
-  hover_type: bogus
   candidate_abbreviate_length: 99
   label_format: "[%s]"
   mark_text: ""
   layout:
     type: vertical_text
-    min_width: 20
 "#;
 
     fn load(tag: &str, text: &str) -> StyleConfig {
@@ -276,13 +224,15 @@ style:
 
     #[test]
     fn table_matches_expected_keys() {
-        assert_eq!(STYLE_KEYS.len(), 17);
+        assert_eq!(STYLE_KEYS.len(), 12);
         assert!(find("style/auto_pair").is_some());
         assert!(find("style/show_comment").is_some());
-        assert!(find("style/layout/max_width").is_some());
         assert!(find("style/color_scheme").is_none());
         assert!(find("style/click_to_capture").is_none());
         assert!(find("style/ascii_tip_follow_cursor").is_none());
+        assert!(find("style/hover_type").is_none());
+        assert!(find("style/layout/min_width").is_none());
+        assert!(find("style/layout/max_height").is_none());
     }
 
     #[test]
@@ -301,10 +251,6 @@ style:
             "preview"
         );
         assert_eq!(
-            read_display(&cfg, find("style/hover_type").unwrap()),
-            "none"
-        );
-        assert_eq!(
             read_display(&cfg, find("style/candidate_abbreviate_length").unwrap()),
             "20"
         );
@@ -316,14 +262,6 @@ style:
         assert_eq!(
             read_display(&cfg, find("style/layout/type").unwrap()),
             "vertical_text"
-        );
-        assert_eq!(
-            read_display(&cfg, find("style/layout/min_width").unwrap()),
-            "20"
-        );
-        assert_eq!(
-            read_display(&cfg, find("style/layout/max_height").unwrap()),
-            "0"
         );
     }
 

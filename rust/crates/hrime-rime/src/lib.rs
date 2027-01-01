@@ -511,6 +511,26 @@ impl Rime {
         Ok(())
     }
 
+    /// 定向重编若干 custom 配置对应的合并产物：上游 `deploy_config_file` 同步执行
+    /// `RunTask("config_file_update", ...)`，只按时间戳差异重建目标 YAML，不重编词库。
+    /// 每项是 `(文件名, version_key)`，例如 `("default.yaml", "config_version")` 或
+    /// `("rime_mint.schema.yaml", "schema/version")`（文件名须带 `.yaml` 后缀）。
+    pub fn deploy_config_files(&self, targets: &[(String, String)]) -> Result<(), String> {
+        self.ensure_deployer()?;
+        let deploy_config_file = self
+            .api()
+            .deploy_config_file
+            .ok_or_else(|| "rime.dll 缺少 deploy_config_file".to_string())?;
+        for (file_name, version_key) in targets {
+            let file = cstring(file_name)?;
+            let key = cstring(version_key)?;
+            if unsafe { deploy_config_file(file.as_ptr(), key.as_ptr()) } == 0 {
+                return Err(format!("编译配置失败：{file_name}"));
+            }
+        }
+        Ok(())
+    }
+
     /// 备份用户词典到 `<同步目录>/<词典名>.userdb.txt`，返回快照路径。
     pub fn dict_backup(&self, dict: &str) -> Result<PathBuf, String> {
         self.ensure_deployer()?;

@@ -45,11 +45,6 @@ static LPCWSTR GetHRimeRegName() {
   return HRIME_REG_NAME_;
 }
 
-static bool open(const std::wstring& path) {
-  return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
-                                  SW_SHOWNORMAL) > 32;
-}
-
 CLangBarItemButton::CLangBarItemButton(com_ptr<HRimeTSF> pTextService,
                                        REFGUID guid,
                                        hrime::UIStyle& style)
@@ -289,38 +284,19 @@ std::wstring HRimeTSF::_GetRootDir() {
 
 void HRimeTSF::_HandleLangBarMenuSelect(UINT wID) {
   TSFLog("menu id=%u", (unsigned)wID);
-  std::wstring dir{};
   switch (wID) {
     case ID_HRIMETRAY_RERUN_SERVICE:
-    case ID_HRIMETRAY_INSTALLDIR:
-      if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"HRimeRoot",
-                            dir) == ERROR_SUCCESS) {
-        if (wID == ID_HRIMETRAY_RERUN_SERVICE) {
+      {
+        std::wstring dir{};
+        if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetHRimeRegName(), L"HRimeRoot",
+                              dir) == ERROR_SUCCESS) {
           std::thread th([dir]() {
             ShellExecuteW(NULL, L"open", (dir + L"\\HRimeServer.exe").c_str(),
-                          NULL, dir.c_str(), SW_SHOWNORMAL);
+                          L"/restart", dir.c_str(), SW_SHOWNORMAL);
           });
           th.detach();
-        } else
-          open(dir);
+        }
       }
-      break;
-    case ID_HRIMETRAY_USERCONFIG:
-      if (FAILED(RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",
-                                   L"RimeUserDir", dir)) ||
-          dir.empty()) {
-        WCHAR _path[MAX_PATH] = {0};
-        ExpandEnvironmentStringsW(L"%AppData%\\HRime", _path, _countof(_path));
-        dir = std::wstring(_path);
-      }
-      if (!dir.empty() && fs::exists(dir))
-        open(dir);
-      else
-        MessageBoxW(NULL, (L"Not found: " + dir).c_str(), L"RimeUserDir",
-                    MB_ICONERROR | MB_OK);
-      break;
-    case ID_HRIMETRAY_LOGDIR:
-      open(HRimeLogPath().wstring());
       break;
     default:
       // 服务重启过 / 还没握手时先补一次重连，菜单命令别悄悄丢掉。

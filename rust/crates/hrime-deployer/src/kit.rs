@@ -72,8 +72,6 @@ pub const PAGE_HEADER_H: f32 = 56.0;
 pub const HEADER_ICON_TILE: f32 = 40.0;
 pub const HEADER_TITLE_SIZE: f32 = 22.0;
 pub const HEADER_SUB_SIZE: f32 = 12.0;
-/// Shared fixed width of every pinned bottom-bar button across pages.
-pub const BAR_BUTTON_W: f32 = 150.0;
 pub const GAP_INLINE: f32 = 8.0;
 
 pub fn icon(ui: &mut Ui<'_>, glyph: Glyph, size: f32, color: Color) {

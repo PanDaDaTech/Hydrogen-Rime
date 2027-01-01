@@ -8,12 +8,12 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 | crate | 对应 C++ | 状态 |
 | :--- | :--- | :--- |
-| `hrime-core` | 原 C++ `HRimeDeployer` 配置逻辑的 Rust 实现 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、GDI 字体族枚举、样式键表、方案列表读写、配色解析、整机备份还原 |
+| `hrime-core` | 原 C++ `HRimeDeployer` 配置逻辑的 Rust 实现 | 路径、custom.yaml 行级读写、样式配置读（基础 + patch）、样式键表、方案列表读写、配色解析、整机备份还原 |
 | `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
 | `hrime-rime` | 原 C++ `Configurator` / 算法服务里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
 | `hrime-server` | 原 C++ `HRimeServer` + `RimeWithHRime`（C++ 工程已删除） | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
 | `hrime-ui` | `HRimeUI`（候选窗） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
-| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 7 个导航页（外观 / 字体 / 输入 / 候选窗 / 高级 / 词典与备份 / 服务与关于），无边框自绘标题栏 + PanDa 令牌组件，底部固定保存栏带未保存判断与放弃更改；部署与词典操作直接调 librime；支持 `/deploy`、`/sync`、`/dict`、`/?`（或 `/help`）命令行，启动前执行首次部署引导 |
+| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + 后台定向编译），底部固定状态栏显示应用进度与结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/?`（或 `/help`）命令行 |
 
 ## 外观页目前接了什么
 
@@ -21,50 +21,43 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   `data\hrime.yaml`，按 rime 的「基础 + patch」语义合并出生效配置。
 - 明暗模式三态（跟随系统 / 浅色 / 深色）→ `style/color_scheme` +
   `style/color_scheme_dark`（与 `UIStyleSettings::GetColorMode` 一致）。
-- 配色方案列表来自基础配置的 `preset_color_schemes`（深色方案不单独列；浅色方案少于 2 个时不显示多余的方案选择行）。
-- 候选窗 `style/layout/corner_radius` / `shadow_radius` 滑杆调节，外观页可切换浅色/深色预览。
-- 保存只改 `patch:` 段里对应的行，其余行（注释、缩进、顺序）原样保留。
-
-## 字体页目前接了什么
-
-- 字体族用 GDI `EnumFontFamiliesExW`（`GB2312_CHARSET`）枚举中文字体，去掉 `@`
-  竖排变体；`combobox` 可直接输入筛选。
-- 候选词 / 序号 / 注释统一一套字体与字号：选字体时三个 `*_font_face` 键的
-  首选字族一起换，并保留各自逗号后的回退链；字号滑杆 8–32 磅。
-- 「恢复默认」回到微软雅黑 14 磅（与 `hrime.yaml` 一致）；字体下拉框初始字族自动跳过回退链开头的 `Segoe UI Emoji` 字符范围段，取第一个本机中文字体；保存时只写改动过的键，没改的键不碰。
+- 配色方案列表来自基础配置的 `preset_color_schemes`（`default` / `default_dark` / `panda` / `panda_dark`），按背景明度自动区分浅色与深色下拉；跟随系统时浅、深色配色各自可选，`Light` 只写 `color_scheme` 并移除 `color_scheme_dark`，`Dark` 把所选深色配色写入 `color_scheme`，`FollowSystem` 写 `color_scheme` + `color_scheme_dark`。旧 id `win11light` / `win11dark` 在 `config.rs` 与 `color.rs` 归一映射到新 id，用户旧配置继续生效。
+- 字号（8–32 磅，三键 `font_point` / `label_font_point` / `comment_font_point` 一起写）与 `style/layout/corner_radius` / `shadow_radius` 滑杆放在外观页，可切换浅色/深色预览。
+- 字体固定为微软雅黑：取消字体页与 GDI 字族枚举（`hrime-core/src/fonts.rs` 已删除），不写 `font_face`；启动准备阶段会清掉旧版设置页写入的含 `Segoe UI Emoji` 的 `font_face` patch。
+- 写入只改 `patch:` 段里对应的行，其余行（注释、缩进、顺序）原样保留。
 
 ## 输入 / 候选窗 / 更多选项
 
-- 样式键表在 `hrime-core/src/style.rs`（17 个渲染层真实消费的键；只序列化不消费的
-  `style/click_to_capture`、`style/ascii_tip_follow_cursor` 已从设置页与键表移除，
-  IPC wire 结构体字段保持不变）：布尔 → 开关，枚举 → `segmented`，整数 → `slider`，
-  文本（`label_format` / `mark_text`）→ `text_input`；缺键或越界按默认值与范围收敛。
+- 样式键表在 `hrime-core/src/style.rs`（12 个键；`hover_type` 与宽高上下限
+  `min_width` / `max_width` / `min_height` / `max_height` 已连同「按程序固定方案」
+  `app_schemas` 一起移除，服务端同步删除 `app_schemas` 读取与应用逻辑）：布尔 → 开关，
+  枚举 → `segmented`，整数 → `slider`，文本 → `text_input`。
 - 输入页：方案三选一（拼音 / 五笔 86 / 五笔混输）写 `default.custom.yaml` 的
   `schema_list`（混输时 `SchemaMode::plan_ids` 保留用户已有的方案顺序）；词语补全只写两个方案的
-  `translator/enable_word_completion`（不再连写 `enable_completion`，避免关掉五笔词组前缀补全）；
+  `translator/enable_word_completion`（不连写 `enable_completion`）；
   用户词频写 `translator/enable_user_dict`；内联编码、编码显示方式、标点配对、托盘图标。
-- 候选窗页：排列方向、行内对齐、悬停效果、滚轮翻页、显示候选注释、拼音提示位数
+- 候选窗页：排列方向、行内对齐、滚轮翻页、显示候选注释、拼音提示位数
   （`rime_mint` 的 `translator/spelling_hints`，0–8）、序号格式、标记文本、候选缩写长度。
-- 高级页：宽高上下限（0–600）、增强定位、命令行默认英文（写
-  `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe,powershell.exe,pwsh.exe}/ascii_mode`）、
-  按程序固定方案。
-- 保存只写本次动过的键；没改过的键、注释、缩进、顺序一个字节都不碰；底部栏「放弃更改」
-  从磁盘重新加载快照丢弃草稿。
-- 按程序固定方案（`app_schemas/<exe>`）用界面增删改：exe 名统一转小写，拒绝路径分隔符与
-  空白字符，缺扩展名自动补 `.exe`；保存用忽略大小写的行级 patch 函数清理/写入，避免用户手写
-  大写 `DEVENV.exe` 后删除或修改残留旧行。
+- 高级页：增强定位、命令行默认英文（写
+  `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe,powershell.exe,pwsh.exe}/ascii_mode`）。
+- 即改即生效（无手动保存 / 放弃更改按钮）双轨机制：
+  1. **纯样式、`app_options` 与内联编码**：草稿指纹变化后 400ms 防抖（`apply_gen` 代号取消过期 sleeper，`AppControl::waker()` 唤醒 CPUI 事件循环跑 `update`），同步写 `hrime.custom.yaml` 后调新 IPC `HRIME_IPC_RELOAD_STYLE`（`0x8012`）让服务端 `reload_style()` 重算 `base_style` 与各会话样式（只同步本次变化的 `app_options`，不覆盖用户手动中英切换），下次响应即下发新样式，不清会话、不重启 librime。
+  2. **方案级开关**：先落盘并 `mark_saved()`，合并待编文件列表到 `pending_targets` 交给后台 worker（带 `HRimeDeployerMutex` 互斥占用重试）在维护会话里调 `rime.deploy_config_files`（上游 `deploy_config_file` 同步跑 `config_file_update`，只按时间戳合并 YAML、不重编词库），结束后 `Session` Drop 先放互斥量再 `end_maintenance` 触发服务端 `initialize()` 重载引擎。
+  关窗前（`close_requested` 与标题栏关闭按钮）调 `flush_before_close`：立即落盘未决更改、发一次样式热重载，并等待正在跑的后台编译结束或有界补跑剩余目标，避免进程退出打断编译。
 - 整机备份/还原移到「词典与备份」页：导出用户数据（跳过 `build`、`_before_restore_*`、
   `HRime-Backup-*`）到所选文件夹；还原只覆盖不删，覆盖前先留 `_before_restore_*`，
   还原后自动重新部署。还原确认在页面内完成。
 - 外观页候选窗预览：按当前配色、圆角、阴影、字号、排列方向、序号格式、注释与标记文本
   实时画出模拟候选窗，支持浅色/深色预览切换。
 
-## 用户词典与算法服务
+## 用户词典与关于页
 
 - 用户词典：直接扫用户目录的 `*.userdb` 目录；备份/恢复/导出/导入/同步沿用
   旧窗口行为（`sync/<词典名>.userdb.txt` 快照、文本导出导入）。
-- 算法服务：重新部署、重启/退出 `HRimeServer.exe`、打开用户/程序/日志文件夹。
-- 关于：版本（Cargo 包版本）、运行架构、主页/发布页链接、组件许可。
+- 关于页：只保留「目录位置」（用户数据 / 安装 / 日志文件夹）与版本、架构、开源许可、
+  主页/发布页链接；原「算法服务」卡（重新部署、重启服务、退出服务）已整张移除。
+  用户侧不再暴露「算法服务」与「重新部署」概念（参考清风输入法 WindInput 的可视化即时生效、
+  后台自动托管思路），底层 `HRimeServer.exe` 与安装器 `/deploy` 初始化链路仍保留。
 - **librime 接入**：部署与用户词典读写不再调用旧版 `HRimeDeployer.exe`，而是
   `hrime-rime` 在运行期 `LoadLibrary` 程序目录（或仓库 `output/`）的 `rime.dll`，
   通过 `rime_get_api` 拿函数表，按 `rime_api.h` / `rime_levers_api.h` 调用
@@ -82,16 +75,19 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   线程，请求用互斥锁串行处理）。
 - 命令行与生命周期对齐 C++ `HRimeServer.cpp`：`/userdir`、`/hrimedir` 开目录，
   `/ascii` / `/nascii` 经 `TRAY_COMMAND` 切当前会话英文状态，`/q` / `/quit`
-  让运行中的服务退出；无参数启动时先让旧服务退出（最多重试 10 次）再接管。
+  让运行中的服务退出；`/restart`（语言栏右键「重启输入法」）请求重启：提权时带参降权重启，
+  让旧服务退出最多等 6 秒（120×50ms），引擎初始化与预热完成后弹「输入法已重启」系统通知。
   `SHUTDOWN_SERVER` 会销毁会话、结束 librime 并叫醒 `accept` 循环。
 - `handler.rs` 迁自 `RimeWithHRimeHandler` 的会话与按键主路径：
-  `AddSession`（解析 `session.client_app`、套 `app_options` 与 `app_schemas`、
+  `AddSession`（解析 `session.client_app`、套 `app_options`、
   内联预编辑按「按程序选项 > schema 的 `style/inline_preedit` > 基础样式」决定、
   设 `inline_preedit`/`soft_cursor`）、`ProcessKeyEvent`（含 vim_mode）、
   `_Respond`（commit / status / ctx / config / style 五段）、`_GetCandidateInfo`、
   选择/高亮/翻页/提交/清空/焦点/维护模式；`TRAY_COMMAND` 覆盖 TSF 语言栏右键
-  菜单与托盘发来的全部菜单 ID（切英文、打开设置、用户词典 `/dict`、同步
-  `/sync`、重新部署 `/deploy`、退出服务）。
+  菜单与托盘发来的菜单 ID（切英文、打开设置、用户词典 `/dict`、同步 `/sync` 等；
+  IPC 协议仍兼容旧的部署/退出命令字）。另有 `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调
+  `reload_style()` 热重载磁盘样式与 `app_options`，维护期（`disabled`）跳过并由恢复时的
+  `initialize()` 兜底读取最新配置。
 - 响应里的 `ctx.cand=` 与 `style=` 由 `hrime-ipc::archive` 按 Boost 1.84
   （archive version 20）的文本归档格式写出，`ctx.preedit.cursor` 的下标按
   UTF-16 码元计。
@@ -104,7 +100,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   样式/状态显示中文、英文、部署中（reload）图标，支持深浅色与 schema 自定义
   图标（深浅色跟任务栏 `SystemUsesLightTheme`，不是应用主题
   `AppsUseLightTheme`，否则 Win10 默认主题下深色任务栏会用到深色图标）；
-  右键菜单只有打开设置、重新部署、退出三项（命令号与 C++ 一致），
+  右键菜单只保留「打开设置」（双击默认项同为打开设置），
   左键双击打开设置；图标资源编译期从 `resource/*.ico` 嵌入。
 - 部署进度提示（`notify.rs`）对应 C++ `_ShowMessage` 的 `deploy` 分支，但改用
   Windows 系统通知（托盘气泡，`NIF_INFO`，Win10/11 进通知中心）：注册

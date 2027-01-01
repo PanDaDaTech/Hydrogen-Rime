@@ -67,7 +67,7 @@ fn is_elevated() -> bool {
 /// 每一步失败都把 Win32 错误码写进 `%TEMP%\hrime_server.log`，便于下次直接从
 /// 日志判断降权有没有成功。
 #[cfg(windows)]
-fn relaunch_as_shell_user() -> bool {
+fn relaunch_as_shell_user(restart_arg: bool) -> bool {
     if !is_elevated() {
         return false;
     }
@@ -136,8 +136,11 @@ fn relaunch_as_shell_user() -> bool {
         let mut cmdline: Vec<u16> = std::iter::once(b'"' as u16)
             .chain(exe.as_os_str().encode_wide())
             .chain(std::iter::once(b'"' as u16))
-            .chain(std::iter::once(0))
             .collect();
+        if restart_arg {
+            cmdline.extend(" /restart".encode_utf16());
+        }
+        cmdline.push(0);
         let workdir_wide: Option<Vec<u16>> = exe.parent().map(|dir| {
             dir.as_os_str()
                 .encode_wide()
@@ -225,12 +228,13 @@ fn main() {
         _ => {}
     }
 
-    // 安装器（提权）拉起服务时，用 shell 令牌降权重启自己；`/quit` 等带参数的
-    // 命令仍留在当前权限执行，方便安装器给提权运行的旧服务收尾。
-    if command.is_empty() {
+    // 安装器（提权）拉起服务、以及右键菜单「重启输入法」时，用 shell 令牌降权
+    // 重启自己；`/quit` 等带参数的其它命令仍留在当前权限执行。
+    let restart = command == "/restart";
+    if command.is_empty() || restart {
         #[cfg(windows)]
         {
-            if relaunch_as_shell_user() {
+            if relaunch_as_shell_user(restart) {
                 hrime_server::log_line!("parent exit after relaunch");
                 return;
             }
@@ -239,7 +243,11 @@ fn main() {
 
     let quit = command == "/q" || command == "/quit";
     if let Some(client) = hrime_ipc::Client::connect() {
-        hrime_server::log_line!("found running server, request shutdown (quit={})", quit);
+        hrime_server::log_line!(
+            "found running server, request shutdown (quit={}, restart={})",
+            quit,
+            restart
+        );
         client.shutdown_server();
         if quit {
             // 等旧服务真正退出（管道不再可连）再返回：安装器升级时会紧接着覆盖
@@ -252,12 +260,14 @@ fn main() {
             }
             return;
         }
-        // 等旧服务让出管道：最多重试 10 次，每次 50ms。
+        // 等旧服务让出管道：手动重启时旧服务可能正收尾词库写入，放宽到 6 秒，
+        // 避免旧服务还没退干净新服务就放弃接管、导致重启后服务不在线。
+        let max_retry = if restart { 120 } else { 10 };
         let mut retry = 0;
         while let Some(other) = hrime_ipc::Client::connect() {
             other.shutdown_server();
             retry += 1;
-            if retry >= 10 {
+            if retry >= max_retry {
                 hrime_server::log_line!("old server still reachable, give up takeover");
                 return;
             }
@@ -291,9 +301,11 @@ fn main() {
         Arc::clone(&shutdown),
     )));
     // 托盘线程独立于管道循环：图标跟随当前会话的样式与状态刷新。
+    let mut notify_tray = None;
     if let Some(tray) = hrime_server::tray::TrayNotifier::start() {
         hrime_server::log_line!("tray started");
         hrime_server::notify::install(&tray);
+        notify_tray = Some(tray.clone());
         let mut guard = match handler.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -322,6 +334,17 @@ fn main() {
                 let _ = rime.get_context(session);
                 rime.destroy_session(session);
                 hrime_server::log_line!("prewarm done");
+            }
+            // 手动「重启输入法」在引擎初始化与预热完成后弹一次系统通知，给出
+            // 明确的「已重启完成」反馈（平时后台自启/自动拉起不弹，避免打扰）。
+            if restart {
+                if let Some(tray) = notify_tray {
+                    tray.notify_message(
+                        "输入法已重启",
+                        "轻韵输入后台已就绪，可以直接输入",
+                        hrime_server::tray::NotifyAction::None,
+                    );
+                }
             }
         });
     }

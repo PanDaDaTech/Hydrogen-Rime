@@ -12,7 +12,7 @@ use hrime_ipc::{
     ExclusiveGuard, HRIME_IPC_CHANGE_PAGE, HRIME_IPC_COMMIT_COMPOSITION,
     HRIME_IPC_CLEAR_COMPOSITION, HRIME_IPC_ECHO, HRIME_IPC_END_MAINTENANCE, HRIME_IPC_END_SESSION,
     HRIME_IPC_FOCUS_IN, HRIME_IPC_FOCUS_OUT, HRIME_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
-    HRIME_IPC_NOTIFY_SYNC_DONE, HRIME_IPC_PROCESS_KEY_EVENT,
+    HRIME_IPC_NOTIFY_SYNC_DONE, HRIME_IPC_PROCESS_KEY_EVENT, HRIME_IPC_RELOAD_STYLE,
     HRIME_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE, HRIME_IPC_SHUTDOWN_SERVER,
     HRIME_IPC_START_MAINTENANCE, HRIME_IPC_START_SESSION, HRIME_IPC_TRAY_COMMAND,
     HRIME_IPC_UPDATE_INPUT_POS,
@@ -70,8 +70,6 @@ pub struct Handler {
     global_ascii_mode: bool,
     /// 小写 exe 名 → (option, value) 列表，来自 `app_options/<exe>/<option>`。
     app_options: HashMap<String, Vec<(String, bool)>>,
-    /// 小写 exe 名 → 方案 id，来自 `app_schemas/<exe>`。
-    app_schemas: HashMap<String, String>,
     last_schema_id: String,
     /// 收到 `SHUTDOWN_SERVER` 置位，主循环据此退出。
     shutdown: Arc<AtomicBool>,
@@ -115,7 +113,6 @@ impl Handler {
             dark_mode: style::is_user_dark_mode(),
             global_ascii_mode: false,
             app_options: HashMap::new(),
-            app_schemas: HashMap::new(),
             last_schema_id: String::new(),
             shutdown,
             tray: None,
@@ -154,16 +151,118 @@ impl Handler {
             }
         }
         let cfg = style::load_config();
-        self.base_style = style::load_style(&cfg, self.dark_mode);
+        self.apply_config_snapshot(&cfg);
+        self.last_schema_id.clear();
+        self.push_tray();
+    }
+
+    fn apply_config_snapshot(&mut self, cfg: &hrime_core::config::StyleConfig) {
+        self.base_style = style::load_style(cfg, self.dark_mode);
         self.global_ascii_mode = cfg.get_string("global_ascii").as_deref() == Some("true");
-        self.app_schemas = cfg.app_schemas().into_iter().collect();
         let mut options: HashMap<String, Vec<(String, bool)>> = HashMap::new();
         for (app, option, value) in cfg.app_options() {
             options.entry(app).or_default().push((option, value));
         }
         self.app_options = options;
-        self.last_schema_id.clear();
+    }
+
+    /// 设置页「即改即生效」：重读磁盘 `hrime.yaml` + `hrime.custom.yaml`，重算基础样式
+    /// 和各活动会话的 schema 样式；不清会话、不重载 librime 引擎。样式随下一次
+    /// `respond` 下发（设置页预览外的下一次按键/翻页/鼠标响应立即带上新样式）。
+    fn reload_style(&mut self) {
+        if self.disabled {
+            // 维护期结束 `end_maintenance` 会走 `initialize` 读最新配置。
+            return;
+        }
+        self.dark_mode = style::is_user_dark_mode();
+        let hrime = style::load_config();
+        let previous_app_options = std::mem::take(&mut self.app_options);
+        self.apply_config_snapshot(&hrime);
+
+        let keys: Vec<u32> = self.sessions.keys().copied().collect();
+        for ipc_id in keys {
+            let Some(rime_session) = self.session_rime(ipc_id) else {
+                continue;
+            };
+            let schema_id = self
+                .rime
+                .get_status(rime_session)
+                .map(|status| status.schema_id)
+                .unwrap_or_default();
+            let mut loaded_schema = false;
+            if !schema_id.is_empty() && schema_id != ".default" {
+                if let Some(schema_config) = self.rime.open_schema_config(&schema_id) {
+                    self.apply_loaded_schema_style(
+                        ipc_id,
+                        rime_session,
+                        &schema_config,
+                        &hrime,
+                    );
+                    loaded_schema = true;
+                }
+            }
+            if !loaded_schema {
+                if let Some(session) = self.sessions.get_mut(&ipc_id) {
+                    session.style = self.base_style.clone();
+                }
+                self.refresh_session_inline_preedit(ipc_id, rime_session);
+            }
+
+            // 只同步本次发生变化的按程序选项（例如命令行默认英文），避免改个颜色
+            // 就把用户在 cmd 里手动切换的中英文状态覆盖掉。
+            let app_name = self
+                .rime
+                .get_property(rime_session, "client_app")
+                .unwrap_or_default()
+                .to_lowercase();
+            if let Some(new_options) = self.app_options.get(&app_name).cloned() {
+                for (option, value) in new_options {
+                    let previous = previous_app_options
+                        .get(&app_name)
+                        .and_then(|list| list.iter().find(|(k, _)| k == &option).map(|(_, v)| *v));
+                    if previous != Some(value) {
+                        self.rime.set_option(rime_session, &option, value);
+                        if option == "ascii_mode" {
+                            if let Some(session) = self.sessions.get_mut(&ipc_id) {
+                                session.ascii_mode = value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         self.push_tray();
+        crate::log_line!("reload_style: {} session(s) refreshed", self.sessions.len());
+    }
+
+    fn refresh_session_inline_preedit(&mut self, ipc_id: u32, rime_session: usize) {
+        let app_name = self
+            .rime
+            .get_property(rime_session, "client_app")
+            .unwrap_or_default()
+            .to_lowercase();
+        let mut app_inline = None;
+        if let Some(options) = self.app_options.get(&app_name) {
+            for (option, value) in options {
+                if option == "inline_preedit" {
+                    app_inline = Some(*value);
+                }
+            }
+        }
+        let schema_inline = self
+            .rime
+            .get_status(rime_session)
+            .filter(|s| !s.schema_id.is_empty() && s.schema_id != ".default")
+            .and_then(|s| self.rime.schema_get_bool(&s.schema_id, "style/inline_preedit"));
+        let inline_preedit =
+            resolve_inline_preedit(self.base_style.inline_preedit, app_inline, schema_inline);
+        if let Some(session) = self.sessions.get_mut(&ipc_id) {
+            session.style.inline_preedit = inline_preedit;
+        }
+        self.rime
+            .set_option(rime_session, "inline_preedit", inline_preedit);
+        self.rime
+            .set_option(rime_session, "soft_cursor", !inline_preedit);
     }
 
     /// 挂上托盘通知器并立刻按当前状态刷一次图标。
@@ -315,6 +414,10 @@ impl Handler {
                 }
                 (0, String::new())
             }
+            HRIME_IPC_RELOAD_STYLE => {
+                self.reload_style();
+                (0, String::new())
+            }
             _ => (0, String::new()),
         }
     }
@@ -412,7 +515,7 @@ impl Handler {
         (ipc_id, response)
     }
 
-    /// 解析 `StartSession` 正文里的客户端信息，套用按程序选项与固定方案。
+    /// 解析 `StartSession` 正文里的客户端信息，套用按程序选项。
     fn read_client_info(&mut self, ipc_id: u32, body: &str) {
         let mut app_name = String::new();
         for line in body.lines() {
@@ -435,16 +538,6 @@ impl Handler {
                         app_inline = Some(value);
                     }
                     self.rime.set_option(rime_session, &option, value);
-                }
-            }
-            if let Some(schema) = self.app_schemas.get(&app_name).cloned() {
-                let running = self
-                    .rime
-                    .get_status(rime_session)
-                    .map(|status| status.schema_id)
-                    .unwrap_or_default();
-                if running != schema {
-                    self.rime.select_schema(rime_session, &schema);
                 }
             }
         }
@@ -655,8 +748,18 @@ impl Handler {
             return;
         };
         let hrime = style::load_config();
+        self.apply_loaded_schema_style(ipc_id, rime_session, &schema_config, &hrime);
+    }
+
+    fn apply_loaded_schema_style(
+        &mut self,
+        ipc_id: u32,
+        rime_session: usize,
+        schema_config: &hrime_rime::SchemaConfig,
+        hrime: &hrime_core::config::StyleConfig,
+    ) {
         let mut new_style =
-            style::apply_schema_style(&self.base_style, &schema_config, &hrime, self.dark_mode);
+            style::apply_schema_style(&self.base_style, schema_config, hrime, self.dark_mode);
 
         // 内联预编辑：按程序选项 > 当前 schema 的 style/inline_preedit > 基础样式。
         let app_name = self

@@ -105,37 +105,16 @@ impl StyleConfig {
     }
 
     pub fn color_scheme(&self) -> String {
-        self.get_string("style/color_scheme")
-            .unwrap_or_else(|| "win11light".to_string())
+        let raw = self
+            .get_string("style/color_scheme")
+            .unwrap_or_else(|| DEFAULT_LIGHT_SCHEME.to_string());
+        canonical_scheme_id(&raw).to_string()
     }
 
     pub fn dark_color_scheme(&self) -> String {
         self.get_string("style/color_scheme_dark")
+            .map(|raw| canonical_scheme_id(&raw).to_string())
             .unwrap_or_default()
-    }
-
-    /// `app_schemas`：按程序固定输入方案（小写 exe 名 -> 方案 id），按 exe 排序并去重。
-    /// 服务端按 `app_name.to_lowercase()` 查表，统一在这里转小写，避免用户手写
-    /// `DEVENV.exe` 时永远匹配不上。
-    pub fn app_schemas(&self) -> Vec<(String, String)> {
-        let Some(map) = self.get("app_schemas").and_then(Yaml::as_hash) else {
-            return Vec::new();
-        };
-        let mut dedup = std::collections::BTreeMap::new();
-        for (key, value) in map {
-            let Some(exe) = key.as_str() else { continue };
-            let exe = exe.trim().to_ascii_lowercase();
-            if exe.is_empty() {
-                continue;
-            }
-            let schema = match value {
-                Yaml::String(text) => text.clone(),
-                Yaml::Integer(number) => number.to_string(),
-                _ => continue,
-            };
-            dedup.insert(exe, schema);
-        }
-        dedup.into_iter().collect()
     }
 
     /// `app_options/<exe>/<option>` 布尔项：返回（小写 exe 名、option、值）。
@@ -160,17 +139,31 @@ impl StyleConfig {
         list
     }
 
-    /// 与 `UIStyleSettings::GetColorMode` 一致：有 `color_scheme_dark` 就是
-    /// 「跟随系统」，否则按 `color_scheme` 判浅 / 深。
+    /// 有 `color_scheme_dark` 就是「跟随系统」，否则按 `color_scheme`
+    /// 是否为深色方案判深 / 浅。
     pub fn color_mode(&self) -> ColorMode {
         if !self.dark_color_scheme().is_empty() {
             return ColorMode::FollowSystem;
         }
-        if self.color_scheme() == "win11dark" {
+        let scheme = self.color_scheme();
+        if scheme == DEFAULT_DARK_SCHEME || scheme.ends_with("_dark") {
             ColorMode::Dark
         } else {
             ColorMode::Light
         }
+    }
+}
+
+pub const DEFAULT_LIGHT_SCHEME: &str = "default";
+pub const DEFAULT_DARK_SCHEME: &str = "default_dark";
+
+/// 旧版默认方案 id（`win11light` / `win11dark`）映射到新的 `default` 系列，
+/// 已写在用户 `hrime.custom.yaml` 里的旧引用继续生效。
+pub fn canonical_scheme_id(id: &str) -> &str {
+    match id {
+        "win11light" => DEFAULT_LIGHT_SCHEME,
+        "win11dark" => DEFAULT_DARK_SCHEME,
+        other => other,
     }
 }
 
@@ -267,16 +260,16 @@ mod tests {
 
     const BASE: &str = r#"
 style:
-  color_scheme: win11light
-  color_scheme_dark: win11dark
+  color_scheme: default
+  color_scheme_dark: default_dark
   layout:
     corner_radius: 10
     shadow_radius: 8
 preset_color_schemes:
-  win11light:
-    name: "默认（根据系统）"
-  win11dark:
-    name: "Win11 深色"
+  default:
+    name: "Default"
+  default_dark:
+    name: "Default Dark"
   custom:
     name: "自定义"
 "#;
@@ -300,15 +293,31 @@ preset_color_schemes:
     #[test]
     fn reads_base_values() {
         let cfg = load("base", BASE, None);
-        assert_eq!(cfg.color_scheme(), "win11light");
-        assert_eq!(cfg.dark_color_scheme(), "win11dark");
+        assert_eq!(cfg.color_scheme(), "default");
+        assert_eq!(cfg.dark_color_scheme(), "default_dark");
         assert_eq!(cfg.color_mode(), ColorMode::FollowSystem);
         assert_eq!(cfg.get_int("style/layout/corner_radius"), Some(10));
         assert_eq!(cfg.get_int("style/layout/shadow_radius"), Some(8));
         let schemes = cfg.color_schemes();
         assert_eq!(schemes.len(), 3);
-        assert_eq!(schemes[0].id, "win11light");
-        assert_eq!(schemes[0].name, "默认（根据系统）");
+        assert_eq!(schemes[0].id, "default");
+        assert_eq!(schemes[0].name, "Default");
+    }
+
+    #[test]
+    fn legacy_win11_ids_map_to_default_and_dark_mode() {
+        let custom = "patch:\n  style/color_scheme: win11dark\n  style/color_scheme_dark: win11dark\n";
+        let cfg = load("legacy", BASE, Some(custom));
+        assert_eq!(cfg.color_scheme(), "default_dark");
+        assert_eq!(cfg.dark_color_scheme(), "default_dark");
+        assert_eq!(cfg.color_mode(), ColorMode::FollowSystem);
+
+        let custom_dark = "patch:\n  style/color_scheme: win11dark\n  style/color_scheme_dark: null\n";
+        let cfg = load("legacy-dark", BASE, Some(custom_dark));
+        assert_eq!(cfg.color_mode(), ColorMode::Dark);
+        let custom_panda_dark = "patch:\n  style/color_scheme: panda_dark\n  style/color_scheme_dark: null\n";
+        let cfg = load("panda-dark", BASE, Some(custom_panda_dark));
+        assert_eq!(cfg.color_mode(), ColorMode::Dark);
     }
 
     #[test]
@@ -325,7 +334,7 @@ preset_color_schemes:
     #[test]
     fn missing_base_falls_back_to_defaults() {
         let cfg = StyleConfig::empty();
-        assert_eq!(cfg.color_scheme(), "win11light");
+        assert_eq!(cfg.color_scheme(), "default");
         assert_eq!(cfg.color_mode(), ColorMode::Light);
         assert!(cfg.color_schemes().is_empty());
         assert_eq!(cfg.get_int("style/layout/corner_radius"), None);
@@ -368,23 +377,5 @@ preset_color_schemes:
                 .as_deref(),
             Some("0xf9f9f9")
         );
-    }
-
-    #[test]
-    fn reads_app_schemas_from_patch() {
-        let custom = r"patch:
-  app_schemas/code.exe: rime_mint
-  app_schemas/DEVENV.exe: wubi86_jidian
-";
-        let cfg = load("app-schemas", BASE, Some(custom));
-        assert_eq!(
-            cfg.app_schemas(),
-            vec![
-                ("code.exe".to_string(), "rime_mint".to_string()),
-                ("devenv.exe".to_string(), "wubi86_jidian".to_string()),
-            ]
-        );
-        let empty = StyleConfig::empty();
-        assert!(empty.app_schemas().is_empty());
     }
 }

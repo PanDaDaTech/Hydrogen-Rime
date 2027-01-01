@@ -225,6 +225,11 @@ static int LaunchProvision() {
   for (int i = 0; i < 40; ++i) {
     if (ProbeServerPipe()) {
       SetupLog(L"launch: pipe ready after %d ms", i * 250);
+      // Notify shell / input framework that default input method settings changed.
+      DWORD_PTR dwResult = 0;
+      ::SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                            reinterpret_cast<LPARAM>(L"intl"),
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &dwResult);
       return 0;
     }
     Sleep(250);

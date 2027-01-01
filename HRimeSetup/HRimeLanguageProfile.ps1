@@ -165,4 +165,23 @@ if ($legacyLayouts.Count) {
     }
   }
 }
+# Make HRime the default input method on install so new windows / search boxes
+# activate it without requiring Win+Space first. On uninstall only clear the
+# override if it points to HRime itself (never wipe another IME's default).
+try {
+  if ($Uninstall) {
+    $currentDefault = Get-WinDefaultInputMethodOverride
+    if ($currentDefault -and $currentDefault.InputMethodTip -ieq $Tip) {
+      Set-WinDefaultInputMethodOverride
+    }
+  } else {
+    $currentDefault = Get-WinDefaultInputMethodOverride
+    if (-not $currentDefault -or $currentDefault.InputMethodTip -ine $Tip) {
+      Set-WinDefaultInputMethodOverride -InputTip $Tip
+    }
+  }
+} catch {
+  # Default input method override is best-effort; TIP registration already succeeded.
+}
+
 exit 0

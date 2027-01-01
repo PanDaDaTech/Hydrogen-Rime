@@ -13,7 +13,10 @@
 #include <Ole2.h>
 #include <OleCtl.h>
 #include <msctf.h>
+#include <imm.h>
 #include <assert.h>
+
+#pragma comment(lib, "imm32.lib")
 
 #include <atlcomcli.h> 
 

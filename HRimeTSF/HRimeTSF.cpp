@@ -261,9 +261,19 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
     com_ptr<ITfDocumentMgr> dim;
     HRESULT hrf = _pThreadMgr ? _pThreadMgr->GetFocus(&dim) : E_FAIL;
     HKL hkl = ::GetKeyboardLayout(0);
-    TSFLog("thread-focus this=%p tmfocus_hr=0x%08x tmfocus=%p hkl=0x%08I64x",
+    wchar_t klid[16] = {0};
+    ::GetKeyboardLayoutNameW(klid);
+    char klid8[16] = {0};
+    ::WideCharToMultiByte(CP_UTF8, 0, klid, -1, klid8, 15, nullptr, nullptr);
+    wchar_t imefile[64] = {0};
+    DWORD imefile_len = ::ImmGetIMEFileNameW(hkl, imefile, 64);
+    HWND fw = ::GetFocus();
+    HIMC himc = fw ? ::ImmGetContext(fw) : nullptr;
+    BOOL open_st = himc ? ::ImmGetOpenStatus(himc) : FALSE;
+    TSFLog("thread-focus this=%p tmfocus_hr=0x%08x tmfocus=%p hkl=0x%08I64x klid=%s imefile_len=%lu himc=%p open=%d",
            (void*)this, (unsigned)hrf, (void*)dim.p,
-           (unsigned long long)hkl);
+           (unsigned long long)hkl, klid8, (unsigned long)imefile_len,
+           (void*)himc, (int)open_st);
   }
   std::wstring _ToggleImeOnOpenClose{};
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\HRime",

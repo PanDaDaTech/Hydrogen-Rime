@@ -1,44 +1,44 @@
-//! PE 悬浮工具栏：品牌菜单、中/英、全/半角（Sogou 月相）、软键盘与标点。
-//!
-//! 独立于候选窗的第二个 CPUI 小窗口（自带线程与事件循环），配色跟随 `hrime` 主题样式。
-//! 点击回调通过 `Callback` 跨线程抛回 C++ 胶水层，由胶水层 PostMessage 回 TSF 线程执行。
+//! 悬浮工具栏：与候选窗共用宿主事件循环（`crate::host`），窗口/状态进程内单例；
+//! `visible_owner` 防非焦点句柄误 Hide，动作只回调给显示所有者，回调经 C++ PostMessage 回 TSF 线程。
 
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{
-    App, AppControl, Color, ColorStop, FillRule, Font, FontKind, FontSpec, FontStack, GradientShape,
-    Options, Painter, Path, Rect, Ui, Waker, Window,
+    App, AppControl, Color, ColorStop, Font, FontKind, GradientShape, Options, Painter, Rect, Ui,
+    Waker, Window,
 };
 
 use crate::log_ui;
 
 /// 工具栏动作码（C++ `Toolbar::SetCallback` 收到同一个整数）：
-/// 1 切换中/英，2 切换中/英标点，3 切换全/半角，4 打开输入法设置，5 打开软键盘。
+/// 1 切换中/英，2 切换中/英标点，3 切换全/半角，4 打开输入法设置，5 打开软键盘，6 右键菜单。
 pub const TOOLBAR_ACTION_ASCII: i32 = 1;
 pub const TOOLBAR_ACTION_PUNCT: i32 = 2;
 pub const TOOLBAR_ACTION_FULL_SHAPE: i32 = 3;
 pub const TOOLBAR_ACTION_SETTINGS: i32 = 4;
 pub const TOOLBAR_ACTION_KEYBOARD: i32 = 5;
+pub const TOOLBAR_ACTION_CONTEXT_MENU: i32 = 6;
 
-/// 窗口逻辑尺寸（含四周透明阴影留白）。
-const WIN_W: f32 = 232.0;
-const WIN_H: f32 = 48.0;
+/// 窗口逻辑尺寸（含四周透明阴影留白）。参考 175% DPI 下微信状态栏：卡片约 124×24 逻辑像素。
+const WIN_W: f32 = 132.0;
+const WIN_H: f32 = 34.0;
 /// 卡片外框 `(x, y, w, h)` 与圆角。
-const CARD_X: f32 = 6.0;
-const CARD_Y: f32 = 6.0;
-const CARD_W: f32 = 220.0;
-const CARD_H: f32 = 36.0;
-const CARD_RADIUS: f32 = 10.0;
+const CARD_X: f32 = 4.0;
+const CARD_Y: f32 = 4.0;
+const CARD_W: f32 = 124.0;
+const CARD_H: f32 = 24.0;
+const CARD_RADIUS: f32 = 6.0;
 
-/// 五个点击热区 x 与宽度，顺序：logo、中/英、全/半角、软键盘、标点（最右）。
-const ZONE_X: [f32; 5] = [16.0, 52.0, 93.0, 134.0, 175.0];
-const ZONE_W: [f32; 5] = [36.0, 41.0, 41.0, 41.0, 41.0];
-const ZONE_Y: f32 = 8.0;
-const ZONE_H: f32 = 32.0;
+/// 五个点击热区 x 与宽度，顺序：logo、中/英、全/半角、软键盘、标点（最右），各 24px 等宽。
+const ZONE_X: [f32; 5] = [4.0, 28.0, 52.0, 76.0, 100.0];
+const ZONE_W: [f32; 5] = [24.0; 5];
+const ZONE_Y: f32 = 5.0;
+const ZONE_H: f32 = 22.0;
 const ZONE_ACTIONS: [i32; 5] = [
     TOOLBAR_ACTION_SETTINGS,
     TOOLBAR_ACTION_ASCII,
@@ -47,6 +47,25 @@ const ZONE_ACTIONS: [i32; 5] = [
     TOOLBAR_ACTION_PUNCT,
 ];
 
+/// 置顶重申间隔：显示期间周期把工具栏提回 `HWND_TOPMOST` 最顶，避免被其它置顶窗压住。
+const TOPMOST_ASSERT_INTERVAL: Duration = Duration::from_millis(800);
+
+pub(crate) fn toolbar_window() -> Window {
+    Window::named("hrime-toolbar")
+}
+
+pub(crate) fn toolbar_window_options() -> Options {
+    Options::new("HRime Toolbar")
+        .size(WIN_W, WIN_H)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .focused(false)
+        .skip_taskbar(true)
+        .visible(false)
+}
+
 #[derive(Clone, Copy)]
 struct Callback {
     func: usize,
@@ -54,9 +73,8 @@ struct Callback {
 }
 
 #[derive(Clone)]
-pub struct ToolbarState {
+struct ToolbarState {
     visible: bool,
-    closed: bool,
     ascii_mode: bool,
     ascii_punct: bool,
     full_shape: bool,
@@ -65,14 +83,14 @@ pub struct ToolbarState {
     hilited_back_color: i32,
     border_color: i32,
     custom_pos: Option<(i32, i32)>,
-    callback: Option<Callback>,
+    callbacks: HashMap<u64, Callback>,
+    visible_owner: Option<u64>,
 }
 
 impl Default for ToolbarState {
     fn default() -> Self {
         Self {
             visible: false,
-            closed: false,
             ascii_mode: false,
             ascii_punct: false,
             full_shape: false,
@@ -81,7 +99,8 @@ impl Default for ToolbarState {
             hilited_back_color: 0xfffc_eef3u32 as i32,
             border_color: 0,
             custom_pos: None,
-            callback: None,
+            callbacks: HashMap::new(),
+            visible_owner: None,
         }
     }
 }
@@ -110,18 +129,41 @@ impl ToolbarShared {
         }
     }
 
-    pub fn set_callback(&self, func: usize, data: usize) {
-        self.lock().callback = if func != 0 {
-            Some(Callback { func, data })
-        } else {
-            None
-        };
-    }
-
-    pub fn set_visible(&self, visible: bool) {
+    pub fn set_callback(&self, id: u64, func: usize, data: usize) {
         {
             let mut state = self.lock();
-            state.visible = visible;
+            if func != 0 {
+                state.callbacks.insert(id, Callback { func, data });
+            } else {
+                state.callbacks.remove(&id);
+            }
+        }
+        self.wake();
+    }
+
+    pub fn remove_handle(&self, id: u64) {
+        {
+            let mut state = self.lock();
+            state.callbacks.remove(&id);
+            if state.visible_owner == Some(id) {
+                state.visible_owner = None;
+                state.visible = false;
+            }
+        }
+        self.wake();
+    }
+
+    /// 只有当前显示所有者本人才能 Hide，防非焦点实例晚到的 Hide 误关工具栏。
+    pub fn set_visible(&self, id: u64, visible: bool) {
+        {
+            let mut state = self.lock();
+            if visible {
+                state.visible = true;
+                state.visible_owner = Some(id);
+            } else if state.visible_owner == Some(id) || state.visible_owner.is_none() {
+                state.visible = false;
+                state.visible_owner = None;
+            }
         }
         self.wake();
     }
@@ -149,8 +191,21 @@ impl ToolbarShared {
         self.wake();
     }
 
+    /// 动作发给 `visible_owner`，无所有者时兜底最早注册的句柄；不广播以免多实例重复响应。
     fn emit(&self, action: i32) {
-        let callback = self.lock().callback;
+        let callback = {
+            let state = self.lock();
+            state
+                .visible_owner
+                .and_then(|owner| state.callbacks.get(&owner).copied())
+                .or_else(|| {
+                    state
+                        .callbacks
+                        .iter()
+                        .min_by_key(|(id, _)| **id)
+                        .map(|(_, cb)| *cb)
+                })
+        };
         if let Some(Callback { func, data }) = callback {
             let func: extern "C" fn(*mut c_void, i32, i32) =
                 unsafe { std::mem::transmute(func) };
@@ -159,62 +214,37 @@ impl ToolbarShared {
     }
 }
 
-/// FFI 句柄：共享状态 + 工具栏窗口线程。
+static GLOBAL_TOOLBAR: OnceLock<Arc<ToolbarShared>> = OnceLock::new();
+static NEXT_TOOLBAR_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn global_toolbar() -> Arc<ToolbarShared> {
+    Arc::clone(GLOBAL_TOOLBAR.get_or_init(|| {
+        Arc::new(ToolbarShared {
+            state: Mutex::new(ToolbarState::default()),
+            waker: Mutex::new(None),
+            hwnd: AtomicIsize::new(0),
+        })
+    }))
+}
+
+/// FFI 句柄：指向进程内共享的工具栏单例，句柄销毁只注销自己的回调，不关共享窗口或事件循环。
 pub struct ToolbarHandle {
     pub shared: Arc<ToolbarShared>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    pub id: u64,
 }
 
 impl ToolbarHandle {
     pub fn spawn() -> Box<Self> {
-        let shared = Arc::new(ToolbarShared {
-            state: Mutex::new(ToolbarState::default()),
-            waker: Mutex::new(None),
-            hwnd: AtomicIsize::new(0),
-        });
-        let thread_shared = Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
-            .name("hrime-toolbar".to_string())
-            .spawn(move || {
-                log_toolbar_start();
-                match run_toolbar_loop(Arc::clone(&thread_shared)) {
-                    Ok(()) => log_ui("toolbar event loop exited normally"),
-                    Err(first_err) => {
-                        log_ui(&format!("toolbar event loop failed ({first_err}), retrying"));
-                        match run_toolbar_loop(thread_shared) {
-                            Ok(()) => log_ui("toolbar retry loop exited normally"),
-                            Err(second_err) => {
-                                log_ui(&format!("toolbar retry loop failed ({second_err})"));
-                            }
-                        }
-                    }
-                }
-            });
-        match thread {
-            Ok(thread) => Box::new(Self {
-                shared,
-                thread: Some(thread),
-            }),
-            Err(err) => {
-                log_ui(&format!("toolbar thread spawn failed: {err}"));
-                Box::new(Self {
-                    shared,
-                    thread: None,
-                })
-            }
-        }
+        let shared = global_toolbar();
+        let id = NEXT_TOOLBAR_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+        crate::host::ensure_host_started();
+        shared.wake();
+        log_ui(&format!("toolbar handle registered id={id}"));
+        Box::new(Self { shared, id })
     }
 
     pub fn destroy(&mut self) {
-        {
-            let mut state = self.shared.lock();
-            state.closed = true;
-            state.visible = false;
-        }
-        self.shared.wake();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.shared.remove_handle(self.id);
     }
 }
 
@@ -224,43 +254,7 @@ impl Drop for ToolbarHandle {
     }
 }
 
-fn log_toolbar_start() {
-    log_ui("toolbar thread started");
-}
-
-fn run_toolbar_loop(shared: Arc<ToolbarShared>) -> Result<(), String> {
-    // 中/英与标点固定走内嵌裁剪 MiSans，保证 WinPE 缺系统字体时字形仍与图标风格一致。
-    let mut fonts = crate::window::candidate_font_set();
-    let misans_kind = fonts.add(FontStack::proportional(vec![FontSpec::Bytes(
-        crate::window::EMBEDDED_FALLBACK_FONT,
-    )]));
-    let app = ToolbarApp::new(shared, misans_kind);
-    let options = Options::new("HRime Toolbar")
-        .size(WIN_W, WIN_H)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .focused(false)
-        .skip_taskbar(true)
-        .visible(false)
-        .fonts(fonts);
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpui::run(options, app))) {
-        Ok(result) => result.map_err(|err| format!("{err}")),
-        Err(payload) => {
-            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "non-string panic payload".to_string()
-            };
-            Err(format!("toolbar thread panicked: {msg}"))
-        }
-    }
-}
-
-struct ToolbarApp {
+pub(crate) struct ToolbarApp {
     shared: Arc<ToolbarShared>,
     misans_kind: FontKind,
     shown: bool,
@@ -274,10 +268,11 @@ struct ToolbarApp {
     press_screen: (i32, i32),
     origin_win: (i32, i32),
     pending_move: Option<(i32, i32)>,
+    last_topmost_assert: Option<Instant>,
 }
 
 impl ToolbarApp {
-    fn new(shared: Arc<ToolbarShared>, misans_kind: FontKind) -> Self {
+    pub(crate) fn new(shared: Arc<ToolbarShared>, misans_kind: FontKind) -> Self {
         Self {
             shared,
             misans_kind,
@@ -292,6 +287,7 @@ impl ToolbarApp {
             press_screen: (0, 0),
             origin_win: (0, 0),
             pending_move: None,
+            last_topmost_assert: None,
         }
     }
 
@@ -330,7 +326,7 @@ impl ToolbarApp {
             let phys_h = (wr.bottom - wr.top).max(1);
             let scale = (phys_h as f32 / WIN_H).max(0.5);
             let margin_x = (16.0 * scale) as i32;
-            let margin_y = (14.0 * scale) as i32;
+            let margin_y = (12.0 * scale) as i32;
             (info.work.right - phys_w - margin_x, info.work.bottom - phys_h - margin_y)
         }
     }
@@ -343,13 +339,13 @@ impl ToolbarApp {
     fn draw(&self, p: &mut Painter<'_>, state: &ToolbarState) {
         // 软阴影：与候选窗相同的同心圆角叠加法，限制在窗口透明留白内不外溢硬边。
         let shadow_alpha = 0.018_f32;
-        for step in 0..10 {
-            let t = step as f32 / 9.0;
-            let spread = 6.0 * (1.0 - t);
+        for step in 0..8 {
+            let t = step as f32 / 7.0;
+            let spread = 4.0 * (1.0 - t);
             p.rounded(
                 Rect::new(
                     CARD_X - spread,
-                    CARD_Y - spread + 1.0,
+                    CARD_Y - spread + 0.8,
                     CARD_W + spread * 2.0,
                     CARD_H + spread * 2.0,
                 ),
@@ -366,7 +362,7 @@ impl ToolbarApp {
         // 细描边：优先用样式边框色，透明/未配置时回退低透明度深灰保证白底可见。
         let mut ring_color = abgr_color(state.border_color);
         if ring_color.a < 0.05 {
-            ring_color = Color { r: 0.45, g: 0.38, b: 0.41, a: 0.22 };
+            ring_color = Color { r: 0.45, g: 0.38, b: 0.41, a: 0.20 };
         }
         p.rounded(
             Rect::new(CARD_X - 0.75, CARD_Y - 0.75, CARD_W + 1.5, CARD_H + 1.5),
@@ -377,6 +373,7 @@ impl ToolbarApp {
         if back.a < 0.9 {
             back.a = 1.0;
         }
+        back.a = 1.0;
         p.rounded(
             Rect::new(CARD_X, CARD_Y, CARD_W, CARD_H),
             CARD_RADIUS,
@@ -385,22 +382,22 @@ impl ToolbarApp {
 
         let mut hilite = abgr_color(state.hilited_back_color);
         if hilite.a < 0.15 {
-            hilite = Color { r: 0.678, g: 0.373, b: 0.490, a: 0.14 };
+            hilite = Color { r: 0.988, g: 0.933, b: 0.953, a: 1.0 };
         }
 
         for zone in 0..5 {
             let hovered = self.hover_zone == Some(zone);
             if hovered {
                 p.rounded(
-                    Rect::new(ZONE_X[zone] + 2.0, ZONE_Y, ZONE_W[zone] - 4.0, ZONE_H),
-                    6.0,
+                    Rect::new(ZONE_X[zone] + 1.0, ZONE_Y, ZONE_W[zone] - 2.0, ZONE_H),
+                    4.0,
                     hilite,
                 );
             }
         }
 
         // 1) 品牌 logo：与 `hrime.svg` / `hrime.ico` 一致（紫渐变圆角方块 + 三条白竖条），点击打开设置。
-        let logo_size = 22.0;
+        let logo_size = 14.0;
         draw_brand_logo(
             p,
             ZONE_X[0] + (ZONE_W[0] - logo_size) * 0.5,
@@ -408,13 +405,14 @@ impl ToolbarApp {
             logo_size,
         );
 
-        // Sogou 图标蓝 #5194d2：中/英、全/半角、软键盘、标点四个功能图标统一色调。
-        let icon_color = rgb_color(0x51, 0x94, 0xd2);
+        // 参考上一版（R13）样式：图标/文字统一用样式文字色 `text_color`，悬停铺 `hilited_back_color` 淡粉。
+        let mut icon_color = abgr_color(state.text_color);
+        icon_color.a = 1.0;
         let cy = CARD_Y + CARD_H * 0.5;
 
-        // 2) 中/英切换（第 1 个功能键）：裁剪 MiSans 字形，按真实墨盒中心对齐热区中心。
+        // 2) 中/英切换：裁剪 MiSans 字形，按真实墨盒中心对齐热区中心。
         let ascii_text = if state.ascii_mode { "英" } else { "中" };
-        let ascii_size = 19.0;
+        let ascii_size = 13.5;
         let ascii_font = Font::new(self.misans_kind, ascii_size);
         let ascii_cx = ZONE_X[1] + ZONE_W[1] * 0.5;
         let ascii_rel_cy = if state.ascii_mode { 0.670 } else { 0.660 };
@@ -428,13 +426,23 @@ impl ToolbarApp {
             icon_color,
         );
 
-        // 3) 全/半角（第 2 个功能键）：Sogou 月相图标，月牙=半角、满月=全角。
+        // 3) 全/半角：Sogou 月相图标，月牙=半角、满月=全角。
         let half_cx = ZONE_X[2] + ZONE_W[2] * 0.5;
-        draw_full_shape_icon(p, half_cx, cy, state.full_shape, icon_color);
+        let half_bg = if self.hover_zone == Some(2) {
+            blend_over(hilite, back)
+        } else {
+            back
+        };
+        draw_full_shape_icon(p, half_cx, cy, state.full_shape, icon_color, half_bg);
 
-        // 4) 软键盘（第 3 个功能键）：Sogou 蓝底圆角键盘 + 白色键位网格，点击调 HKeyboard / OSK。
+        // 4) 软键盘：圆角键盘体 + 键位网格（键位透出所在热区底色），点击调 HKeyboard / FreeVK / OSK。
         let kbd_cx = ZONE_X[3] + ZONE_W[3] * 0.5;
-        draw_keyboard_icon(p, kbd_cx, cy, icon_color);
+        let key_bg = if self.hover_zone == Some(3) {
+            blend_over(hilite, back)
+        } else {
+            back
+        };
+        draw_keyboard_icon(p, kbd_cx, cy, icon_color, key_bg);
 
         // 5) 标点（最右一处）：裁剪 MiSans 字符，中文仿 Sogou 左上 `。` + 右下 `，` 错位布局。
         let punct_cx = ZONE_X[4] + ZONE_W[4] * 0.5;
@@ -475,14 +483,10 @@ impl App for ToolbarApp {
             };
             *slot = Some(app.waker());
         }
-        let (visible, closed, custom_pos) = {
+        let (visible, custom_pos) = {
             let state = self.shared.lock();
-            (state.visible && !state.closed, state.closed, state.custom_pos)
+            (state.visible, state.custom_pos)
         };
-        if closed {
-            app.quit();
-            return;
-        }
         if visible != self.shown {
             if visible {
                 app.show_window(Window::MAIN);
@@ -497,7 +501,7 @@ impl App for ToolbarApp {
                 if self.last_applied_custom != Some(pos) && self.pending_move.is_none() {
                     self.pending_move = Some(pos);
                 }
-            } else if !self.positioned && self.pending_move.is_none() {
+            } else if !self.positioned && self.pending_move.is_none() && self.hwnd != 0 {
                 self.pending_move = Some(self.compute_default_pos());
             }
         }
@@ -517,8 +521,13 @@ impl App for ToolbarApp {
         }
 
         let snapshot = { self.shared.lock().clone() };
-        if !snapshot.visible || snapshot.closed {
+        if !snapshot.visible {
             return;
+        }
+
+        // 右键：交回 TSF 线程弹原生 Win32 菜单（同 TSF 语言栏菜单风格）。
+        if ui.input().secondary {
+            self.shared.emit(TOOLBAR_ACTION_CONTEXT_MENU);
         }
 
         let pointer = ui.input().pointer;
@@ -567,6 +576,9 @@ impl App for ToolbarApp {
             }
             // 按住期间连续请求重绘驱动拖拽帧。
             ui.request_repaint_after(Duration::from_millis(16));
+        } else {
+            // 低频重绘驱动 `after_frame` 周期重申置顶，防被其它置顶窗盖住。
+            ui.request_repaint_after(Duration::from_millis(400));
         }
 
         if released {
@@ -607,6 +619,7 @@ impl App for ToolbarApp {
             }
             self.hwnd = hwnd as isize;
             self.ensure_non_activate_exstyle();
+            let mut moved = false;
             if let Some((mut x, mut y)) = self.pending_move.take() {
                 // 夹紧到工作区内，避免拖出屏幕后找不回来。
                 let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) };
@@ -647,24 +660,66 @@ impl App for ToolbarApp {
                 }
                 self.positioned = true;
                 self.last_applied_custom = self.shared.lock().custom_pos;
+                self.last_topmost_assert = Some(Instant::now());
+                moved = true;
+            }
+            // 显示期间节流重申置顶；前台弹出原生菜单（#32768）时跳过，避免工具栏盖住菜单项。
+            if !moved
+                && self
+                    .last_topmost_assert
+                    .map_or(true, |at| at.elapsed() >= TOPMOST_ASSERT_INTERVAL)
+                && !popup_menu_foreground()
+            {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW,
+                    );
+                }
+                self.last_topmost_assert = Some(Instant::now());
             }
         }
     }
 }
 
-/// 向 `path` 追加一个闭合圆（4 段三次贝塞尔逼近，k = 4*(√2-1)/3）。
-fn push_circle(path: &mut Path, cx: f32, cy: f32, r: f32) {
-    const K: f32 = 0.552_284_8;
-    let kr = r * K;
-    path.move_to(cx, cy - r)
-        .cubic_to(cx + kr, cy - r, cx + r, cy - kr, cx + r, cy)
-        .cubic_to(cx + r, cy + kr, cx + kr, cy + r, cx, cy + r)
-        .cubic_to(cx - kr, cy + r, cx - r, cy + kr, cx - r, cy)
-        .cubic_to(cx - r, cy - kr, cx - kr, cy - r, cx, cy - r)
-        .close();
+#[cfg(windows)]
+fn popup_menu_foreground() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 16];
+        let len = GetClassNameW(fg, buf.as_mut_ptr(), 16);
+        len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == "#32768"
+    }
 }
 
-/// 画 `hrime.svg` 品牌标（与设置页标题栏、任务栏图标同源）：紫渐变超椭圆感圆角底 + 三条白竖条。
+#[cfg(not(windows))]
+fn popup_menu_foreground() -> bool {
+    false
+}
+
+/// 把前景半透明色按 source-over 合成到不透明背景色上，得到与视觉完全一致的不透明底色。
+fn blend_over(fg: Color, bg: Color) -> Color {
+    let a = fg.a + bg.a * (1.0 - fg.a);
+    if a <= 0.0001 {
+        return Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+    }
+    Color {
+        r: (fg.r * fg.a + bg.r * bg.a * (1.0 - fg.a)) / a,
+        g: (fg.g * fg.a + bg.g * bg.a * (1.0 - fg.a)) / a,
+        b: (fg.b * fg.a + bg.b * bg.a * (1.0 - fg.a)) / a,
+        a,
+    }
+}
+
+/// 画 `hrime.svg` 品牌标（与设置页标题栏、任务栏图标同源）：紫渐变圆角底 + 三条白竖条。
 fn draw_brand_logo(p: &mut Painter<'_>, x: f32, y: f32, size: f32) {
     p.fill_gradient(
         Rect::new(x, y, size, size),
@@ -690,35 +745,35 @@ fn draw_brand_logo(p: &mut Painter<'_>, x: f32, y: f32, size: f32) {
     }
 }
 
-/// Sogou 月相全/半角：双圆参数对参考像素拟合 IoU = 1.0（外圆 r=6.5，内圆相对外圆偏移 (-4.5, -3.5)、r=7.0）。
-/// 半角用 EvenOdd 挖空内圆（凸弧朝右下、缺口朝左上，自动透出悬停底色），全角画实心满月。
-fn draw_full_shape_icon(p: &mut Painter<'_>, cx: f32, cy: f32, full_shape: bool, color: Color) {
-    // 参考像素墨迹外接框为 12×12，缩放到 14×14；墨迹外接框中心相对外圆心偏移 (+0.5, +0.25)。
-    let s = 14.0 / 12.0;
-    let ox = cx - 0.5 * s;
-    let oy = cy - 0.25 * s;
-    if full_shape {
-        let r = 6.5 * s;
-        p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, color);
-    } else {
-        let mut path = Path::new();
-        push_circle(&mut path, ox, oy, 6.5 * s);
-        push_circle(&mut path, ox - 4.5 * s, oy - 3.5 * s, 7.0 * s);
-        p.fill_path(&path, FillRule::EvenOdd, color);
+/// 月相全/半角：实心外圆 + 热区底色内圆覆盖出月牙（避开 EvenOdd 挖空异常）；全角为实心圆。
+fn draw_full_shape_icon(
+    p: &mut Painter<'_>,
+    cx: f32,
+    cy: f32,
+    full_shape: bool,
+    color: Color,
+    bg: Color,
+) {
+    let r = 5.4_f32;
+    p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, color);
+    if !full_shape {
+        let ir = r * 0.98;
+        let icx = cx - 0.52 * r;
+        let icy = cy - 0.45 * r;
+        p.rounded(Rect::new(icx - ir, icy - ir, ir * 2.0, ir * 2.0), ir, bg);
     }
 }
 
-/// Sogou 风格软键盘：蓝色圆角键盘体（16.5×15）+ 上两行各四键与底行「小键 + 长空格」白键。
-fn draw_keyboard_icon(p: &mut Painter<'_>, cx: f32, cy: f32, color: Color) {
-    p.rounded(Rect::new(cx - 8.25, cy - 7.5, 16.5, 15.0), 2.2, color);
-    let white = rgb_color(0xff, 0xff, 0xff);
-    for row_y in [-5.1, -1.4] {
-        for col_x in [-6.25, -2.88, 0.49, 3.86] {
-            p.rounded(Rect::new(cx + col_x, cy + row_y, 2.4, 2.8), 0.4, white);
+/// 软键盘：圆角键盘体（12.0×10.8）+ 上两行各四键与底行「小键 + 长空格」键位（透底色）。
+fn draw_keyboard_icon(p: &mut Painter<'_>, cx: f32, cy: f32, color: Color, key_bg: Color) {
+    p.rounded(Rect::new(cx - 6.0, cy - 5.4, 12.0, 10.8), 1.6, color);
+    for row_y in [-3.7, -1.05] {
+        for col_x in [-4.5, -2.05, 0.4, 2.85] {
+            p.rounded(Rect::new(cx + col_x, cy + row_y, 1.75, 2.05), 0.3, key_bg);
         }
     }
-    p.rounded(Rect::new(cx - 6.25, cy + 2.3, 2.4, 2.8), 0.4, white);
-    p.rounded(Rect::new(cx - 2.88, cy + 2.3, 9.14, 2.8), 0.4, white);
+    p.rounded(Rect::new(cx - 4.5, cy + 1.65, 1.75, 2.05), 0.3, key_bg);
+    p.rounded(Rect::new(cx - 2.05, cy + 1.65, 6.65, 2.05), 0.3, key_bg);
 }
 
 /// 用内嵌裁剪 MiSans 画标点图标：中文仿 Sogou 左上 `。` + 右下 `，` 错位布局，英文为错位 `.` + `,`。
@@ -732,17 +787,17 @@ fn draw_punct_misans(
     color: Color,
 ) {
     if !ascii_punct {
-        let fs = 15.0;
+        let fs = 11.5;
         let font = Font::new(kind, fs);
         // 墨盒中心偏移：。 = (0.25, 0.985) em，， = (0.24, 1.075) em。
-        p.text(font, (cx - 3.2 - 0.25 * fs, cy - 3.4 - 0.985 * fs), "。", color);
-        p.text(font, (cx + 3.2 - 0.24 * fs, cy + 3.3 - 1.075 * fs), "，", color);
+        p.text(font, (cx - 2.4 - 0.25 * fs, cy - 2.3 - 0.985 * fs), "。", color);
+        p.text(font, (cx + 2.4 - 0.24 * fs, cy + 2.4 - 1.075 * fs), "，", color);
     } else {
-        let fs = 18.0;
+        let fs = 13.5;
         let font = Font::new(kind, fs);
         // 墨盒中心偏移：. = (0.125, 0.995) em，, = (0.13, 1.075) em。
-        p.text(font, (cx - 3.0 - 0.125 * fs, cy + 2.2 - 0.995 * fs), ".", color);
-        p.text(font, (cx + 2.8 - 0.13 * fs, cy + 2.6 - 1.075 * fs), ",", color);
+        p.text(font, (cx - 2.1 - 0.125 * fs, cy + 1.8 - 0.995 * fs), ".", color);
+        p.text(font, (cx + 2.1 - 0.13 * fs, cy + 2.2 - 1.075 * fs), ",", color);
     }
 }
 
@@ -781,6 +836,8 @@ const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 #[cfg(windows)]
 const SWP_NOZORDER: u32 = 0x0004;
+#[cfg(windows)]
+const SWP_NOREDRAW: u32 = 0x0008;
 #[cfg(windows)]
 const SWP_NOACTIVATE: u32 = 0x0010;
 #[cfg(windows)]
@@ -832,4 +889,6 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
     fn GetCursorPos(point: *mut WinPoint) -> i32;
+    fn GetForegroundWindow() -> *mut c_void;
+    fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
 }

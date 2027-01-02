@@ -64,6 +64,14 @@ pub const TRAY_MENU_ENABLE_ASCII: u32 = 40013;
 pub const TRAY_MENU_DISABLE_ASCII: u32 = 40014;
 pub const TRAY_MENU_TOGGLE_ASCII_PUNCT: u32 = 40017;
 pub const TRAY_MENU_TOGGLE_FULL_SHAPE: u32 = 40018;
+pub const TRAY_MENU_HALF_SHAPE: u32 = 40019;
+pub const TRAY_MENU_FULL_SHAPE: u32 = 40020;
+pub const TRAY_MENU_CHINESE_PUNCT: u32 = 40021;
+pub const TRAY_MENU_ENGLISH_PUNCT: u32 = 40022;
+pub const TRAY_MENU_MODE_WUBI: u32 = 40023;
+pub const TRAY_MENU_MODE_MIXED: u32 = 40024;
+pub const TRAY_MENU_MODE_PINYIN: u32 = 40025;
+pub const TRAY_MENU_ABOUT: u32 = 40026;
 
 /// 与 C++ `HRimeDeployerMutex` 同名：部署与词典操作不能并行。
 const DEPLOYER_MUTEX: &str = "HRimeDeployerMutex";
@@ -339,6 +347,14 @@ mod tests {
         assert_eq!(TRAY_MENU_DISABLE_ASCII, 40014);
         assert_eq!(TRAY_MENU_TOGGLE_ASCII_PUNCT, 40017);
         assert_eq!(TRAY_MENU_TOGGLE_FULL_SHAPE, 40018);
+        assert_eq!(TRAY_MENU_HALF_SHAPE, 40019);
+        assert_eq!(TRAY_MENU_FULL_SHAPE, 40020);
+        assert_eq!(TRAY_MENU_CHINESE_PUNCT, 40021);
+        assert_eq!(TRAY_MENU_ENGLISH_PUNCT, 40022);
+        assert_eq!(TRAY_MENU_MODE_WUBI, 40023);
+        assert_eq!(TRAY_MENU_MODE_MIXED, 40024);
+        assert_eq!(TRAY_MENU_MODE_PINYIN, 40025);
+        assert_eq!(TRAY_MENU_ABOUT, 40026);
     }
 
     #[test]

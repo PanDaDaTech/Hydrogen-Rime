@@ -2,6 +2,7 @@
 
 #![cfg(windows)]
 
+pub(crate) mod host;
 pub mod layout;
 pub mod protocol;
 pub mod toolbar;
@@ -311,14 +312,14 @@ pub unsafe extern "C" fn hrime_ui_hwnd(handle: *mut UiHandle) -> *mut c_void {
     }
 }
 
-/// 创建 PE 悬浮工具栏句柄；独立窗口线程运行。
+/// 创建悬浮工具栏句柄；窗口与事件循环为进程内共享宿主单例。
 #[unsafe(no_mangle)]
 pub extern "C" fn hrime_toolbar_create() -> *mut toolbar::ToolbarHandle {
     log_ui("create toolbar");
     Box::into_raw(toolbar::ToolbarHandle::spawn())
 }
 
-/// 销毁工具栏句柄并回收窗口线程。
+/// 销毁工具栏句柄（注销本句柄回调；共享宿主循环常驻不退出）。
 ///
 /// # Safety
 /// `handle` 必须是由 `hrime_toolbar_create` 返回且尚未销毁的有效指针。
@@ -344,7 +345,7 @@ pub unsafe extern "C" fn hrime_toolbar_set_callback(
         return;
     };
     let func = callback.map(|func| func as *const () as usize).unwrap_or(0);
-    handle.shared.set_callback(func, userdata as usize);
+    handle.shared.set_callback(handle.id, func, userdata as usize);
 }
 
 /// 推送工具栏状态与配色（颜色为 ABGR `i32`，与 `UIStyle` 一致）。
@@ -381,7 +382,7 @@ pub unsafe extern "C" fn hrime_toolbar_update(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hrime_toolbar_show(handle: *mut toolbar::ToolbarHandle) {
     if let Some(handle) = unsafe { handle.as_ref() } {
-        handle.shared.set_visible(true);
+        handle.shared.set_visible(handle.id, true);
     }
 }
 
@@ -390,7 +391,7 @@ pub unsafe extern "C" fn hrime_toolbar_show(handle: *mut toolbar::ToolbarHandle)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hrime_toolbar_hide(handle: *mut toolbar::ToolbarHandle) {
     if let Some(handle) = unsafe { handle.as_ref() } {
-        handle.shared.set_visible(false);
+        handle.shared.set_visible(handle.id, false);
     }
 }
 

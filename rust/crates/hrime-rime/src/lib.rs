@@ -102,15 +102,14 @@ impl Rime {
 
         let user_dir = paths::user_data_dir();
         let shared_dir = resolve_shared_dir();
-        let log_dir = paths::log_dir();
         let _ = std::fs::create_dir_all(&user_dir);
-        let _ = std::fs::create_dir_all(&log_dir);
 
         // 这些字符串只要在 setup 调用期间有效：librime 在 setup 里会把它们
         // 复制进自己的全局 traits（C++ 侧也是局部变量传进去的）。
         let shared = path_cstring(&shared_dir)?;
         let user = path_cstring(&user_dir)?;
-        let log = path_cstring(&log_dir)?;
+        // 空 log_dir 使 glog 走 LogToStderr，不落盘，避免非 ASCII 主机名/用户名生成乱码日志文件名。
+        let log = cstring("")?;
         let dist_name = cstring(distribution_name())?;
         let code_name = cstring("HRime")?;
         let version = cstring(env!("CARGO_PKG_VERSION"))?;

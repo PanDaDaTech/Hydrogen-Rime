@@ -24,7 +24,8 @@
 | 纯五笔 | 五笔 86 `wubi86_jidian`（极点五笔码表） |
 | 混输（默认） | 五笔混输：五笔 86 + 白霜拼音，五笔方案内可直接用拼音反查、混打 |
 
-- 拼音词库参考 [清风输入法](https://github.com/huanfeng/WindInput) 的取用：使用 [白霜拼音 rime-frost](https://github.com/gaboolic/rime-frost) 的 `8105`、`41448`、`base`、`ext`、`others`、`corrections` 词表；五笔 86 码表来自 [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)（极点五笔）。
+- 拼音词库参考 [清风输入法](https://github.com/huanfeng/WindInput) 的取用：使用 [白霜拼音 rime-frost](https://github.com/gaboolic/rime-frost) 的 `8105`、`41448`、`base`、`ext`、`others`、`corrections` 词表（为减小安装包体积，`ext` 扩展词库只保留权重 ≥50 的词条，过滤约 19 万条超低频词）；五笔 86 码表来自 [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)（极点五笔）。
+- 为减小安装包体积移除了简繁转换（不再分发 `s2t.json` / `STPhrases.ocd2` / `STCharacters.ocd2`，去掉 `transcription` 开关、`simplifier@transcription_cc` 过滤器与 `Ctrl+Shift+1` 快捷键），固定简体输出；Emoji 候选与 `41448` 生僻字表保留。
 - 方案标识沿用 `rime_mint` 以兼容已有用户配置，方案菜单显示名改为「白霜拼音」。
 - 只内置白霜拼音与五笔 86；小鹤双拼、五笔 98、部件拼音、地球拼音、九宫格均已移除，方案里对它们的反查引用也一并裁掉。
 - **不内置英文方案**（`melt_eng`）与中英混输：需要输入英文时直接用系统的英文键盘或 `Shift` 切换即可，候选窗不会再混进英文词条。
@@ -42,7 +43,7 @@
 - `cmd.exe` / `conhost.exe` 默认不再强制英文模式，命令行里也能直接打中文。
 - 安装器不再结束 `ctfmon.exe`；交互安装结束时会重启 `explorer.exe`，让已加载旧 TSF DLL 的资源管理器立刻换上新版（静默安装不碰桌面，便于写进 PE 启动脚本）。
 - 安装器提供静默参数，便于写进 PE 启动脚本。
-- PE 下默认开启**悬浮工具栏**并隐藏 TSF 语言栏图标（避免粉底「中」图标在缺依赖时显示异常）：屏幕右下角显示 `[轻] 中  。，  半` 小横条，点「中/英」切中英文、点「。，/.,」切中英文标点、点「半/全」切全半角、点粉色「轻」logo 打开设置，按住可拖动位置；切换不抢输入焦点。普通 Windows 默认不显示工具条，可在设置页「外观」的「悬浮工具栏」三档（自动（PE）/ 始终显示 / 关闭，`style/toolbar_mode`）调整。
+- PE 下默认开启**悬浮工具栏**并隐藏 TSF 语言栏图标（避免 TSF 图标在缺依赖时显示异常）：屏幕右下角显示仿 Sogou 风格的五段小横条，图标统一为 Sogou 蓝 `#5194d2`，顺序为 `[品牌 logo] [中/英] [全/半角] [软键盘] [标点]`：logo 为与应用图标一致的紫渐变三竖条（点击打开设置），「中/英」与标点均用内嵌裁剪 MiSans 字形渲染，全/半角为 Sogou 月相（月牙=半角、满月=全角，放在功能键第 2 位），软键盘点击优先启动程序目录下的 `HKeyboard.exe`（不存在或启动失败回退系统 `OSK.exe`），标点在最右一处（中文为左上 `。` + 右下 `，` 错位布局，点击切中英文标点）。按住可拖动位置，切换不抢输入焦点。普通 Windows 默认不显示工具条，可在设置页「外观」的「悬浮工具栏」三档（自动（PE）/ 始终显示 / 关闭，`style/toolbar_mode`）调整。设置页标题栏 logo 同样统一为紫渐变三竖条品牌标。
 
 ### 稳定性
 

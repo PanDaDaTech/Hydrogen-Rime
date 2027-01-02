@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cpui::{Bitmap, Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
+use cpui::{Bitmap, Color, ColorStop, FillRule, GradientShape, LineCap, LineJoin, Path, Rect, StrokeStyle, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Glyph {
@@ -591,6 +591,35 @@ fn attr_f32(tag: &str, name: &str, default: f32) -> f32 {
 /// Draws a glyph in a single ink colour.
 pub fn icon(ui: &mut Ui<'_>, glyph: Glyph, size: f32, color: Color) {
     icon_two_tone(ui, glyph, size, color, color);
+}
+
+/// 品牌图标（与 `hrime.svg` / `hrime.ico` 及悬浮工具栏 logo 同源）：紫渐变圆角底 + 三条白竖条。
+/// `pointer_events_none` 保证在标题栏里不拦截拖动与点击。
+pub fn brand_mark(ui: &mut Ui<'_>, size: f32) {
+    ui.canvas(size, size).pointer_events_none().paint(move |p| {
+        p.fill_gradient(
+            Rect::new(0.0, 0.0, size, size),
+            size * (52.0 / 256.0),
+            GradientShape::Linear(180.0),
+            &[
+                ColorStop::new(Color::hex(0xbf_ace4), 0.0),
+                ColorStop::new(Color::hex(0xa5_83df), 0.5),
+                ColorStop::new(Color::hex(0x7f_56bc), 1.0),
+            ],
+        );
+        let s = size / 256.0;
+        for (bx, by, bw, bh) in [
+            (54.75, 77.0, 34.0, 102.0),
+            (111.0, 46.5, 34.0, 163.0),
+            (167.25, 67.0, 34.0, 122.0),
+        ] {
+            p.rounded(
+                Rect::new(bx * s, by * s, bw * s, bh * s),
+                17.0 * s,
+                Color::hex(0xff_ffff),
+            );
+        }
+    });
 }
 
 /// Draws a glyph with `{FG}` and `{HOLE}` slots (brand mark and two-tone rings).

@@ -119,7 +119,7 @@ pub struct UiHandle {
 }
 
 /// 内嵌兜底字体（复用设置页的 MiSans 子集，纯内存映射，不依赖系统字体目录）。
-const EMBEDDED_FALLBACK_FONT: &[u8] =
+pub(crate) const EMBEDDED_FALLBACK_FONT: &[u8] =
     include_bytes!("../../hrime-deployer/assets/MiSans-Medium.ttf");
 
 /// 候选窗字体栈：优先微软雅黑（名称 + 文件路径），并以宋体路径、内嵌字节字体兜底。

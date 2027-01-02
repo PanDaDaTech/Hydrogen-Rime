@@ -1,4 +1,4 @@
-//! PE 悬浮工具栏：图标菜单、中/英、标点与全/半角。
+//! PE 悬浮工具栏：品牌菜单、中/英、全/半角（Sogou 月相）、软键盘与标点。
 //!
 //! 独立于候选窗的第二个 CPUI 小窗口（自带线程与事件循环），配色跟随 `hrime` 主题样式。
 //! 点击回调通过 `Callback` 跨线程抛回 C++ 胶水层，由胶水层 PostMessage 回 TSF 线程执行。
@@ -9,37 +9,42 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{App, AppControl, Color, Font, Options, Painter, Rect, Ui, Waker, Window};
+use cpui::{
+    App, AppControl, Color, ColorStop, FillRule, Font, FontKind, FontSpec, FontStack, GradientShape,
+    Options, Painter, Path, Rect, Ui, Waker, Window,
+};
 
 use crate::log_ui;
 
 /// 工具栏动作码（C++ `Toolbar::SetCallback` 收到同一个整数）：
-/// 1 切换中/英，2 切换中/英标点，3 切换全/半角，4 打开输入法设置。
+/// 1 切换中/英，2 切换中/英标点，3 切换全/半角，4 打开输入法设置，5 打开软键盘。
 pub const TOOLBAR_ACTION_ASCII: i32 = 1;
 pub const TOOLBAR_ACTION_PUNCT: i32 = 2;
 pub const TOOLBAR_ACTION_FULL_SHAPE: i32 = 3;
 pub const TOOLBAR_ACTION_SETTINGS: i32 = 4;
+pub const TOOLBAR_ACTION_KEYBOARD: i32 = 5;
 
 /// 窗口逻辑尺寸（含四周透明阴影留白）。
-const WIN_W: f32 = 196.0;
+const WIN_W: f32 = 232.0;
 const WIN_H: f32 = 48.0;
 /// 卡片外框 `(x, y, w, h)` 与圆角。
 const CARD_X: f32 = 6.0;
 const CARD_Y: f32 = 6.0;
-const CARD_W: f32 = 184.0;
+const CARD_W: f32 = 220.0;
 const CARD_H: f32 = 36.0;
 const CARD_RADIUS: f32 = 10.0;
 
-/// 四个点击热区 x 与宽度，顺序：logo、中/英、标点、全/半角。
-const ZONE_X: [f32; 4] = [14.0, 46.0, 90.0, 142.0];
-const ZONE_W: [f32; 4] = [28.0, 40.0, 48.0, 38.0];
+/// 五个点击热区 x 与宽度，顺序：logo、中/英、全/半角、软键盘、标点（最右）。
+const ZONE_X: [f32; 5] = [16.0, 52.0, 93.0, 134.0, 175.0];
+const ZONE_W: [f32; 5] = [36.0, 41.0, 41.0, 41.0, 41.0];
 const ZONE_Y: f32 = 8.0;
 const ZONE_H: f32 = 32.0;
-const ZONE_ACTIONS: [i32; 4] = [
+const ZONE_ACTIONS: [i32; 5] = [
     TOOLBAR_ACTION_SETTINGS,
     TOOLBAR_ACTION_ASCII,
-    TOOLBAR_ACTION_PUNCT,
     TOOLBAR_ACTION_FULL_SHAPE,
+    TOOLBAR_ACTION_KEYBOARD,
+    TOOLBAR_ACTION_PUNCT,
 ];
 
 #[derive(Clone, Copy)]
@@ -224,7 +229,12 @@ fn log_toolbar_start() {
 }
 
 fn run_toolbar_loop(shared: Arc<ToolbarShared>) -> Result<(), String> {
-    let app = ToolbarApp::new(shared);
+    // 中/英与标点固定走内嵌裁剪 MiSans，保证 WinPE 缺系统字体时字形仍与图标风格一致。
+    let mut fonts = crate::window::candidate_font_set();
+    let misans_kind = fonts.add(FontStack::proportional(vec![FontSpec::Bytes(
+        crate::window::EMBEDDED_FALLBACK_FONT,
+    )]));
+    let app = ToolbarApp::new(shared, misans_kind);
     let options = Options::new("HRime Toolbar")
         .size(WIN_W, WIN_H)
         .resizable(false)
@@ -234,7 +244,7 @@ fn run_toolbar_loop(shared: Arc<ToolbarShared>) -> Result<(), String> {
         .focused(false)
         .skip_taskbar(true)
         .visible(false)
-        .fonts(crate::window::candidate_font_set());
+        .fonts(fonts);
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpui::run(options, app))) {
         Ok(result) => result.map_err(|err| format!("{err}")),
         Err(payload) => {
@@ -252,6 +262,7 @@ fn run_toolbar_loop(shared: Arc<ToolbarShared>) -> Result<(), String> {
 
 struct ToolbarApp {
     shared: Arc<ToolbarShared>,
+    misans_kind: FontKind,
     shown: bool,
     hwnd: isize,
     positioned: bool,
@@ -266,9 +277,10 @@ struct ToolbarApp {
 }
 
 impl ToolbarApp {
-    fn new(shared: Arc<ToolbarShared>) -> Self {
+    fn new(shared: Arc<ToolbarShared>, misans_kind: FontKind) -> Self {
         Self {
             shared,
+            misans_kind,
             shown: false,
             hwnd: 0,
             positioned: false,
@@ -287,7 +299,15 @@ impl ToolbarApp {
         if y < ZONE_Y || y > ZONE_Y + ZONE_H {
             return None;
         }
-        (0..4).find(|i| x >= ZONE_X[*i] && x <= ZONE_X[*i] + ZONE_W[*i])
+        (0..5).find(|i| {
+            let start = ZONE_X[*i];
+            let end = start + ZONE_W[*i];
+            if *i + 1 == 5 {
+                x >= start && x <= end
+            } else {
+                x >= start && x < end
+            }
+        })
     }
 
     #[cfg(windows)]
@@ -363,70 +383,62 @@ impl ToolbarApp {
             back,
         );
 
-        let text_color = abgr_color(state.text_color);
         let mut hilite = abgr_color(state.hilited_back_color);
         if hilite.a < 0.15 {
             hilite = Color { r: 0.678, g: 0.373, b: 0.490, a: 0.14 };
         }
 
-        for zone in 0..4 {
+        for zone in 0..5 {
             let hovered = self.hover_zone == Some(zone);
             if hovered {
                 p.rounded(
-                    Rect::new(ZONE_X[zone], ZONE_Y, ZONE_W[zone], ZONE_H),
+                    Rect::new(ZONE_X[zone] + 2.0, ZONE_Y, ZONE_W[zone] - 4.0, ZONE_H),
                     6.0,
                     hilite,
                 );
             }
         }
 
-        // Logo：品牌主色圆角小方块 + 白字「轻」，点击打开设置。
-        let logo_x = ZONE_X[0] + (ZONE_W[0] - 22.0) * 0.5;
-        let logo_y = CARD_Y + (CARD_H - 22.0) * 0.5;
-        p.rounded(
-            Rect::new(logo_x, logo_y, 22.0, 22.0),
-            5.5,
-            rgb_color(0xad, 0x5f, 0x7d),
-        );
-        let logo_font = Font::ui(12.5);
-        let logo_w = p.measure(logo_font, "轻");
-        p.text(
-            logo_font,
-            (logo_x + (22.0 - logo_w) * 0.5, logo_y + (22.0 - 12.5 * 1.32) * 0.5),
-            "轻",
-            Color {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 1.0,
-            },
+        // 1) 品牌 logo：与 `hrime.svg` / `hrime.ico` 一致（紫渐变圆角方块 + 三条白竖条），点击打开设置。
+        let logo_size = 22.0;
+        draw_brand_logo(
+            p,
+            ZONE_X[0] + (ZONE_W[0] - logo_size) * 0.5,
+            CARD_Y + (CARD_H - logo_size) * 0.5,
+            logo_size,
         );
 
+        // Sogou 图标蓝 #5194d2：中/英、全/半角、软键盘、标点四个功能图标统一色调。
+        let icon_color = rgb_color(0x51, 0x94, 0xd2);
+        let cy = CARD_Y + CARD_H * 0.5;
+
+        // 2) 中/英切换（第 1 个功能键）：裁剪 MiSans 字形，按真实墨盒中心对齐热区中心。
         let ascii_text = if state.ascii_mode { "英" } else { "中" };
-        let punct_text = if state.ascii_punct { ".," } else { "。，" };
-        let full_text = if state.full_shape { "全" } else { "半" };
-        let labels = [(1, ascii_text, 15.0), (2, punct_text, 14.0), (3, full_text, 15.0)];
-        for (zone, text, size) in labels {
-            let font = Font::ui(size);
-            let tw = p.measure(font, text);
-            let x = ZONE_X[zone] + (ZONE_W[zone] - tw) * 0.5;
-            let y = CARD_Y + (CARD_H - size * 1.32) * 0.5;
-            p.text(font, (x, y), text, text_color);
-        }
+        let ascii_size = 19.0;
+        let ascii_font = Font::new(self.misans_kind, ascii_size);
+        let ascii_cx = ZONE_X[1] + ZONE_W[1] * 0.5;
+        let ascii_rel_cy = if state.ascii_mode { 0.670 } else { 0.660 };
+        p.text(
+            ascii_font,
+            (
+                ascii_cx - 0.5 * ascii_size,
+                cy - ascii_rel_cy * ascii_size,
+            ),
+            ascii_text,
+            icon_color,
+        );
 
-        // 两段轻分隔线，靠近图标图2的干净分段感。
-        for sx in [ZONE_X[2] - 2.0, ZONE_X[3] - 2.0] {
-            p.rounded(
-                Rect::new(sx, CARD_Y + 11.0, 1.0, 14.0),
-                0.5,
-                Color {
-                    r: 0.35,
-                    g: 0.3,
-                    b: 0.32,
-                    a: 0.16,
-                },
-            );
-        }
+        // 3) 全/半角（第 2 个功能键）：Sogou 月相图标，月牙=半角、满月=全角。
+        let half_cx = ZONE_X[2] + ZONE_W[2] * 0.5;
+        draw_full_shape_icon(p, half_cx, cy, state.full_shape, icon_color);
+
+        // 4) 软键盘（第 3 个功能键）：Sogou 蓝底圆角键盘 + 白色键位网格，点击调 HKeyboard / OSK。
+        let kbd_cx = ZONE_X[3] + ZONE_W[3] * 0.5;
+        draw_keyboard_icon(p, kbd_cx, cy, icon_color);
+
+        // 5) 标点（最右一处）：裁剪 MiSans 字符，中文仿 Sogou 左上 `。` + 右下 `，` 错位布局。
+        let punct_cx = ZONE_X[4] + ZONE_W[4] * 0.5;
+        draw_punct_misans(p, self.misans_kind, punct_cx, cy, state.ascii_punct, icon_color);
     }
 
     #[cfg(windows)]
@@ -637,6 +649,100 @@ impl App for ToolbarApp {
                 self.last_applied_custom = self.shared.lock().custom_pos;
             }
         }
+    }
+}
+
+/// 向 `path` 追加一个闭合圆（4 段三次贝塞尔逼近，k = 4*(√2-1)/3）。
+fn push_circle(path: &mut Path, cx: f32, cy: f32, r: f32) {
+    const K: f32 = 0.552_284_8;
+    let kr = r * K;
+    path.move_to(cx, cy - r)
+        .cubic_to(cx + kr, cy - r, cx + r, cy - kr, cx + r, cy)
+        .cubic_to(cx + r, cy + kr, cx + kr, cy + r, cx, cy + r)
+        .cubic_to(cx - kr, cy + r, cx - r, cy + kr, cx - r, cy)
+        .cubic_to(cx - r, cy - kr, cx - kr, cy - r, cx, cy - r)
+        .close();
+}
+
+/// 画 `hrime.svg` 品牌标（与设置页标题栏、任务栏图标同源）：紫渐变超椭圆感圆角底 + 三条白竖条。
+fn draw_brand_logo(p: &mut Painter<'_>, x: f32, y: f32, size: f32) {
+    p.fill_gradient(
+        Rect::new(x, y, size, size),
+        size * (52.0 / 256.0),
+        GradientShape::Linear(180.0),
+        &[
+            ColorStop::new(rgb_color(0xbf, 0xac, 0xe4), 0.0),
+            ColorStop::new(rgb_color(0xa5, 0x83, 0xdf), 0.5),
+            ColorStop::new(rgb_color(0x7f, 0x56, 0xbc), 1.0),
+        ],
+    );
+    let s = size / 256.0;
+    for (bx, by, bw, bh) in [
+        (54.75, 77.0, 34.0, 102.0),
+        (111.0, 46.5, 34.0, 163.0),
+        (167.25, 67.0, 34.0, 122.0),
+    ] {
+        p.rounded(
+            Rect::new(x + bx * s, y + by * s, bw * s, bh * s),
+            17.0 * s,
+            rgb_color(0xff, 0xff, 0xff),
+        );
+    }
+}
+
+/// Sogou 月相全/半角：双圆参数对参考像素拟合 IoU = 1.0（外圆 r=6.5，内圆相对外圆偏移 (-4.5, -3.5)、r=7.0）。
+/// 半角用 EvenOdd 挖空内圆（凸弧朝右下、缺口朝左上，自动透出悬停底色），全角画实心满月。
+fn draw_full_shape_icon(p: &mut Painter<'_>, cx: f32, cy: f32, full_shape: bool, color: Color) {
+    // 参考像素墨迹外接框为 12×12，缩放到 14×14；墨迹外接框中心相对外圆心偏移 (+0.5, +0.25)。
+    let s = 14.0 / 12.0;
+    let ox = cx - 0.5 * s;
+    let oy = cy - 0.25 * s;
+    if full_shape {
+        let r = 6.5 * s;
+        p.rounded(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), r, color);
+    } else {
+        let mut path = Path::new();
+        push_circle(&mut path, ox, oy, 6.5 * s);
+        push_circle(&mut path, ox - 4.5 * s, oy - 3.5 * s, 7.0 * s);
+        p.fill_path(&path, FillRule::EvenOdd, color);
+    }
+}
+
+/// Sogou 风格软键盘：蓝色圆角键盘体（16.5×15）+ 上两行各四键与底行「小键 + 长空格」白键。
+fn draw_keyboard_icon(p: &mut Painter<'_>, cx: f32, cy: f32, color: Color) {
+    p.rounded(Rect::new(cx - 8.25, cy - 7.5, 16.5, 15.0), 2.2, color);
+    let white = rgb_color(0xff, 0xff, 0xff);
+    for row_y in [-5.1, -1.4] {
+        for col_x in [-6.25, -2.88, 0.49, 3.86] {
+            p.rounded(Rect::new(cx + col_x, cy + row_y, 2.4, 2.8), 0.4, white);
+        }
+    }
+    p.rounded(Rect::new(cx - 6.25, cy + 2.3, 2.4, 2.8), 0.4, white);
+    p.rounded(Rect::new(cx - 2.88, cy + 2.3, 9.14, 2.8), 0.4, white);
+}
+
+/// 用内嵌裁剪 MiSans 画标点图标：中文仿 Sogou 左上 `。` + 右下 `，` 错位布局，英文为错位 `.` + `,`。
+/// `x/y` 按各字符光栅化实测的真实墨盒中心相对 `p.text` 顶点的 em 偏移换算。
+fn draw_punct_misans(
+    p: &mut Painter<'_>,
+    kind: FontKind,
+    cx: f32,
+    cy: f32,
+    ascii_punct: bool,
+    color: Color,
+) {
+    if !ascii_punct {
+        let fs = 15.0;
+        let font = Font::new(kind, fs);
+        // 墨盒中心偏移：。 = (0.25, 0.985) em，， = (0.24, 1.075) em。
+        p.text(font, (cx - 3.2 - 0.25 * fs, cy - 3.4 - 0.985 * fs), "。", color);
+        p.text(font, (cx + 3.2 - 0.24 * fs, cy + 3.3 - 1.075 * fs), "，", color);
+    } else {
+        let fs = 18.0;
+        let font = Font::new(kind, fs);
+        // 墨盒中心偏移：. = (0.125, 0.995) em，, = (0.13, 1.075) em。
+        p.text(font, (cx - 3.0 - 0.125 * fs, cy + 2.2 - 0.995 * fs), ".", color);
+        p.text(font, (cx + 2.8 - 0.13 * fs, cy + 2.6 - 1.075 * fs), ",", color);
     }
 }
 

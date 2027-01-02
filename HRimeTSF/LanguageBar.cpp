@@ -465,6 +465,42 @@ void HRimeTSF::_HandleToolbarAction(int action) {
     case 4:
       _HandleLangBarMenuSelect(ID_HRIMETRAY_SETTINGS);
       break;
+    case 5: {
+      // 软键盘：优先程序目录下的 HKeyboard.exe（大小写不敏感），不存在或启动失败回退 OSK.exe。
+      std::wstring root = _GetRootDir();
+      while (!root.empty() && (root.back() == L'\\' || root.back() == L'/'))
+        root.pop_back();
+      std::thread([root]() {
+        bool launched = false;
+        if (!root.empty()) {
+          std::wstring hkPath = root + L"\\HKeyboard.exe";
+          DWORD attr = GetFileAttributesW(hkPath.c_str());
+          if (attr != INVALID_FILE_ATTRIBUTES &&
+              (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            HINSTANCE h = ShellExecuteW(NULL, L"open", hkPath.c_str(), NULL,
+                                        root.c_str(), SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(h) > 32) {
+              launched = true;
+            }
+            TSFLog("soft keyboard HKeyboard launch=%d ret=%d", (int)launched,
+                   (int)(INT_PTR)h);
+          }
+        }
+        if (!launched) {
+          wchar_t sysDir[MAX_PATH] = {0};
+          std::wstring oskPath;
+          if (GetSystemDirectoryW(sysDir, MAX_PATH) > 0)
+            oskPath = std::wstring(sysDir) + L"\\osk.exe";
+          HINSTANCE h = ShellExecuteW(NULL, L"open",
+                                      oskPath.empty() ? L"osk.exe" : oskPath.c_str(),
+                                      NULL, NULL, SW_SHOWNORMAL);
+          TSFLog("soft keyboard fallback OSK ret=%d", (int)(INT_PTR)h);
+          if (reinterpret_cast<INT_PTR>(h) <= 32)
+            ShellExecuteW(NULL, L"open", L"osk.exe", NULL, NULL, SW_SHOWNORMAL);
+        }
+      }).detach();
+      break;
+    }
     default:
       break;
   }

@@ -189,7 +189,7 @@ if %build_hrime% == 1 (
   if not exist output\data\essay.txt (
     set build_data=1
   )
-  if not exist output\data\opencc\STCharacters.ocd2 (
+  if not exist output\data\opencc\emoji.json (
     set build_opencc=1
   )
 )
@@ -445,7 +445,8 @@ rem ---------------------------------------------------------------------------
   )
   cd %HRIME_ROOT%
   if not exist output\data\opencc mkdir output\data\opencc
-  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2) do copy /y "%HRIME_ROOT%\librime\share\opencc\%%f" output\data\opencc\ >nul
+  rem 简繁转换已裁剪：不再把 s2t 三件套拷进 output\data\opencc，并清理增量构建残留的旧文件。
+  for %%f in (s2t.json STCharacters.ocd2 STPhrases.ocd2) do del /q "output\data\opencc\%%f" 2>nul
   call :ensure_emoji_opencc
   if errorlevel 1 exit /b 1
   exit /b

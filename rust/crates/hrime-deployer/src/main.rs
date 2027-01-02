@@ -1848,6 +1848,9 @@ fn main() -> Result<(), cpui::Error> {
         Some("/dict") if args.len() == 1 => {
             page = Page::UserDict;
         }
+        Some("/about") if args.len() == 1 => {
+            page = Page::About;
+        }
         _ => {}
     }
 

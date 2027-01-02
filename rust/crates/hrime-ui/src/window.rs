@@ -112,10 +112,10 @@ impl Shared {
     }
 }
 
-/// FFI 句柄：共享状态 + 窗口线程。
+/// FFI 句柄：共享状态 + 在共享宿主事件循环中的窗口 id（不再各自独占线程与 EventLoop）。
 pub struct UiHandle {
     pub shared: Arc<Shared>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) id: u64,
 }
 
 /// 内嵌兜底字体（复用设置页的 MiSans 子集，纯内存映射，不依赖系统字体目录）。
@@ -153,7 +153,7 @@ pub(crate) fn candidate_font_set() -> FontSet {
     fonts
 }
 
-fn candidate_window_options(owner: isize, offscreen_origin: bool) -> Options {
+pub(crate) fn candidate_window_options(owner: isize, offscreen_origin: bool) -> Options {
     let mut options = Options::new("HRime Candidate")
         .size(2.0, 2.0)
         .resizable(false)
@@ -173,64 +173,20 @@ fn candidate_window_options(owner: isize, offscreen_origin: bool) -> Options {
     options.owner_window(owner)
 }
 
-fn run_ui_loop(shared: Arc<Shared>, owner: isize, offscreen_origin: bool) -> Result<(), String> {
-    let app = UiApp::new(shared);
-    let options = candidate_window_options(owner, offscreen_origin);
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpui::run(options, app))) {
-        Ok(result) => result.map_err(|e| format!("{e}")),
-        Err(payload) => {
-            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "non-string panic payload".to_string()
-            };
-            Err(format!("thread panicked: {msg}"))
-        }
-    }
-}
-
 impl UiHandle {
+    /// 在共享宿主事件循环中注册候选窗窗口。
     pub fn spawn(preview: bool, owner: isize) -> Box<Self> {
         let shared = Arc::new(Shared::new(preview, owner));
-        let thread_shared = Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
-            .name("hrime-ui".to_string())
-            .spawn(move || {
-                crate::log_ui(&format!(
-                    "ui thread started owner=0x{:x} preview={}",
-                    owner as usize, preview
-                ));
-                match run_ui_loop(Arc::clone(&thread_shared), owner, true) {
-                    Ok(()) => crate::log_ui("ui event loop exited normally"),
-                    Err(first_err) => {
-                        crate::log_ui(&format!(
-                            "ui event loop failed ({first_err}), retrying without owner/position"
-                        ));
-                        match run_ui_loop(Arc::clone(&thread_shared), 0, false) {
-                            Ok(()) => crate::log_ui("ui retry event loop exited normally"),
-                            Err(second_err) => {
-                                crate::log_ui(&format!("ui retry event loop failed ({second_err})"));
-                            }
-                        }
-                    }
-                }
-            });
-        match thread {
-            Ok(thread) => Box::new(Self {
-                shared,
-                thread: Some(thread),
-            }),
-            Err(_) => Box::new(Self {
-                shared,
-                thread: None,
-            }),
-        }
+        let id = crate::host::register_candidate(Arc::clone(&shared));
+        crate::log_ui(&format!(
+            "ui window registered id={} owner=0x{:x} preview={}",
+            id, owner as usize, preview
+        ));
+        Box::new(Self { shared, id })
     }
 
-    /// `full=false` 只隐藏窗口（保留线程与窗口，下次 `Create` 还能用）；
-    /// `full=true` 退出事件循环并回收线程。
+    /// `full=false` 只隐藏窗口（保留句柄复用）；
+    /// `full=true` 从宿主注销窗口（宿主循环本身常驻，不退出、不 join）。
     pub fn destroy(&mut self, full: bool) {
         if full {
             {
@@ -238,10 +194,8 @@ impl UiHandle {
                 inner.closed = true;
                 inner.visible = false;
             }
+            crate::host::unregister_candidate(self.id);
             self.shared.wake();
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
         } else {
             {
                 let mut inner = self.shared.lock();
@@ -259,7 +213,7 @@ impl Drop for UiHandle {
     }
 }
 
-struct UiApp {
+pub(crate) struct UiApp {
     shared: Arc<Shared>,
     shown: bool,
     hwnd_ready: bool,
@@ -280,7 +234,7 @@ struct UiApp {
 }
 
 impl UiApp {
-    fn new(shared: Arc<Shared>) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
             shown: false,
@@ -300,6 +254,30 @@ impl UiApp {
             #[cfg(windows)]
             last_owner_try: None,
         }
+    }
+
+    /// 窗口从宿主移除前的清理：解除输入队列 AttachThreadInput，并清掉对外暴露的 HWND。
+    pub(crate) fn cleanup(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            if self.attached_owner_tid != 0 {
+                let wnd_tid = if self.native_hwnd != 0 {
+                    GetWindowThreadProcessId(
+                        self.native_hwnd as *mut std::ffi::c_void,
+                        std::ptr::null_mut(),
+                    )
+                } else {
+                    0
+                };
+                if wnd_tid != 0 {
+                    AttachThreadInput(wnd_tid, self.attached_owner_tid, 0);
+                }
+                self.attached_owner_tid = 0;
+            }
+        }
+        self.shared.hwnd.store(0, Ordering::SeqCst);
+        self.native_hwnd = 0;
+        self.hwnd_ready = false;
     }
 }
 
@@ -636,7 +614,9 @@ impl App for UiApp {
         let inner = self.shared.lock();
         if inner.closed {
             drop(inner);
-            app.quit();
+            // 子窗口只隐藏自身，不 quit 宿主循环。
+            app.hide_window(Window::MAIN);
+            self.shown = false;
             return;
         }
         let now = Instant::now();

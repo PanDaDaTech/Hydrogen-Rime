@@ -346,6 +346,23 @@ impl Handler {
         true
     }
 
+    fn switch_schema_mode(&mut self, mode: hrime_core::schemas::SchemaMode) {
+        let user_dir = hrime_core::paths::user_data_dir();
+        let path = user_dir.join("default.custom.yaml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let current = hrime_core::schemas::read_schema_list(&text);
+        let next = mode.plan_ids(&current);
+        if current == next {
+            return;
+        }
+        let updated = hrime_core::schemas::write_schema_list(&text, &next);
+        if let Err(err) = std::fs::create_dir_all(&user_dir).and_then(|_| std::fs::write(&path, updated)) {
+            crate::log_line!("switch_schema_mode write failed: {err}");
+            return;
+        }
+        self.apply_schema_custom(APPLY_SCHEMA_LIST, true);
+    }
+
     fn refresh_session_inline_preedit(&mut self, ipc_id: u32, rime_session: usize) {
         let app_name = self
             .rime
@@ -532,6 +549,33 @@ impl Handler {
                         }
                         return (0, self.respond(ipc_id).unwrap_or_default());
                     }
+                    hrime_ipc::TRAY_MENU_HALF_SHAPE
+                    | hrime_ipc::TRAY_MENU_FULL_SHAPE
+                    | hrime_ipc::TRAY_MENU_CHINESE_PUNCT
+                    | hrime_ipc::TRAY_MENU_ENGLISH_PUNCT => {
+                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        let (option, value) = match request.w_param {
+                            hrime_ipc::TRAY_MENU_HALF_SHAPE => ("full_shape", false),
+                            hrime_ipc::TRAY_MENU_FULL_SHAPE => ("full_shape", true),
+                            hrime_ipc::TRAY_MENU_CHINESE_PUNCT => ("ascii_punct", false),
+                            _ => ("ascii_punct", true),
+                        };
+                        self.set_option(ipc_id, option, value);
+                        return (0, self.respond(ipc_id).unwrap_or_default());
+                    }
+                    hrime_ipc::TRAY_MENU_MODE_WUBI
+                    | hrime_ipc::TRAY_MENU_MODE_MIXED
+                    | hrime_ipc::TRAY_MENU_MODE_PINYIN => {
+                        let mode = match request.w_param {
+                            hrime_ipc::TRAY_MENU_MODE_WUBI => hrime_core::schemas::SchemaMode::Wubi,
+                            hrime_ipc::TRAY_MENU_MODE_MIXED => hrime_core::schemas::SchemaMode::Mixed,
+                            _ => hrime_core::schemas::SchemaMode::Pinyin,
+                        };
+                        self.switch_schema_mode(mode);
+                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        return (0, self.respond(ipc_id).unwrap_or_default());
+                    }
+                    hrime_ipc::TRAY_MENU_ABOUT => crate::launcher::launch_deployer(Some("/about")),
                     hrime_ipc::TRAY_MENU_SETTINGS => crate::launcher::launch_deployer(None),
                     hrime_ipc::TRAY_MENU_DICT_MANAGEMENT => crate::launcher::launch_deployer(Some("/dict")),
                     hrime_ipc::TRAY_MENU_SYNC => crate::launcher::launch_deployer(Some("/sync")),

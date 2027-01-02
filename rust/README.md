@@ -12,8 +12,8 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-ipc` | `include/HRimeIPC.h`、`HRimeIPC/` | 命令号与管道协议、客户端/服务端管道、维护会话、响应文本（`action=` 头 + `.`）、`CandidateInfo`/`UIStyle` 的 Boost 文本归档输出 |
 | `hrime-rime` | 原 C++ `Configurator` / 算法服务里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
 | `hrime-server` | 原 C++ `HRimeServer` + `RimeWithHRime`（C++ 工程已删除） | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
-| `hrime-ui` | `HRimeUI`（候选窗 + 悬浮工具栏） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 独立线程画候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）与 PE 悬浮工具栏（独立线程小窗）；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
-| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + select_schema 直切），底部固定状态栏显示应用结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/?`（或 `/help`）命令行 |
+| `hrime-ui` | `HRimeUI`（候选窗 + 悬浮工具栏） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 共享单宿主事件循环 `host.rs`（`hrime-ui-host`）多窗口托管候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）与悬浮工具栏，避免多 EventLoop 互抢导致候选窗建不出 HWND；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
+| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + select_schema 直切），底部固定状态栏显示应用结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/about`、`/?`（或 `/help`）命令行 |
 
 ## 外观页目前接了什么
 
@@ -87,7 +87,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   `_Respond`（commit / status / ctx / config / style 五段）、`_GetCandidateInfo`、
   选择/高亮/翻页/提交/清空/焦点/维护模式；`TRAY_COMMAND` 覆盖 TSF 语言栏右键
   菜单与托盘发来的菜单 ID（切英文、打开设置、用户词典 `/dict`、同步 `/sync` 等，
-  以及悬浮工具栏用的 `TRAY_MENU_TOGGLE_ASCII_PUNCT`（`40017`）切中英文标点与
+  以及悬浮工具栏用的 `TRAY_MENU_TOGGLE_ASCII_PUNCT`（`40017`）切中英文标点、显式半/全角与标点 `40019`–`40022`、方案模式 `40023`–`40025`、关于 `/about`（`40026`），以及
   `TRAY_MENU_TOGGLE_FULL_SHAPE`（`40018`）切全/半角，直接 `set_option` 取反后返回最新响应，
   不进维护模式、不重启引擎；IPC 协议仍兼容旧的部署/退出命令字）。`respond` 额外下发
   `status.ascii_punct` 与 `config.toolbar_mode`（随 `reload_style` 热更新到 TSF）。另有 `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调
@@ -144,22 +144,16 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - `lib.rs`：导出 `hrime_ui_*` C ABI；C++ `HRimeUI/HRimeUI.cpp` 只做状态序列化、
   DLL 加载（按进程架构找 `hrime_ui_x64.dll` / `hrime_ui_ARM64.dll` /
   `hrime_ui.dll`）与消息窗口回调转发。
-- `toolbar.rs`：仿 Sogou 风格悬浮工具栏（顺序 `[品牌 logo] [中/英] [全/半角] [软键盘] [标点]`，
-  图标统一 Sogou 蓝 `#5194d2`；logo 为与 `hrime.svg` 一致的紫渐变三竖条，「中/英」与错位标点
-  用内嵌裁剪 MiSans 的专用 `FontStack` 按真实墨盒中心绘制，全/半角为双圆 EvenOdd Sogou 月相，
-  软键盘为蓝底白键网格），独立 `hrime-toolbar` 线程跑第二个 CPUI 窗口（无边框、透明、置顶、
-  `WS_EX_NOACTIVATE`、不抢焦点、不在任务栏显示），复用候选窗的 `candidate_font_set()` 字体栈
-  并 `add` 一个 MiSans `FontStack`；默认定位主屏工作区右下角，支持按住拖动（位置夹紧在工作区内）
-  与悬停高亮。动作码 `1` 切中/英、`2` 切中英文标点、`3` 切全/半角、`4` 打开设置、`5` 打开软键盘，
-  经 `hrime_toolbar_set_callback` 的 C 回调抛给 C++ `hrime::Toolbar`，再 `PostMessage`
-  （`WM_APP + 0x4A2`）回 TSF 线程：`1`–`4` 复用 `_HandleLangBarMenuSelect`，`5` 在 TSF
-  `_HandleToolbarAction` 后台线程先启动程序目录下 `HKeyboard.exe`（文件存在且 `ShellExecuteW`
-  返回 >32），否则回退系统目录 `osk.exe`。设置页标题栏 logo 改用 `icons::brand_mark` 同源品牌标。
-  TSF 侧 `_UseToolbar()` 按 `_toolbar_mode` 决定（`auto` 时以 `IsWinPE()` 判定），启用时
-  对 `_pLangBarButton` 保持 `Show(FALSE)` 隐藏语言栏图标并在失焦/停用时隐藏工具栏；
-  `Deactivate` 调 `_DestroyToolbar()` 关闭并 join 窗口线程。导出 `hrime_toolbar_create` /
-  `hrime_toolbar_destroy` / `hrime_toolbar_set_callback` / `hrime_toolbar_update` /
-  `hrime_toolbar_show` / `hrime_toolbar_hide` / `hrime_toolbar_hwnd`。
+- `toolbar.rs` 与 `host.rs`：悬浮工具栏与候选窗共用 `hrime-ui-host` 单事件循环（`cpui::run_in_background` + 命名 `Window`，
+  `AppControl::run_child_window` 重映射子 App 的 `Window::MAIN`、子 `quit()` 只关子窗口），候选窗分层位图绘制与 owner/Z 序逻辑不变。
+  工具栏为进程内单例（卡片 124×24 逻辑像素，5 段各 24 宽），图标文字取 `text_color`、悬停 `hilited_back_color`，保留紫渐变 logo，
+  月相用实心圆加底色内圆覆盖画月牙；显示期间每 800ms 节流重申 `HWND_TOPMOST` 防遮挡。多 TSF 句柄共享状态，`visible_owner` 防非焦点
+  实例误 Hide，动作回调只发给 `visible_owner`（不广播）。左键动作 `1`–`5` 不变；右键发动作 `6`，C++ `_ShowToolbarContextMenu`
+  弹原生 `TrackPopupMenuEx` 菜单：设置属性（`40008`）、快速切换子菜单（半/全角 `40019`/`40020` 与中文/英文标点 `40021`/`40022`
+  显式 `set_option`）、隐藏状态栏（本地隐藏并恢复 TSF 图标）、纯五笔/五笔拼音混输/纯拼音（`40023`–`40025` 写 `default.custom.yaml`
+  后 `apply_schema_custom` 热切换并勾选当前模式）、帮助（`40026` 启动 deployer `/about` 直跳关于页）。软键盘动作 `5` 在后台线程按
+  `HKeyboard.exe` → WinPE 系统盘/固定盘浅层 `FreeVK.exe` → `OSK.exe` 顺序尝试并记录日志。
+
 - `main.rs`：保留的演示窗口（读当前配色画示例上下文）。
 - 与旧实现的差异：竖排文字暂按竖排处理（未逐字旋转）、字体使用 CPUI 界面
   字体（不按 `font_face` 切换）、全屏输入法布局与预览窗拖拽未做。

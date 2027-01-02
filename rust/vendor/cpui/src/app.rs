@@ -201,6 +201,53 @@ impl<'a> AppControl<'a> {
         }
     }
 
+    /// HRime 补丁：在宿主事件循环里驱动子 App 更新命名窗口 `window`（重映射 `Window::MAIN`，子 `quit()` 只关子窗口）。
+    pub fn run_child_window<A: App>(&mut self, window: Window, child: &mut A) {
+        let map_key = |key: Window| if key == Window::MAIN { window } else { key };
+        let outer_minimized = self.minimized;
+        let minimized = move |key: Window| outer_minimized(map_key(key));
+        let child_windows = [window];
+        let child_hidden: Vec<Window> = self
+            .hidden
+            .iter()
+            .copied()
+            .filter(|key| *key == window)
+            .collect();
+        let mut sub = Requests::default();
+        {
+            let mut control = AppControl::new(
+                &child_windows,
+                &child_hidden,
+                &minimized,
+                self.waker,
+                false,
+                &mut sub,
+            );
+            child.update(&mut control);
+        }
+        for (key, options) in sub.open {
+            self.requests.open.push((map_key(key), options));
+        }
+        for key in sub.close {
+            self.requests.close.push(map_key(key));
+        }
+        for key in sub.request_close {
+            self.requests.request_close.push(map_key(key));
+        }
+        for (key, token) in sub.focus {
+            self.requests.focus.push((map_key(key), token));
+        }
+        for key in sub.minimize {
+            self.requests.minimize.push(map_key(key));
+        }
+        for (key, show) in sub.show {
+            self.requests.show.push((map_key(key), show));
+        }
+        if sub.quit {
+            self.requests.close.push(window);
+        }
+    }
+
     /// Returns the open windows.
     ///
     /// # Examples

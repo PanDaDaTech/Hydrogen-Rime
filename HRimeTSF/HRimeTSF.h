@@ -200,6 +200,8 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   void _SyncToolbar();
   void _DestroyToolbar();
   void _HandleToolbarAction(int action);
+  void _ShowToolbarContextMenu();
+  void _HandleToolbarMenuCommand(UINT wID);
 
   BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
 
@@ -247,6 +249,7 @@ class HRimeTSF : public ITfTextInputProcessorEx,
   std::wstring _toolbar_mode = L"auto";
   bool _toolbar_focus = false;
   bool _langbar_hidden_by_toolbar = false;
+  bool _toolbar_hidden_by_user = false;
 
   com_ptr<CCandidateList> _cand;
 

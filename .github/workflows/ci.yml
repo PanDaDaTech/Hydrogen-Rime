@@ -60,17 +60,23 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # actions/cache 主键一旦写入就不可变；若主键只哈希 Cargo.lock，target 会永久停在
+      # 首次缓存的旧代码状态、每轮都全量重编。这里把 github.run_id 拼进主键，保证每个 run
+      # 跑完都能把最新 target 存成新条目（同 commit 的 push 与手动全量互不覆盖），
+      # restore-keys 再回退到同 lockfile 的最近一次快照。
       - name: Cache cargo
         uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/registry/src
             ~/.cargo/git/db
             rust/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-v2-test-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}-${{ github.run_id }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-v2-test-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}-
+            ${{ runner.os }}-cargo-v2-test-
 
       - name: Test
         run: cargo test --workspace
@@ -154,19 +160,32 @@ jobs:
       # librime 及其 deps（opencc/leveldb/marisa/yaml-cpp/glog）是 Build HRime
       # 里最大的一块，而它只在 submodule 更新时才变。按 librime 的 commit 做
       # 缓存键，日常改上层代码就能整段跳过。
+      # v2 缓存修正：旧 v1 键混入 matrix.variant，而两种变体都走 build.bat rime（同一套 CMake
+      # MSBuild 构建），完全可以共用一份 librime 编译缓存；且 v1 老键下残留了 12 月 5 日的
+      # 53MB 残缺包（不含 librime/build_* 主对象树）并因主键不可变永不更新。
+      # 主键按架构范围（x64only / full）与 librime commit 区分，并配 restore-keys 前缀回退：
+      # 首次全量可回退复用 push 已编好的 x64 缓存只补编 Win32，完成后把含 x64+Win32 的完整缓存
+      # 存进 full 主键；后续全量精确命中即零重编。CI 固定不清理恢复出的构建目录以保留增量。
       - name: Cache librime build
         id: cache-librime
         uses: actions/cache@v5
         with:
           path: |
-            librime/**/build
-            librime/**/build_*
-            librime/**/dist
-            librime/**/dist_*
-            librime/**/lib_*
+            librime/build
+            librime/build_*
+            librime/dist
+            librime/dist_*
+            librime/lib
+            librime/lib_*
+            librime/deps/*/build
+            librime/deps/*/build_*
+            librime/deps/*/dist
             lib
             lib64
-          key: ${{ runner.os }}-librime-${{ matrix.variant }}-${{ env.librime_sha }}-boost${{ env.boost_version }}-${{ env.PLATFORM_TOOLSET }}
+            include/rime_*.h
+          key: ${{ runner.os }}-librime-v2-${{ env.HRIME_X64_ONLY == '1' && 'x64only' || 'full' }}-${{ env.librime_sha }}-boost${{ env.boost_version }}-${{ env.PLATFORM_TOOLSET }}
+          restore-keys: |
+            ${{ runner.os }}-librime-v2-
 
       # 缓存里的 .obj 保留着上次构建的时间戳，而 checkout 刚写出的源码比它新，
       # CMake/MSBuild 因此判定所有目标过期 —— 缓存等于白存（实测命中后仍然跑
@@ -213,6 +232,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc, aarch64-pc-windows-msvc
 
+      # 与 rust job 同理：主键带 github.run_id，每个 run 保存最新 rust/target 快照，restore-keys
+      # 回退到同 lockfile 最近快照，三目标（x64/x86/arm64）只需增量编改动过的 crate。
       - name: Cache cargo (installer)
         if: matrix.variant == 'msbuild'
         uses: actions/cache@v5
@@ -220,11 +241,13 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/registry/src
             ~/.cargo/git/db
             rust/target
-          key: ${{ runner.os }}-cargo-installer-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-installer-v2-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}-${{ github.run_id }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-installer-v2-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}-
+            ${{ runner.os }}-cargo-installer-v2-
 
       - name: Build Rust components
         if: matrix.variant == 'msbuild'
@@ -264,8 +287,9 @@ jobs:
         id: build_hrime
         env:
           RELEASE_BUILD: ${{ (github.repository == 'PanDaDaTech/Hydrogen-Rime' && startsWith(github.ref, 'refs/tags/')) && '1' || '' }}
-          # 命中 librime 缓存时别让 build.bat 把它 rd /s /q 掉，否则缓存等于没存。
-          HRIME_SKIP_RIME_CLEAN: ${{ steps.cache-librime.outputs.cache-hit == 'true' && '1' || '' }}
+          # CI 上始终保留 librime 构建目录：未命中缓存时目录本就不存在，命中或前缀回退命中时
+          # 保留增量 .obj 树供 MSBuild 按时间戳增量编译（librime 源文件已由上一步统一改老时间戳）。
+          HRIME_SKIP_RIME_CLEAN: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           # "rime" builds librime so include/rime_api.h exists; "hrime" is

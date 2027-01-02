@@ -19,11 +19,12 @@ $schemas = @('rime_mint.schema.yaml', 'wubi86_jidian.schema.yaml')
 # Top-level blocks that belong to dropped schemes or dropped reverse lookups.
 $blocks = @('wubi98_mint', 'stroke', 'radical_reverse_lookup', 'reverse_lookup',
             'melt_eng', 'cn_en', 'reduce_english_filter', 'lua_translator',
-            'lua_filter')
+            'lua_filter', 'transcription_cc')
 
 # Dependency entries, segmentors, translators and filters pointing at dropped
 # parts. radical_reverse_lookup is the translator that consumed radical_pinyin.
-$dropped = 'radical_pinyin|radical_reverse_lookup|wubi98_mint|stroke|melt_eng|cn_en'
+# transcription_cc 为随 s2t OpenCC 表一并移除的简繁转换过滤器。
+$dropped = 'radical_pinyin|radical_reverse_lookup|wubi98_mint|stroke|melt_eng|cn_en|transcription_cc'
 
 foreach ($name in $schemas) {
   $schemaPath = Join-Path $DataDir $name
@@ -53,6 +54,11 @@ foreach ($name in $schemas) {
   $text = [regex]::Replace($text, "(?m)^[ \t]*-[ \t]+($dropped)\b.*\r?\n", '')
   $text = [regex]::Replace($text, "(?m)^[ \t]*-[ \t]+[A-Za-z_]+@($dropped)\b.*\r?\n", '')
   $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+table_translator@(melt_eng|cn_en)\b.*\r?\n', '')
+
+  # 简繁转换功能已裁剪：剥掉 transcription 开关项、绑定快捷键与块头注释，避免留下失效配置。
+  $text = [regex]::Replace($text, '(?m)^([ \t]*)-[ \t]+name:[ \t]+transcription[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?(?=^[ \t]*-[ \t]+\S|^\S)', '')
+  $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+\{[^\r\n]*toggle:[ \t]*transcription\b[^\r\n]*\}[^\r\n]*\r?\n', '')
+  $text = [regex]::Replace($text, '(?m)^#[^\r\n]*简繁切换[^\r\n]*\r?\n', '')
 
   # 内置 librime 未编译 librime-lua 插件，所有 lua_translator / lua_filter 引用一律剥掉。
   $text = [regex]::Replace($text, '(?m)^[ \t]*-[ \t]+lua_(translator|filter)(?:@\S+)?[^\r\n]*\r?\n', '')
@@ -120,12 +126,11 @@ if (Test-Path -LiteralPath $defaultPath) {
 }
 
 # ---- opencc ---------------------------------------------------------------
-# 只保留当前方案实际引用的简体->繁体与 emoji 所需表；日本/港台等转换表是
-# 旧数据包留下的无用文件，不再随安装包分发。
+# 简繁转换已移除（s2t.json / STCharacters / STPhrases 不再分发），只保留 emoji 转换链
+# 所需的 4 个文件；日本/港台等其它转换表同样不随安装包分发。
 $openccPath = Join-Path $DataDir 'opencc'
 if (Test-Path -LiteralPath $openccPath) {
-  $keepOpencc = @('s2t.json', 'emoji.json', 'emoji.txt', 'spoken.txt',
-                  'others.txt', 'STCharacters.ocd2', 'STPhrases.ocd2')
+  $keepOpencc = @('emoji.json', 'emoji.txt', 'spoken.txt', 'others.txt')
   Get-ChildItem -LiteralPath $openccPath -File |
     Where-Object { $keepOpencc -notcontains $_.Name } |
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
@@ -151,21 +156,34 @@ foreach ($rel in $junk) {
 }
 Remove-Item -LiteralPath (Join-Path $DataDir 'lua') -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output 'removed unused data files'
-# ---- .dict.yaml source comments -------------------------------------------
+# ---- .dict.yaml source comments + ext weight filter -----------------------
 # 词库源码里的整行 # 注释和空行不进安装包（librime 编表只读词条行）。
-# 保留 YAML 头字段、--- 与 ... 分隔行以及全部词条行。
+# 保留 YAML 头字段、--- 与 ... 分隔行以及词条行。
+# cn_dicts/ext.dict.yaml 只保留权重 >= 50 的词条（过滤约 19 万条超低频词，大幅减小安装包）。
 $dictFiles = Get-ChildItem -LiteralPath $DataDir -Recurse -Filter '*.dict.yaml' -File -ErrorAction SilentlyContinue
 $dictSaved = 0
 foreach ($dictFile in $dictFiles) {
+  $isExt = ($dictFile.Name -eq 'ext.dict.yaml') -and ($dictFile.Directory.Name -eq 'cn_dicts')
   $rawText = Read-Text $dictFile.FullName
   $kept = New-Object System.Collections.Generic.List[string]
+  $extKept = 0
   foreach ($line in ($rawText -split '\r?\n')) {
     $trimmed = $line.Trim()
     if ($trimmed -eq '' -or $trimmed.StartsWith('#')) { continue }
+    if ($isExt -and $trimmed.Contains("`t")) {
+      $parts = $trimmed -split "`t"
+      $weight = 0
+      if (-not [int]::TryParse($parts[$parts.Count - 1].Trim(), [ref]$weight)) { continue }
+      if ($weight -lt 50) { continue }
+      $extKept++
+    }
     $kept.Add($line.TrimEnd("`r"))
   }
   $newText = ($kept -join "`n").TrimEnd("`n") + "`n"
   $dictSaved += ([System.Text.Encoding]::UTF8.GetByteCount($rawText) - [System.Text.Encoding]::UTF8.GetByteCount($newText))
   Write-Text $dictFile.FullName $newText
+  if ($isExt) {
+    Write-Output "filtered ext.dict.yaml weight >= 50: kept $extKept entries"
+  }
 }
 Write-Output ("stripped .dict.yaml comments/blank lines (saved {0} KiB raw)" -f [math]::Round($dictSaved / 1KB, 1))

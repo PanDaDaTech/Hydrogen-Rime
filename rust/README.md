@@ -144,12 +144,17 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - `lib.rs`：导出 `hrime_ui_*` C ABI；C++ `HRimeUI/HRimeUI.cpp` 只做状态序列化、
   DLL 加载（按进程架构找 `hrime_ui_x64.dll` / `hrime_ui_ARM64.dll` /
   `hrime_ui.dll`）与消息窗口回调转发。
-- `toolbar.rs`：悬浮工具栏（`[轻] 中  。，  半`），独立 `hrime-toolbar` 线程跑第二个
-  CPUI 窗口（无边框、透明、置顶、`WS_EX_NOACTIVATE`、不抢焦点、不在任务栏显示），复用
-  候选窗的 `candidate_font_set()` 字体兜底；默认定位主屏工作区右下角，支持按住拖动
-  （位置夹紧在工作区内）与悬停高亮。动作码 `1` 切中/英、`2` 切中英文标点、`3` 切全/半角、
-  `4` 打开设置，经 `hrime_toolbar_set_callback` 的 C 回调抛给 C++ `hrime::Toolbar`，再
-  `PostMessage`（`WM_APP + 0x4A2`）回 TSF 线程复用 `_HandleLangBarMenuSelect` 执行。
+- `toolbar.rs`：仿 Sogou 风格悬浮工具栏（顺序 `[品牌 logo] [中/英] [全/半角] [软键盘] [标点]`，
+  图标统一 Sogou 蓝 `#5194d2`；logo 为与 `hrime.svg` 一致的紫渐变三竖条，「中/英」与错位标点
+  用内嵌裁剪 MiSans 的专用 `FontStack` 按真实墨盒中心绘制，全/半角为双圆 EvenOdd Sogou 月相，
+  软键盘为蓝底白键网格），独立 `hrime-toolbar` 线程跑第二个 CPUI 窗口（无边框、透明、置顶、
+  `WS_EX_NOACTIVATE`、不抢焦点、不在任务栏显示），复用候选窗的 `candidate_font_set()` 字体栈
+  并 `add` 一个 MiSans `FontStack`；默认定位主屏工作区右下角，支持按住拖动（位置夹紧在工作区内）
+  与悬停高亮。动作码 `1` 切中/英、`2` 切中英文标点、`3` 切全/半角、`4` 打开设置、`5` 打开软键盘，
+  经 `hrime_toolbar_set_callback` 的 C 回调抛给 C++ `hrime::Toolbar`，再 `PostMessage`
+  （`WM_APP + 0x4A2`）回 TSF 线程：`1`–`4` 复用 `_HandleLangBarMenuSelect`，`5` 在 TSF
+  `_HandleToolbarAction` 后台线程先启动程序目录下 `HKeyboard.exe`（文件存在且 `ShellExecuteW`
+  返回 >32），否则回退系统目录 `osk.exe`。设置页标题栏 logo 改用 `icons::brand_mark` 同源品牌标。
   TSF 侧 `_UseToolbar()` 按 `_toolbar_mode` 决定（`auto` 时以 `IsWinPE()` 判定），启用时
   对 `_pLangBarButton` 保持 `Show(FALSE)` 隐藏语言栏图标并在失焦/停用时隐藏工具栏；
   `Deactivate` 调 `_DestroyToolbar()` 关闭并 join 窗口线程。导出 `hrime_toolbar_create` /

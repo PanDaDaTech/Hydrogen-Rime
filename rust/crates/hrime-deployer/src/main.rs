@@ -633,17 +633,7 @@ impl Deployer {
                 .gap(10)
                 .drag_window()
                 .children(|ui| {
-                    ui.container(
-                        Style::row()
-                            .size(28, 28)
-                            .items_center()
-                            .justify_center()
-                            .bg(skin.primary())
-                            .rounded(skin.radius(8.0)),
-                    )
-                    .children(|ui| {
-                        kit::icon(ui, icons::Glyph::Keyboard, 17.0, skin.on_primary());
-                    });
+                    icons::brand_mark(ui, 24.0);
                     ui.text(WINDOW_TITLE).text_size(15).text_color(skin.t90());
                 });
 

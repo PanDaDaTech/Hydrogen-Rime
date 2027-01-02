@@ -54,6 +54,8 @@ const FALLBACK_FONT_POINT: i64 = 14;
 const WORD_COMPLETION_KEY: &str = "translator/enable_word_completion";
 const USER_DICT_KEY: &str = "translator/enable_user_dict";
 const SPELLING_HINTS_KEY: &str = "translator/spelling_hints";
+const PAGE_SIZE_KEY: &str = "menu/page_size";
+const DEFAULT_PAGE_SIZE: i64 = 5;
 /// 命令行默认英文覆盖的 shell 进程名（保留 `WindowsTerminal.exe` 原有拼写，
 /// 避免旧 patch 行被当成另一项残留）。
 const CMD_ASCII_KEYS: [&str; 5] = [
@@ -80,7 +82,7 @@ const PAGES: [(Page, &str, &str, icons::Glyph); 6] = [
     (Page::Candidate, "候选窗", "排列方式与候选文本", icons::Glyph::Contrast),
     (Page::Advanced, "高级", "定位兼容与命令行输入行为", icons::Glyph::Gear),
     (Page::UserDict, "词典与备份", "用户词典维护与整机数据备份", icons::Glyph::Doc),
-    (Page::About, "关于", "目录位置、版本信息与开源许可", icons::Glyph::Panel),
+    (Page::About, "关于", "版本信息、日志与相关链接", icons::Glyph::Panel),
 ];
 
 /// 样式页的一行：记住加载时的值和当前值，只有两者不同才写回。
@@ -126,6 +128,8 @@ struct Deployer {
     initial_user_dict: bool,
     spelling_hints: i64,
     initial_spelling_hints: i64,
+    page_size: i64,
+    initial_page_size: i64,
     cmd_ascii: bool,
     initial_cmd_ascii: bool,
     /// 等待确认的整机备份还原目录。
@@ -136,7 +140,8 @@ struct Deployer {
     dicts: Vec<String>,
     selected_dict: Option<usize>,
     status: String,
-    // ---- 即改即生效状态 ----
+    toast_until: Option<Instant>,
+    // ---- 自动保存应用状态 ----
     /// 防抖到点时间；期间继续输入会顺延。方案切换延时极短（30ms），基本点完即切。
     apply_at: Option<Instant>,
     last_fingerprint: String,
@@ -210,9 +215,18 @@ impl Deployer {
             })
             .collect();
 
-        let default_custom =
-            std::fs::read_to_string(user_dir.join("default.custom.yaml")).unwrap_or_default();
+        let default_custom_path = user_dir.join("default.custom.yaml");
+        let default_custom = std::fs::read_to_string(&default_custom_path).unwrap_or_default();
         let schema_mode = SchemaMode::from_ids(&schemas::read_schema_list(&default_custom));
+        let build_default = user_dir.join("build").join("default.yaml");
+        let default_cfg = StyleConfig::load(
+            Some(build_default.as_path()),
+            Some(default_custom_path.as_path()),
+        );
+        let page_size = default_cfg
+            .get_int(PAGE_SIZE_KEY)
+            .unwrap_or(DEFAULT_PAGE_SIZE)
+            .clamp(3, 9);
 
         let word_assoc = read_schema_option(&user_dir, schemas::PINYIN_SCHEMA, WORD_COMPLETION_KEY)
             .or_else(|| {
@@ -268,6 +282,8 @@ impl Deployer {
             initial_user_dict: user_dict,
             spelling_hints,
             initial_spelling_hints: spelling_hints,
+            page_size,
+            initial_page_size: page_size,
             cmd_ascii,
             initial_cmd_ascii: cmd_ascii,
             pending_restore: None,
@@ -275,6 +291,7 @@ impl Deployer {
             dicts: Vec::new(),
             selected_dict: None,
             status: String::new(),
+            toast_until: None,
             apply_at: None,
             last_fingerprint: String::new(),
             style_reload_pending: false,
@@ -296,6 +313,7 @@ impl Deployer {
             || self.word_assoc != self.initial_word_assoc
             || self.user_dict != self.initial_user_dict
             || self.spelling_hints != self.initial_spelling_hints
+            || self.page_size != self.initial_page_size
             || self.cmd_ascii != self.initial_cmd_ascii
             || self.style_rows.iter().any(|row| row.value != row.initial)
     }
@@ -314,13 +332,14 @@ impl Deployer {
         self.initial_word_assoc = self.word_assoc;
         self.initial_user_dict = self.user_dict;
         self.initial_spelling_hints = self.spelling_hints;
+        self.initial_page_size = self.page_size;
         self.initial_cmd_ascii = self.cmd_ascii;
     }
 
     /// 当前草稿指纹：变了说明用户又改了东西，需要（重新）排防抖。
     fn draft_fingerprint(&self) -> String {
         let mut out = format!(
-            "{:?}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
+            "{:?}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}",
             self.color_mode,
             self.scheme,
             self.dark_scheme,
@@ -331,6 +350,7 @@ impl Deployer {
             self.word_assoc,
             self.user_dict,
             self.spelling_hints,
+            self.page_size,
             self.cmd_ascii,
         );
         for row in &self.style_rows {
@@ -353,6 +373,9 @@ impl Deployer {
             || self.spelling_hints != self.initial_spelling_hints
         {
             flags |= hrime_ipc::APPLY_SCHEMA_TRANSLATOR;
+        }
+        if self.page_size != self.initial_page_size {
+            flags |= hrime_ipc::APPLY_SCHEMA_LIST;
         }
         (flags, switch_active)
     }
@@ -377,8 +400,7 @@ impl Deployer {
         };
 
         if let Err(err) = self.save_all() {
-            self.apply_failed = true;
-            self.status = format!("保存失败：{err}");
+            self.show_toast(format!("保存失败：{err}"), true);
             return;
         }
         self.mark_saved();
@@ -387,21 +409,87 @@ impl Deployer {
 
         if flags != 0 {
             if let Err(err) = system::apply_schema_custom(flags, switch_active) {
-                self.apply_failed = true;
-                self.status = format!("应用失败：{err}");
+                self.show_toast(format!("应用失败：{err}"), true);
                 return;
             }
         }
 
-        self.apply_failed = false;
-        self.status = if mode_changed {
-            format!("已切换到{switched_label}")
-        } else {
-            "更改已生效".to_string()
-        };
+        self.show_toast(
+            if mode_changed {
+                format!("已切换为{switched_label}")
+            } else {
+                "已应用更改".to_string()
+            },
+            false,
+        );
     }
 
-    /// 即改即生效状态机（在 `App::update` 与每帧 `ui` 末尾调用）。
+    fn show_toast(&mut self, text: String, is_error: bool) {
+        self.status = if text.chars().count() > 64 {
+            format!("{}…", text.chars().take(64).collect::<String>())
+        } else {
+            text
+        };
+        self.apply_failed = is_error;
+        let ms = if is_error { 3600 } else { 1800 };
+        self.toast_until = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    fn render_toast(&mut self, ui: &mut Ui<'_>, skin: Skin) {
+        let Some(until) = self.toast_until else {
+            return;
+        };
+        if Instant::now() >= until {
+            self.toast_until = None;
+            return;
+        }
+        let failed = self.apply_failed;
+        let text = self.status.clone();
+        let dot_color = if failed { skin.caution() } else { skin.success() };
+        ui.container(
+            Style::row()
+                .absolute()
+                .bottom(18.0)
+                .justify_self_center()
+                .h(38)
+                .px(18)
+                .items_center()
+                .gap(8)
+                .bg(skin.card())
+                .rounded(10.0)
+                .shadow(16.0, 4.0, skin.divider()),
+        )
+        .children(|ui| {
+            ui.container(Style::row().size(7, 7).rounded(3.5).bg(dot_color))
+                .children(|_| {});
+            ui.text(text).text_size(13).text_color(skin.t90());
+        });
+    }
+
+    fn export_logs_bundle(&mut self) {
+        let Some(dest) = system::pick_save_file(
+            "保存诊断日志",
+            &format!("HRime-Logs-{}.zip", system::timestamp()),
+            "ZIP 压缩包",
+            "zip",
+        ) else {
+            return;
+        };
+        let version = env!("CARGO_PKG_VERSION");
+        let info = format!(
+            "轻韵 HRime v{version}\r\n导出时间：{}\r\n日志目录：{}\r\n用户目录：{}\r\n",
+            system::timestamp(),
+            paths::log_dir().display(),
+            self.user_dir.display(),
+        );
+        let log_dir = paths::log_dir();
+        match hrime_core::log_bundle::export_logs(&log_dir, &dest, &info) {
+            Ok(n) => self.show_toast(format!("日志已保存（{n} 个文件）"), false),
+            Err(err) => self.show_toast(format!("保存日志失败：{err}"), true),
+        }
+    }
+
+    /// 自动应用状态机：防抖到点后落盘并下发到输入法。
     /// 只靠 `ui.request_repaint_after` 驱动防抖，不为每次点击起 sleeper 线程。
     fn process_auto_apply(&mut self) {
         let fp = self.draft_fingerprint();
@@ -556,6 +644,12 @@ impl Deployer {
                 &value,
             )?;
         }
+        if self.page_size != self.initial_page_size {
+            let text = std::fs::read_to_string(&default_file).unwrap_or_default();
+            let new_text =
+                custom_yaml::set_patch_value(&text, PAGE_SIZE_KEY, &self.page_size.to_string());
+            write_file(&default_file, &new_text).map_err(|err| err.to_string())?;
+        }
         Ok(())
     }
 
@@ -683,42 +777,6 @@ impl Deployer {
                     .w_fill()
                     .truncate();
             });
-        });
-    }
-
-    fn footer_bar<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
-        let busy = self.apply_at.is_some();
-        let dot_color = if self.apply_failed {
-            skin.caution()
-        } else if busy {
-            skin.primary()
-        } else {
-            skin.success()
-        };
-        let status = if self.status.is_empty() {
-            "即改即生效 · 修改自动保存并应用".to_string()
-        } else {
-            self.status.clone()
-        };
-
-        ui.container(
-            Style::row()
-                .w_fill()
-                .h(52)
-                .px(16)
-                .items_center()
-                .gap(10)
-                .bg(skin.card())
-                .rounded(kit::card_radius(skin)),
-        )
-        .children(|ui| {
-            ui.container(Style::row().size(8, 8).rounded(4).bg(dot_color))
-                .children(|_| {});
-            ui.text(status)
-                .text_size(12)
-                .text_color(skin.t50())
-                .w_fill()
-                .truncate();
         });
     }
 
@@ -921,7 +979,12 @@ impl Deployer {
                     }
                     if vertical {
                         ui.column().gap(4).children(|ui| {
-                            for (index, (candidate, comment)) in sample.iter().enumerate() {
+                            for (index, (candidate, comment)) in sample
+                                .iter()
+                                .cycle()
+                                .take(self.page_size as usize)
+                                .enumerate()
+                            {
                                 let label = label_format.replace("%s", &(index + 1).to_string());
                                 let comment = if show_comment { *comment } else { "" };
                                 preview_item(
@@ -938,7 +1001,12 @@ impl Deployer {
                         });
                     } else {
                         ui.row().gap(10).items_center().children(|ui| {
-                            for (index, (candidate, comment)) in sample.iter().enumerate() {
+                            for (index, (candidate, comment)) in sample
+                                .iter()
+                                .cycle()
+                                .take(self.page_size as usize)
+                                .enumerate()
+                            {
                                 let label = label_format.replace("%s", &(index + 1).to_string());
                                 let comment = if show_comment { *comment } else { "" };
                                 preview_item(
@@ -956,9 +1024,6 @@ impl Deployer {
                     }
                 });
             });
-            ui.text("预览随当前样式实时更新，所有修改自动保存并应用到输入法")
-                .text_size(12)
-                .text_color(skin.t50());
         });
     }
 
@@ -1019,6 +1084,21 @@ impl Deployer {
         ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
             kit::card(ui, skin).children(|ui| {
                 kit::section(ui, "排列与交互", skin);
+                kit::setting_row(ui, None, "候选词个数", "每页显示的候选数量", skin, |ui| {
+                    let options = [
+                        (3_i64, "3"),
+                        (4, "4"),
+                        (5, "5"),
+                        (6, "6"),
+                        (7, "7"),
+                        (8, "8"),
+                        (9, "9"),
+                    ];
+                    if let Some(v) = kit::segmented(ui, &options, self.page_size, false, skin) {
+                        self.page_size = v;
+                    }
+                });
+                kit::divider(ui, skin);
                 self.style_row(ui, "style/layout/type", skin);
                 kit::divider(ui, skin);
                 self.style_row(ui, "style/layout/align_type", skin);
@@ -1033,9 +1113,9 @@ impl Deployer {
                 self.style_row(ui, "style/show_comment", skin);
                 kit::divider(ui, skin);
                 let hints_desc = if self.style_value("style/show_comment") == "true" {
-                    "拼音方案显示候选拼音提示的音节位数，0 表示不提示"
+                    "拼音提示音节位数，0 为不提示"
                 } else {
-                    "需开启上方「显示候选注释」才会显示（拼音方案有效，0 表示不提示）"
+                    "需先开启显示候选注释，0 为不提示"
                 };
                 kit::setting_row(ui, None, "拼音提示位数", hints_desc, skin, |ui| {
                     slider_value(ui, &mut self.spelling_hints, 0, 8, "", 200.0);
@@ -1060,7 +1140,7 @@ impl Deployer {
                     ui,
                     None,
                     "命令行默认英文",
-                    "在 cmd、conhost、PowerShell（powershell/pwsh）和 Windows Terminal 中默认使用英文输入",
+                    "在命令行与终端窗口中默认使用英文",
                     self.cmd_ascii,
                     skin,
                     "cmd-ascii",
@@ -1076,16 +1156,16 @@ impl Deployer {
         match backup::export_backup(&self.user_dir, parent, &stamp) {
             Ok(target) => {
                 system::explore_folder(&target);
-                self.status = format!("已备份到 {}", target.display());
+                self.show_toast("备份完成，已打开所在目录".to_string(), false);
             }
-            Err(err) => self.status = format!("备份失败：{err}"),
+            Err(err) => self.show_toast(format!("备份失败：{err}"), true),
         }
     }
 
     fn confirm_restore(&mut self, dir: &Path) {
         let stamp = system::timestamp();
         match backup::restore_backup(dir, &self.user_dir, &stamp) {
-            Ok((safety, _count)) => {
+            Ok((_safety, _count)) => {
                 let page = self.page;
                 let waker = self.waker.clone();
                 *self = Deployer::load();
@@ -1094,16 +1174,11 @@ impl Deployer {
                 self.chrome_tries = 60;
                 self.reload_dicts();
                 match system::deploy() {
-                    Ok(()) => {
-                        self.status = format!(
-                            "已还原并自动生效（还原前数据备份在 {}）",
-                            safety.display()
-                        )
-                    }
-                    Err(err) => self.status = format!("已还原，但自动重载失败：{err}"),
+                    Ok(()) => self.show_toast("已还原并重新部署".to_string(), false),
+                    Err(err) => self.show_toast(format!("已还原，重载失败：{err}"), true),
                 }
             }
-            Err(err) => self.status = format!("还原失败：{err}"),
+            Err(err) => self.show_toast(format!("还原失败：{err}"), true),
         }
     }
 
@@ -1136,51 +1211,51 @@ impl Deployer {
 
     fn backup_selected_dict(&mut self) {
         let Some(dict) = self.selected_dict_name() else {
-            self.status = "请先选择一部用户词典".to_string();
+            self.show_toast("请先选择词典".to_string(), true);
             return;
         };
         match system::dict_backup(&dict) {
-            Ok(snapshot) => self.status = format!("已备份到 {}", snapshot.display()),
-            Err(err) => self.status = format!("备份失败：{err}"),
+            Ok(_) => self.show_toast("词典快照已备份到同步目录".to_string(), false),
+            Err(err) => self.show_toast(format!("备份失败：{err}"), true),
         }
     }
 
     fn restore_dict_snapshot(&mut self, path: &Path) {
         match system::dict_restore(path) {
             Ok(()) => {
-                self.status = format!("已从快照恢复：{}", path.display());
+                self.show_toast("已从快照恢复词典".to_string(), false);
                 self.pending_dict_restore = None;
             }
-            Err(err) => self.status = format!("恢复失败：{err}"),
+            Err(err) => self.show_toast(format!("恢复失败：{err}"), true),
         }
     }
 
     fn export_selected_dict(&mut self, path: &Path) {
         let Some(dict) = self.selected_dict_name() else {
-            self.status = "请先选择一部用户词典".to_string();
+            self.show_toast("请先选择词典".to_string(), true);
             return;
         };
         match system::dict_export(&dict, path) {
-            Ok(count) => self.status = format!("已导出 {count} 条到 {}", path.display()),
-            Err(err) => self.status = format!("导出失败：{err}"),
+            Ok(count) => self.show_toast(format!("已导出 {count} 条词条"), false),
+            Err(err) => self.show_toast(format!("导出失败：{err}"), true),
         }
     }
 
     fn import_selected_dict(&mut self, path: &Path) {
         let Some(dict) = self.selected_dict_name() else {
-            self.status = "请先选择一部用户词典".to_string();
+            self.show_toast("请先选择词典".to_string(), true);
             return;
         };
         match system::dict_import(&dict, path) {
-            Ok(count) => self.status = format!("已从 {} 导入 {count} 条", path.display()),
-            Err(err) => self.status = format!("导入失败：{err}"),
+            Ok(count) => self.show_toast(format!("已导入 {count} 条词条"), false),
+            Err(err) => self.show_toast(format!("导入失败：{err}"), true),
         }
     }
 
     fn sync_user_data(&mut self) {
         match system::sync_user_data() {
-            Ok(()) => self.status = "用户数据同步完成".to_string(),
-            Err(err) => self.status = format!("同步失败：{err}"),
+            Ok(()) => self.show_toast("用户数据同步完成".to_string(), false),
+            Err(err) => self.show_toast(format!("同步失败：{err}"), true),
         }
     }
 
@@ -1216,7 +1291,7 @@ impl Deployer {
                     ui,
                     None,
                     "词典快照",
-                    "在同步目录生成 <词典名>.userdb.txt 快照，或从快照文件恢复该词典",
+                    "备份快照到同步目录，或从快照文件恢复",
                     skin,
                     |ui| {
                         if kit::action_inline(ui, "备份快照", None, BtnKind::Primary, true, skin) {
@@ -1224,7 +1299,7 @@ impl Deployer {
                         }
                         if kit::action_inline(ui, "从快照恢复…", None, BtnKind::Regular, true, skin) {
                             if self.selected_dict_name().is_none() {
-                                self.status = "请先选择一部用户词典".to_string();
+                                self.show_toast("请先选择词典".to_string(), true);
                             } else if let Some(path) = system::pick_open_file(
                                 "选择要恢复的用户词典快照",
                                 "文本文件",
@@ -1238,7 +1313,7 @@ impl Deployer {
                 if let Some(path) = self.pending_dict_restore.clone() {
                     kit::notice_strip(
                         ui,
-                        &format!("确认用 {} 恢复所选词典？当前未保存的词频改动可能被覆盖。", path.display()),
+                        &format!("用 {} 恢复词典？当前词频可能被覆盖。", path.display()),
                         skin,
                     );
                     ui.row().w_fill().justify_end().gap(10).items_center().children(|ui| {
@@ -1256,7 +1331,7 @@ impl Deployer {
                     ui,
                     None,
                     "导入与导出文本",
-                    "每行一条词条的纯文本文件，方便编辑或合并外部词表",
+                    "纯文本词条文件，便于编辑与合并",
                     skin,
                     |ui| {
                         if kit::action_inline(ui, "导出文本…", None, BtnKind::Regular, true, skin) {
@@ -1270,12 +1345,12 @@ impl Deployer {
                                     self.export_selected_dict(&path);
                                 }
                             } else {
-                                self.status = "请先选择一部用户词典".to_string();
+                                self.show_toast("请先选择词典".to_string(), true);
                             }
                         }
                         if kit::action_inline(ui, "导入文本…", None, BtnKind::Regular, true, skin) {
                             if self.selected_dict_name().is_none() {
-                                self.status = "请先选择一部用户词典".to_string();
+                                self.show_toast("请先选择词典".to_string(), true);
                             } else if let Some(path) = system::pick_open_file(
                                 "选择要导入的词典文本",
                                 "文本文件",
@@ -1294,7 +1369,7 @@ impl Deployer {
                     ui,
                     None,
                     "用户数据同步",
-                    "将用户目录与同步目录中的词条和配置做双向合并",
+                    "与同步目录双向合并词典和配置",
                     skin,
                     |ui| {
                         if kit::action_inline(ui, "立即同步", None, BtnKind::Regular, true, skin) {
@@ -1307,7 +1382,7 @@ impl Deployer {
                     ui,
                     None,
                     "整机用户数据备份",
-                    "把全部用户词典、词频与方案设置复制到指定文件夹（不含 build 编译缓存），用于换机迁移",
+                    "备份词典、词频与配置（不含编译缓存）",
                     skin,
                     |ui| {
                         if kit::action_inline(ui, "导出备份…", None, BtnKind::Regular, true, skin) {
@@ -1347,41 +1422,94 @@ impl Deployer {
     fn about_page<'a>(&mut self, ui: &mut Ui<'a>, skin: Skin) {
         let install_dir = system::install_dir();
         let user_dir = self.user_dir.clone();
-        let log_dir = paths::log_dir();
+        let version = env!("CARGO_PKG_VERSION");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "ARM64"
+        } else if cfg!(target_arch = "x86_64") {
+            "x64"
+        } else {
+            "x86"
+        };
+
         ui.column().w_fill().gap(kit::GAP_SECTION).children(|ui| {
             kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "目录位置", skin);
-                folder_row(ui, "用户数据目录", "词典、方案与用户配置", &user_dir, skin);
-                kit::divider(ui, skin);
-                folder_row(ui, "程序安装目录", "输入法程序与共享数据文件", &install_dir, skin);
-                kit::divider(ui, skin);
-                folder_row(ui, "日志目录", "输入后台与界面日志输出位置", &log_dir, skin);
-            });
-
-            kit::card(ui, skin).children(|ui| {
-                kit::section(ui, "关于轻韵 HRime", skin);
-                let version = env!("CARGO_PKG_VERSION");
-                let arch = if cfg!(target_arch = "aarch64") {
-                    "ARM64"
-                } else if cfg!(target_arch = "x86_64") {
-                    "x64"
-                } else {
-                    "x86"
-                };
-                kit::setting_row(ui, None, "版本与架构", "", skin, |ui| {
-                    ui.text(format!("v{version} · {arch}"))
-                        .text_size(13)
-                        .text_color(skin.t60());
+                ui.container(Style::row().w_fill().items_center().gap(18)).children(|ui| {
+                    icons::brand_mark(ui, 60.0);
+                    ui.column().w_fill().gap(6).children(|ui| {
+                        ui.row().items_center().gap(10).children(|ui| {
+                            ui.text("轻韵 HRime")
+                                .text_size(22)
+                                .line_height(28)
+                                .text_color(skin.title());
+                            ui.container(
+                                Style::row()
+                                    .px(10)
+                                    .py(3)
+                                    .items_center()
+                                    .bg(skin.regular())
+                                    .rounded(6.0),
+                            )
+                            .children(|ui| {
+                                ui.text(format!("v{version} · {arch}"))
+                                    .text_size(12)
+                                    .text_color(skin.primary());
+                            });
+                        });
+                        ui.text("基于 Rime 的轻量五笔拼音输入法")
+                            .text_size(12)
+                            .text_color(skin.t60());
+                    });
                 });
                 kit::divider(ui, skin);
-                kit::setting_row(ui, None, "开源许可", "本项目 GPL-3.0 · 引擎 librime（BSD-3-Clause）· 界面 CPUI（Apache-2.0）", skin, |ui| {
-                    if kit::action_inline(ui, "项目主页", Some(icons::Glyph::External), BtnKind::Regular, true, skin) {
-                        system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime");
+                ui.row().w_fill().items_center().justify_between().children(|ui| {
+                    ui.text("许可证 GPL-3.0").text_size(12).text_color(skin.t50());
+                    ui.row().items_center().gap(10).children(|ui| {
+                        if kit::action_inline(ui, "许可协议", Some(icons::Glyph::Doc), BtnKind::Regular, true, skin) {
+                            system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime/blob/main/LICENSE.txt");
+                        }
+                        if kit::action_inline(ui, "开源仓库", Some(icons::Glyph::External), BtnKind::Primary, true, skin) {
+                            system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime");
+                        }
+                    });
+                });
+            });
+
+            kit::section(ui, "日志", skin);
+            kit::card(ui, skin).children(|ui| {
+                kit::setting_row(ui, Some(icons::Glyph::Folder), "日志文件", "查看运行日志或打包导出诊断文件", skin, |ui| {
+                    if kit::action_inline(ui, "查看日志", Some(icons::Glyph::Folder), BtnKind::Regular, true, skin) {
+                        let dir = paths::log_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        if !system::explore_folder(&dir) {
+                            self.show_toast("无法打开日志目录".to_string(), true);
+                        }
                     }
-                    if kit::action_inline(ui, "版本发布", None, BtnKind::Regular, true, skin) {
+                    if kit::action_inline(ui, "保存日志", Some(icons::Glyph::Doc), BtnKind::Regular, true, skin) {
+                        self.export_logs_bundle();
+                    }
+                });
+            });
+
+            kit::section(ui, "相关链接", skin);
+            kit::card(ui, skin).children(|ui| {
+                kit::setting_row(ui, Some(icons::Glyph::Warn), "问题反馈", "提交问题与建议", skin, |ui| {
+                    if kit::action_inline(ui, "打开", Some(icons::Glyph::External), BtnKind::Regular, true, skin) {
+                        system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime/issues");
+                    }
+                });
+                kit::divider(ui, skin);
+                kit::setting_row(ui, Some(icons::Glyph::Panel), "版本发布", "更新日志与安装包下载", skin, |ui| {
+                    if kit::action_inline(ui, "打开", Some(icons::Glyph::External), BtnKind::Regular, true, skin) {
                         system::open_target("https://github.com/PanDaDaTech/Hydrogen-Rime/releases");
                     }
                 });
+            });
+
+            kit::section(ui, "目录位置", skin);
+            kit::card(ui, skin).children(|ui| {
+                folder_row(ui, "用户数据目录", "词典、方案与用户配置", &user_dir, skin);
+                kit::divider(ui, skin);
+                folder_row(ui, "程序安装目录", "输入法程序与共享数据文件", &install_dir, skin);
             });
         });
     }
@@ -1609,7 +1737,7 @@ impl App for Deployer {
                         }
                     });
 
-                    // 右侧：页头 + 滚动内容 + 固定状态栏
+                    // 右侧：页头与滚动内容，应用结果用短暂悬浮提示反馈
                     ui.container(Style::column().w_fill().h_fill().gap(kit::GAP_SECTION))
                         .children(|ui| {
                             self.page_header(ui, self.page, skin);
@@ -1637,7 +1765,7 @@ impl App for Deployer {
                             if reset_scroll {
                                 ui.set_scroll_offset(&scroll_resp, 0.0);
                             }
-                            self.footer_bar(ui, skin);
+                            self.render_toast(ui, skin);
                         });
                 });
             });
@@ -1645,6 +1773,9 @@ impl App for Deployer {
         self.process_auto_apply();
         if self.apply_at.is_some() {
             ui.request_repaint_after(Duration::from_millis(40));
+        }
+        if self.toast_until.is_some() {
+            ui.request_repaint_after(Duration::from_millis(80));
         }
 
         // 最小化/关闭必须在当前 ui() 帧内执行，不能延迟到 App::update。
@@ -1671,7 +1802,7 @@ fn show_help() {
             text.encode_utf16().chain(std::iter::once(0)).collect()
         };
         let message = wide(
-            "用法：HRimeDeployer.exe [选项]\n             /? 或 /help\t- 显示本帮助\n             /deploy\t\t- 重新部署\n             /dict\t\t- 打开词典与备份页\n             /sync\t\t- 同步用户数据",
+            "HRimeDeployer.exe [选项]\n\n  /deploy    重新部署\n  /dict      打开词典与备份页\n  /about     打开关于页\n  /sync      同步用户数据",
         );
         let caption = wide("轻韵 HRime 设置");
         unsafe {

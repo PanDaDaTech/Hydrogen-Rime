@@ -797,18 +797,17 @@ void Toolbar::Show() {
     if (!Create())
       return;
   }
-  if (visible_)
-    return;
   PushState();
   UiApi& api = GetUiApi();
   if (api.toolbar_show)
     api.toolbar_show(handle_);
+  if (!visible_)
+    LogUi(L"toolbar show requested");
   visible_ = true;
-  LogUi(L"toolbar show requested");
 }
 
 void Toolbar::Hide() {
-  if (!handle_ || !visible_)
+  if (!handle_)
     return;
   UiApi& api = GetUiApi();
   if (api.toolbar_hide)

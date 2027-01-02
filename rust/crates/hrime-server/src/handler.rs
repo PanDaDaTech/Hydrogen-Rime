@@ -353,8 +353,10 @@ impl Handler {
         let current = hrime_core::schemas::read_schema_list(&text);
         let next = mode.plan_ids(&current);
         if current == next {
+            crate::log_line!("switch_schema_mode: unchanged {current:?}");
             return;
         }
+        crate::log_line!("switch_schema_mode: {current:?} -> {next:?}");
         let updated = hrime_core::schemas::write_schema_list(&text, &next);
         if let Err(err) = std::fs::create_dir_all(&user_dir).and_then(|_| std::fs::write(&path, updated)) {
             crate::log_line!("switch_schema_mode write failed: {err}");
@@ -526,7 +528,10 @@ impl Handler {
                         return (0, self.respond(request.l_param).unwrap_or_default());
                     }
                     hrime_ipc::TRAY_MENU_TOGGLE_ASCII_PUNCT => {
-                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        let mut ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        if !self.sessions.contains_key(&ipc_id) {
+                            ipc_id = self.active;
+                        }
                         if let Some(rime_session) = self.session_rime(ipc_id) {
                             let cur = self
                                 .rime
@@ -538,7 +543,10 @@ impl Handler {
                         return (0, self.respond(ipc_id).unwrap_or_default());
                     }
                     hrime_ipc::TRAY_MENU_TOGGLE_FULL_SHAPE => {
-                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        let mut ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        if !self.sessions.contains_key(&ipc_id) {
+                            ipc_id = self.active;
+                        }
                         if let Some(rime_session) = self.session_rime(ipc_id) {
                             let cur = self
                                 .rime
@@ -553,7 +561,10 @@ impl Handler {
                     | hrime_ipc::TRAY_MENU_FULL_SHAPE
                     | hrime_ipc::TRAY_MENU_CHINESE_PUNCT
                     | hrime_ipc::TRAY_MENU_ENGLISH_PUNCT => {
-                        let ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        let mut ipc_id = if request.l_param != 0 { request.l_param } else { self.active };
+                        if !self.sessions.contains_key(&ipc_id) {
+                            ipc_id = self.active;
+                        }
                         let (option, value) = match request.w_param {
                             hrime_ipc::TRAY_MENU_HALF_SHAPE => ("full_shape", false),
                             hrime_ipc::TRAY_MENU_FULL_SHAPE => ("full_shape", true),

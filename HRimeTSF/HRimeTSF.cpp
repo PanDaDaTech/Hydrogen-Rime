@@ -575,8 +575,6 @@ STDMETHODIMP HRimeTSF::OnSetThreadFocus() {
 STDMETHODIMP HRimeTSF::OnKillThreadFocus() {
   TSFLog("kill-thread-focus this=%p", (void*)this);
   _toolbar_focus = false;
-  if (_toolbar)
-    _toolbar->Hide();
   _AbortComposition();
   return S_OK;
 }

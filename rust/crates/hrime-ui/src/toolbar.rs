@@ -146,8 +146,10 @@ impl ToolbarShared {
             let mut state = self.lock();
             state.callbacks.remove(&id);
             if state.visible_owner == Some(id) {
-                state.visible_owner = None;
-                state.visible = false;
+                state.visible_owner = state.callbacks.keys().min().copied();
+                if state.visible_owner.is_none() {
+                    state.visible = false;
+                }
             }
         }
         self.wake();
@@ -325,9 +327,10 @@ impl ToolbarApp {
             let phys_w = (wr.right - wr.left).max(1);
             let phys_h = (wr.bottom - wr.top).max(1);
             let scale = (phys_h as f32 / WIN_H).max(0.5);
-            let margin_x = (16.0 * scale) as i32;
-            let margin_y = (12.0 * scale) as i32;
-            (info.work.right - phys_w - margin_x, info.work.bottom - phys_h - margin_y)
+            let margin_x = (18.0 * scale) as i32;
+            let margin_y = (16.0 * scale) as i32;
+            let bottom_limit = work_bottom_limit(&info, scale);
+            (info.work.right - phys_w - margin_x, bottom_limit - phys_h - margin_y)
         }
     }
 
@@ -490,7 +493,6 @@ impl App for ToolbarApp {
         if visible != self.shown {
             if visible {
                 app.show_window(Window::MAIN);
-                self.positioned = false;
             } else {
                 app.hide_window(Window::MAIN);
             }
@@ -643,8 +645,9 @@ impl App for ToolbarApp {
                     if x + phys_w > info.work.right {
                         x = info.work.right - phys_w;
                     }
-                    if y + phys_h > info.work.bottom {
-                        y = info.work.bottom - phys_h;
+                    let bottom_limit = work_bottom_limit(&info, (phys_h as f32 / WIN_H).max(0.5));
+                    if y + phys_h > bottom_limit {
+                        y = bottom_limit - phys_h;
                     }
                 }
                 unsafe {
@@ -671,6 +674,9 @@ impl App for ToolbarApp {
                 && !popup_menu_foreground()
             {
                 unsafe {
+                    if IsWindowVisible(hwnd) == 0 {
+                        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    }
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
@@ -678,12 +684,22 @@ impl App for ToolbarApp {
                         0,
                         0,
                         0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 self.last_topmost_assert = Some(Instant::now());
             }
         }
+    }
+}
+
+/// 工作区下沿：若任务栏未上报工作区（如部分精简系统），按 48 逻辑像素预估任务栏高度避开。
+#[cfg(windows)]
+fn work_bottom_limit(info: &MonitorInfo, scale: f32) -> i32 {
+    if info.work.bottom < info.monitor.bottom {
+        info.work.bottom
+    } else {
+        info.monitor.bottom - (48.0 * scale) as i32
     }
 }
 
@@ -764,16 +780,15 @@ fn draw_full_shape_icon(
     }
 }
 
-/// 软键盘：圆角键盘体（12.0×10.8）+ 上两行各四键与底行「小键 + 长空格」键位（透底色）。
+/// 软键盘：镂空键盘外框 + 顶行四键与底行「小键 + 空格长键」。
 fn draw_keyboard_icon(p: &mut Painter<'_>, cx: f32, cy: f32, color: Color, key_bg: Color) {
-    p.rounded(Rect::new(cx - 6.0, cy - 5.4, 12.0, 10.8), 1.6, color);
-    for row_y in [-3.7, -1.05] {
-        for col_x in [-4.5, -2.05, 0.4, 2.85] {
-            p.rounded(Rect::new(cx + col_x, cy + row_y, 1.75, 2.05), 0.3, key_bg);
-        }
+    p.rounded(Rect::new(cx - 6.5, cy - 4.6, 13.0, 9.2), 1.8, color);
+    p.rounded(Rect::new(cx - 5.15, cy - 3.25, 10.3, 6.5), 0.9, key_bg);
+    for dx in [-3.85, -1.3, 1.3, 3.85] {
+        p.rounded(Rect::new(cx + dx - 0.725, cy - 2.375, 1.45, 1.45), 0.25, color);
     }
-    p.rounded(Rect::new(cx - 4.5, cy + 1.65, 1.75, 2.05), 0.3, key_bg);
-    p.rounded(Rect::new(cx - 2.05, cy + 1.65, 6.65, 2.05), 0.3, key_bg);
+    p.rounded(Rect::new(cx - 4.45, cy + 0.9, 1.45, 1.45), 0.25, color);
+    p.rounded(Rect::new(cx - 2.35, cy + 0.9, 6.8, 1.45), 0.25, color);
 }
 
 /// 用内嵌裁剪 MiSans 画标点图标：中文仿 Sogou 左上 `。` + 右下 `，` 错位布局，英文为错位 `.` + `,`。
@@ -837,11 +852,13 @@ const SWP_NOMOVE: u32 = 0x0002;
 #[cfg(windows)]
 const SWP_NOZORDER: u32 = 0x0004;
 #[cfg(windows)]
-const SWP_NOREDRAW: u32 = 0x0008;
-#[cfg(windows)]
 const SWP_NOACTIVATE: u32 = 0x0010;
 #[cfg(windows)]
 const SWP_FRAMECHANGED: u32 = 0x0020;
+#[cfg(windows)]
+const SWP_SHOWWINDOW: u32 = 0x0040;
+#[cfg(windows)]
+const SW_SHOWNOACTIVATE: i32 = 4;
 #[cfg(windows)]
 const HWND_TOPMOST: *mut c_void = -1isize as *mut c_void;
 
@@ -875,6 +892,8 @@ struct MonitorInfo {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut WinRect) -> i32;
+    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
     fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
     fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
     fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;

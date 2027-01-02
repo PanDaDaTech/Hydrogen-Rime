@@ -109,12 +109,11 @@ jobs:
       boost_version: 1.84.0
       BOOST_ROOT: ${{ github.workspace }}\deps\boost_1_84_0
       SDKVER: 10.0.19041.0
-      # 日常 push 只编 x64（约省一半编译量）；打 tag 或手动触发时才出全量
-      # 三个架构的安装包（X64 / X86 / Arm64）。
-      HRIME_X64_ONLY: ${{ github.ref_type != 'tag' && !(github.ref == 'refs/heads/rust-cpui' && github.event_name == 'workflow_dispatch') && '1' || '' }}
+      # 日常 push 只编 msbuild x64 基础包；打 tag 或手动触发才编全架构与双变体。
+      HRIME_X64_ONLY: ${{ (github.event_name != 'workflow_dispatch' && github.ref_type != 'tag') && '1' || '' }}
     strategy:
       matrix:
-        variant: [msbuild, xmake]
+        variant: ${{ (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && fromJSON('["msbuild","xmake"]') || fromJSON('["msbuild"]') }}
     steps:
       - name: Checkout last commit
         uses: actions/checkout@v5

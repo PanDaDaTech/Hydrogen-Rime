@@ -443,11 +443,7 @@ void HRimeTSF::_SyncToolbar() {
   }
   _toolbar->Update(_status.ascii_mode, _status.ascii_punct, _status.full_shape,
                    _cand->style());
-  if (_toolbar_focus) {
-    _toolbar->Show();
-  } else {
-    _toolbar->Hide();
-  }
+  _toolbar->Show();
 }
 
 void HRimeTSF::_DestroyToolbar() {
@@ -471,12 +467,11 @@ static void MenuAppendSep(HMENU menu) {
 static void MenuAppendItem(HMENU menu,
                            UINT id,
                            LPCWSTR text,
-                           bool checked,
-                           bool radio = false) {
+                           bool checked) {
   MENUITEMINFOW mii = {};
   mii.cbSize = sizeof(mii);
   mii.fMask = MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_STRING;
-  mii.fType = radio ? MFT_RADIOCHECK : MFT_STRING;
+  mii.fType = MFT_STRING;
   mii.fState = checked ? MFS_CHECKED : MFS_UNCHECKED;
   mii.wID = id;
   mii.dwTypeData = (LPWSTR)text;
@@ -526,7 +521,8 @@ static int ReadSchemaModeForMenu() {
   size_t lineStart = content.rfind('\n', listPos);
   lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
   size_t schemaIndent = listPos - lineStart;
-  size_t pos = lineStart;
+  size_t pos = content.find('\n', listPos);
+  pos = (pos == std::string::npos) ? content.size() : pos + 1;
   bool hasWubi = false, hasOther = false, any = false;
   while (pos < content.size()) {
     size_t end = content.find('\n', pos);
@@ -590,8 +586,40 @@ static void AddDriveRoot(std::vector<std::wstring>& roots, const std::wstring& d
   roots.push_back(root);
 }
 
-// PE（KuerPE）下在系统盘/工具盘浅层查找 FreeVK.exe：根目录、常见工具目录及一层 FreeVK 子目录。
+static bool LaunchExe(const std::wstring& path,
+                      const std::wstring& workDir,
+                      long& detail) {
+  HINSTANCE h = ShellExecuteW(NULL, L"open", path.c_str(), NULL,
+                              workDir.empty() ? NULL : workDir.c_str(),
+                              SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(h) > 32) {
+    detail = 0;
+    return true;
+  }
+  // 精简系统 ShellExecute 失败时用 CreateProcess 兜底。
+  std::vector<wchar_t> cmd(path.begin(), path.end());
+  cmd.push_back(0);
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {};
+  if (CreateProcessW(NULL, cmd.data(), NULL, NULL, FALSE, 0, NULL,
+                     workDir.empty() ? NULL : workDir.c_str(), &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    detail = 1;
+    return true;
+  }
+  detail = (long)GetLastError();
+  return false;
+}
+
+// 优先 KuerPE 固定路径，再查各固定盘常见工具目录。
 static std::wstring FindFreeVkExe() {
+  const std::wstring fixed =
+      L"X:\\Program Files\\SOFT\\FreeVK\\FreeVK.exe";
+  if (FileExistsNormal(fixed))
+    return fixed;
+
   std::vector<std::wstring> roots;
   wchar_t sysDrive[16] = {0};
   if (GetEnvironmentVariableW(L"SystemDrive", sysDrive, 16) > 0)
@@ -616,6 +644,7 @@ static std::wstring FindFreeVkExe() {
       L"Tool\\FreeVK.exe",
       L"Program Files\\FreeVK.exe",
       L"Program Files\\FreeVK\\FreeVK.exe",
+      L"Program Files\\SOFT\\FreeVK\\FreeVK.exe",
       L"Program Files (x86)\\FreeVK.exe",
       L"Program Files (x86)\\FreeVK\\FreeVK.exe",
       L"Windows\\FreeVK.exe",
@@ -655,11 +684,14 @@ static std::wstring FindFreeVkExe() {
 void HRimeTSF::_ShowToolbarContextMenu() {
   HMENU menu = CreatePopupMenu();
   HMENU quickMenu = CreatePopupMenu();
-  if (!menu || !quickMenu) {
+  HMENU helpMenu = CreatePopupMenu();
+  if (!menu || !quickMenu || !helpMenu) {
     if (menu)
       DestroyMenu(menu);
     if (quickMenu)
       DestroyMenu(quickMenu);
+    if (helpMenu)
+      DestroyMenu(helpMenu);
     return;
   }
 
@@ -677,12 +709,13 @@ void HRimeTSF::_ShowToolbarContextMenu() {
   MenuAppendSep(menu);
 
   int mode = ReadSchemaModeForMenu();
-  MenuAppendItem(menu, ID_HRIMETRAY_MODE_WUBI, L"纯五笔(&W)", mode == 1, true);
-  MenuAppendItem(menu, ID_HRIMETRAY_MODE_MIXED, L"五笔拼音混输(&X)", mode == 2, true);
-  MenuAppendItem(menu, ID_HRIMETRAY_MODE_PINYIN, L"纯拼音(&Q)", mode == 0, true);
+  MenuAppendItem(menu, ID_HRIMETRAY_MODE_WUBI, L"纯五笔(&W)", mode == 1);
+  MenuAppendItem(menu, ID_HRIMETRAY_MODE_MIXED, L"五笔拼音混输(&X)", mode == 2);
+  MenuAppendItem(menu, ID_HRIMETRAY_MODE_PINYIN, L"纯拼音(&Q)", mode == 0);
   MenuAppendSep(menu);
 
-  MenuAppendItem(menu, ID_HRIMETRAY_ABOUT, L"帮助(&H)", false);
+  MenuAppendItem(helpMenu, ID_HRIMETRAY_ABOUT, L"关于(&A)", false);
+  MenuAppendSubmenu(menu, helpMenu, L"帮助(&H)");
 
   HWND owner = _GetFocusedContextWindow();
   if (!owner || !IsWindow(owner))
@@ -719,7 +752,7 @@ void HRimeTSF::_HandleToolbarMenuCommand(UINT wID) {
 void HRimeTSF::_HandleToolbarAction(int action) {
   TSFLog("toolbar action=%d ascii=%d punct=%d full=%d", action,
          (int)_status.ascii_mode, (int)_status.ascii_punct, (int)_status.full_shape);
-  if (action >= 1 && action <= 6 && !_toolbar_focus)
+  if (action < 1 || action > 6)
     return;
   switch (action) {
     case 1:
@@ -736,52 +769,36 @@ void HRimeTSF::_HandleToolbarAction(int action) {
       _HandleLangBarMenuSelect(ID_HRIMETRAY_SETTINGS);
       break;
     case 5: {
-      // 软键盘优先级：安装目录 HKeyboard.exe -> WinPE 下自动识别 FreeVK.exe -> 系统 OSK.exe。
       std::wstring root = _GetRootDir();
       while (!root.empty() && (root.back() == L'\\' || root.back() == L'/'))
         root.pop_back();
       std::thread([root]() {
         bool launched = false;
+        long detail = 0;
         if (!root.empty()) {
           std::wstring hkPath = root + L"\\HKeyboard.exe";
-          if (FileExistsNormal(hkPath)) {
-            HINSTANCE h = ShellExecuteW(NULL, L"open", hkPath.c_str(), NULL,
-                                        root.c_str(), SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(h) > 32) {
-              launched = true;
-            }
-            TSFLog("soft keyboard HKeyboard launch=%d ret=%d", (int)launched,
-                   (int)(INT_PTR)h);
-          }
+          if (FileExistsNormal(hkPath))
+            launched = LaunchExe(hkPath, root, detail);
+          TSFLog("soft keyboard HKeyboard ok=%d detail=%ld", (int)launched, detail);
         }
-        if (!launched && IsWinPE()) {
+        if (!launched) {
           std::wstring freeVk = FindFreeVkExe();
           if (!freeVk.empty()) {
             std::wstring workDir = freeVk.substr(0, freeVk.find_last_of(L"\\/"));
-            HINSTANCE h = ShellExecuteW(NULL, L"open", freeVk.c_str(), NULL,
-                                        workDir.c_str(), SW_SHOWNORMAL);
-            if (reinterpret_cast<INT_PTR>(h) > 32)
-              launched = true;
-            TSFLog("soft keyboard FreeVK path=%ls launch=%d ret=%d", freeVk.c_str(),
-                   (int)launched, (int)(INT_PTR)h);
+            launched = LaunchExe(freeVk, workDir, detail);
+            TSFLog("soft keyboard FreeVK path=%ls ok=%d detail=%ld",
+                   freeVk.c_str(), (int)launched, detail);
           } else {
-            TSFLog("soft keyboard FreeVK not found on system drives");
+            TSFLog("soft keyboard FreeVK not found");
           }
         }
         if (!launched) {
           wchar_t sysDir[MAX_PATH] = {0};
-          std::wstring oskPath;
+          std::wstring oskPath = L"osk.exe";
           if (GetSystemDirectoryW(sysDir, MAX_PATH) > 0)
             oskPath = std::wstring(sysDir) + L"\\osk.exe";
-          HINSTANCE h = ShellExecuteW(NULL, L"open",
-                                      oskPath.empty() ? L"osk.exe" : oskPath.c_str(),
-                                      NULL, NULL, SW_SHOWNORMAL);
-          TSFLog("soft keyboard fallback OSK ret=%d", (int)(INT_PTR)h);
-          if (reinterpret_cast<INT_PTR>(h) <= 32) {
-            HINSTANCE h2 = ShellExecuteW(NULL, L"open", L"osk.exe", NULL, NULL,
-                                         SW_SHOWNORMAL);
-            TSFLog("soft keyboard bare OSK ret=%d", (int)(INT_PTR)h2);
-          }
+          launched = LaunchExe(oskPath, L"", detail);
+          TSFLog("soft keyboard OSK ok=%d detail=%ld", (int)launched, detail);
         }
       }).detach();
       break;

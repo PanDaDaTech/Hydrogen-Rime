@@ -13,7 +13,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 | `hrime-rime` | 原 C++ `Configurator` / 算法服务里的 librime 调用 | 运行期动态加载 `rime.dll`：部署、同步、词典操作；会话/按键/上下文/状态/开关 |
 | `hrime-server` | 原 C++ `HRimeServer` + `RimeWithHRime`（C++ 工程已删除） | 已在迁移：管道服务循环、会话与按键主路径的请求处理、配置与 schema → `UIStyle`、托盘图标与菜单、部署进度的 Windows 通知；未迁移：候选窗窗口（服务端不再自绘） |
 | `hrime-ui` | `HRimeUI`（候选窗 + 悬浮工具栏） | 编成 `cdylib`（`hrime_ui.dll`）导出 C ABI；CPUI 共享单宿主事件循环 `host.rs`（`hrime-ui-host`）多窗口托管候选窗（横/竖排、预编辑/辅助、注释、分页、点击/滚轮/悬停回调、自动隐藏、阴影圆角）与悬浮工具栏，避免多 EventLoop 互抢导致候选窗建不出 HWND；C++ `HRimeUI` 已改成薄胶水并按进程架构加载 DLL |
-| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件，即改即生效（防抖落盘 + 样式热重载 + select_schema 直切），底部固定状态栏显示应用结果；词典与同步操作直接调 librime；支持 `/deploy`（供安装器与 PE 初始化脚本调用）、`/sync`、`/dict`、`/about`、`/?`（或 `/help`）命令行 |
+| `hrime-deployer` | 设置窗口（原 C++ `HRimeDeployer` 工程已删除） | 6 个导航页（外观 / 输入 / 候选窗 / 高级 / 词典与备份 / 关于），无边框自绘标题栏 + PanDa 令牌组件；防抖自动落盘应用（样式热重载 + select_schema 直切），悬浮 toast 反馈结果，无常驻状态底栏；候选窗页含候选词个数（`menu/page_size`，3–9）与悬浮工具栏模式；关于页含品牌/许可证、日志查看与 ZIP 诊断包导出、相关链接；词典与同步直接调 librime；支持 `/deploy`、`/sync`、`/dict`、`/about`、`/?` 命令行 |
 
 ## 外观页目前接了什么
 
@@ -28,7 +28,7 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 ## 输入 / 候选窗 / 更多选项
 
-- 样式键表在 `hrime-core/src/style.rs`（13 个键，含外观页的悬浮工具栏三档 `style/toolbar_mode`：`auto` 自动（PE）/ `always` 始终显示 / `never` 关闭；`hover_type` 与宽高上下限
+- 样式键表在 `hrime-core/src/style.rs`（13 个键，含外观页的悬浮工具栏三档 `style/toolbar_mode`（位于候选窗页）：`auto` 自动 / `always` 始终显示 / `never` 关闭；`hover_type` 与宽高上下限
   `min_width` / `max_width` / `min_height` / `max_height` 已连同「按程序固定方案」
   `app_schemas` 一起移除，服务端同步删除 `app_schemas` 读取与应用逻辑）：布尔 → 开关，
   枚举 → `segmented`，整数 → `slider`，文本 → `text_input`。
@@ -36,11 +36,11 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
   `schema_list`（混输时 `SchemaMode::plan_ids` 保留用户已有的方案顺序）；词语补全只写两个方案的
   `translator/enable_word_completion`（不连写 `enable_completion`）；
   用户词频写 `translator/enable_user_dict`；内联编码、编码显示方式、标点配对、托盘图标。
-- 候选窗页：排列方向、行内对齐、滚轮翻页、显示候选注释、拼音提示位数
+- 候选窗页：候选词个数（`menu/page_size`，3–9，写 `default.custom.yaml` 后随 `APPLY_SCHEMA_LIST` 热应用）、悬浮工具栏、排列方向、行内对齐、滚轮翻页、显示候选注释、拼音提示位数
   （`rime_mint` 的 `translator/spelling_hints`，0–8）、序号格式、标记文本、候选缩写长度。
 - 高级页：增强定位、命令行默认英文（写
   `app_options/{cmd.exe,conhost.exe,WindowsTerminal.exe,powershell.exe,pwsh.exe}/ascii_mode`）。
-- 即改即生效（无手动保存 / 放弃更改按钮，纯 UI 定时重绘防抖，无后台编译 worker 线程）：
+- 自动保存应用与悬浮提示（无手动保存按钮、无常驻状态底栏，结果用底部悬浮胶囊提示显示约 1.8s，失败 3.6s；纯 UI 定时重绘防抖）：
   1. **防抖驱动**：草稿指纹变化后安排 `apply_at`（输入方案切换 30ms，其它改动 300ms），`ui()` 里用 `ui.request_repaint_after(40ms)` 驱动 `update` 到点执行；在到期前改回原值则直接撤销本次应用。
   2. **纯样式、`app_options` 与内联编码**：同步写 `hrime.custom.yaml` 后发 IPC `HRIME_IPC_RELOAD_STYLE`（`0x8012`）调服务端 `reload_style()` 重算 `base_style` 与各会话样式（只同步本次变化的 `app_options`），不清会话、不重启 librime。
   3. **输入方案与方案级开关**：写盘落盘后发新 IPC `HRIME_IPC_APPLY_SCHEMA`（`0x8013`），由**服务端进程自身**拿 `HRimeDeployerMutex`（`ExclusiveGuard`，不进维护模式）同步调 `deploy_config_files` 合并对应 YAML（只按时间戳合并，不重编词库），随后对现有会话直接 `RimeSelectSchema`（上游 `session->ApplySchema(new Schema(id))`，从磁盘构造 Schema 套用到该会话）：切方案时切到 `default.custom.yaml` 的 `schema_list[0]` 并更新 `last_schema_id` 与托盘图标；仅改翻译开关时保留各会话当前方案重套一次以刷新配置。设置端不在线兜底时才在本地拿互斥锁合并 YAML，不走 `Session::acquire` 维护会话。
@@ -55,10 +55,12 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 
 - 用户词典：直接扫用户目录的 `*.userdb` 目录；备份/恢复/导出/导入/同步沿用
   旧窗口行为（`sync/<词典名>.userdb.txt` 快照、文本导出导入）。
-- 关于页：只保留「目录位置」（用户数据 / 安装 / 日志文件夹）与版本、架构、开源许可、
-  主页/发布页链接；原「算法服务」卡（重新部署、重启服务、退出服务）已整张移除。
-  用户侧不再暴露「算法服务」与「重新部署」概念（参考清风输入法 WindInput 的可视化即时生效、
-  后台自动托管思路），底层 `HRimeServer.exe` 与安装器 `/deploy` 初始化链路仍保留。
+- 关于页（对齐 PanDaPE-Maker）：品牌卡（60×60 品牌标、名称、版本/架构 chip、标语、
+  许可证与「许可协议 / 开源仓库」按钮）→「日志」卡（`查看日志` 打开日志目录，`保存日志`
+  调 `system::pick_save_file` 选路径并调 `hrime-core/src/log_bundle.rs` 导出纯 std store-only
+  ZIP：最近最多 12 个 `.log/.txt` 各取末尾 512 KiB 加 `HRime_说明.txt`）→「相关链接」卡
+  （问题反馈 `/issues`、版本发布 `/releases`）→「目录位置」卡（用户数据目录与安装目录）。
+  词典页的备份/恢复/导入导出/同步等操作结果统一走悬浮 toast，不再写底栏状态。
 - **librime 接入**：部署与用户词典读写不再调用旧版 `HRimeDeployer.exe`，而是
   `hrime-rime` 在运行期 `LoadLibrary` 程序目录（或仓库 `output/`）的 `rime.dll`，
   通过 `rime_get_api` 拿函数表，按 `rime_api.h` / `rime_levers_api.h` 调用
@@ -147,12 +149,16 @@ TSF（`HRimeTSF`）与 `librime` 保持 C++，不在这个工作区的迁移范�
 - `toolbar.rs` 与 `host.rs`：悬浮工具栏与候选窗共用 `hrime-ui-host` 单事件循环（`cpui::run_in_background` + 命名 `Window`，
   `AppControl::run_child_window` 重映射子 App 的 `Window::MAIN`、子 `quit()` 只关子窗口），候选窗分层位图绘制与 owner/Z 序逻辑不变。
   工具栏为进程内单例（卡片 124×24 逻辑像素，5 段各 24 宽），图标文字取 `text_color`、悬停 `hilited_back_color`，保留紫渐变 logo，
-  月相用实心圆加底色内圆覆盖画月牙；显示期间每 800ms 节流重申 `HWND_TOPMOST` 防遮挡。多 TSF 句柄共享状态，`visible_owner` 防非焦点
-  实例误 Hide，动作回调只发给 `visible_owner`（不广播）。左键动作 `1`–`5` 不变；右键发动作 `6`，C++ `_ShowToolbarContextMenu`
-  弹原生 `TrackPopupMenuEx` 菜单：设置属性（`40008`）、快速切换子菜单（半/全角 `40019`/`40020` 与中文/英文标点 `40021`/`40022`
-  显式 `set_option`）、隐藏状态栏（本地隐藏并恢复 TSF 图标）、纯五笔/五笔拼音混输/纯拼音（`40023`–`40025` 写 `default.custom.yaml`
-  后 `apply_schema_custom` 热切换并勾选当前模式）、帮助（`40026` 启动 deployer `/about` 直跳关于页）。软键盘动作 `5` 在后台线程按
-  `HKeyboard.exe` → WinPE 系统盘/固定盘浅层 `FreeVK.exe` → `OSK.exe` 顺序尝试并记录日志。
+  月相用实心圆覆盖画月牙；软键盘图标改为镂空键盘外框（外框实心色 + 底色内腔 + 顶行四键 + 底行小键与长空格）。
+  默认位置在右下角任务栏上方（`work_bottom_limit`：工作区未排除任务栏时按 48 逻辑像素预估任务栏高度，右边距 18、下边距 16），
+  跨隐藏/再显示保留已拖拽位置。多 TSF 句柄共享状态：`visible_owner` 句柄销毁时移交给剩余最小句柄而非直接隐藏；C++ `Toolbar::Show/Hide`
+  不再用本地 `visible_` 短路 IPC；`OnKillThreadFocus` 与 `_SyncToolbar` 不再因焦点离开文本框而隐藏常驻工具栏。显示期间每 800ms 节流检查
+  `IsWindowVisible`（不可见则 `SW_SHOWNOACTIVATE` 唤出）并带 `SWP_SHOWWINDOW` 重申 `HWND_TOPMOST`。
+  右键原生菜单：设置属性（`40008`）、快速切换子菜单（半/全角与中文/英文标点）、隐藏状态栏、纯五笔/五笔拼音混输/纯拼音（`40023`–`40025`
+  写 `default.custom.yaml` 后 `apply_schema_custom` 热切换，普通 `MFT_STRING` + `MFS_CHECKED` 勾号标注当前模式，`ReadSchemaModeForMenu`
+  从 `schema_list:` 下一行起扫避免首行误判返回 -1）、帮助子菜单（内含 `关于(&A)`，`40026` 启动 deployer `/about`）。
+  软键盘动作 `5` 不再要求焦点在输入框（`1`–`6` 范围校验即可），后台线程按 `HKeyboard.exe` → 固定 `X:\Program Files\SOFT\FreeVK\FreeVK.exe`
+  → 各盘浅层 `FreeVK.exe` → `OSK.exe` 尝试，统一 `LaunchExe`（先 `ShellExecuteW` 后 `CreateProcessW` 兜底）并记录日志。
 
 - `main.rs`：保留的演示窗口（读当前配色画示例上下文）。
 - 与旧实现的差异：竖排文字暂按竖排处理（未逐字旋转）、字体使用 CPUI 界面
